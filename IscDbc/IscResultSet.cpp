@@ -337,7 +337,7 @@ int IscResultSet::findColumn(const char * columnName)
 	if (n >= 0)
 		return n + 1;
 
-	throw SQLEXCEPTION (RUNTIME_ERROR, "invalid column name %s for result set",
+	throw SQLEXCEPTION (SQLError::Format, RUNTIME_ERROR, "invalid column name %s for result set",
 							columnName);
 	return -1;
 }
