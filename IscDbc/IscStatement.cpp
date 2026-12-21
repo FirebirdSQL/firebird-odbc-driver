@@ -856,8 +856,7 @@ void IscStatement::setValue( Value *value, unsigned index, Sqlda& sqlData )
 			{
 			case SQL_TEXT:
 				{
-				buf [ var->sqllen ] = 0;    
-				value->setString (buf, false);
+				value->setString (var->sqllen, buf, true);
 				}
 				break;
 

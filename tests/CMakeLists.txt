@@ -64,6 +64,7 @@ add_executable(firebird_odbc_tests
     # Category A — tests expected to pass on vanilla master
     test_data_types.cpp
     test_result_conversions.cpp
+    test_robustness_inputs.cpp
     test_param_conversions.cpp
     test_prepare.cpp
     test_cursors.cpp
