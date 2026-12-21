@@ -490,7 +490,6 @@ class TypeInfoTest : public OdbcConnectedTest {};
 
 // Result set must be sorted by DATA_TYPE ascending (ODBC spec requirement)
 TEST_F(TypeInfoTest, ResultSetSortedByDataType) {
-    GTEST_SKIP() << "Requires Phase 11: SQLGetTypeInfo ordering fix";
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
     ASSERT_TRUE(SQL_SUCCEEDED(ret))
         << "SQLGetTypeInfo failed: " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -645,4 +644,37 @@ TEST_F(TypeInfoTest, AllTypesReturnValidData) {
         rowCount++;
     }
     EXPECT_GT(rowCount, 10) << "Expected at least 10 type info rows";
+}
+
+// Every advertised SQL type must round-trip through the filtered API.
+// Compare ordered lists so duplicate mappings are neither lost nor invented.
+TEST_F(TypeInfoTest, EveryFilterMatchesAllTypes) {
+    using Names = std::vector<std::string>;
+    std::map<SQLSMALLINT, Names> all;
+    auto read = [&](SQLSMALLINT filter, std::map<SQLSMALLINT, Names>& rows) {
+        ASSERT_EQ(SQLGetTypeInfo(hStmt, filter), SQL_SUCCESS);
+        SQLRETURN rc;
+        while ((rc = SQLFetch(hStmt)) == SQL_SUCCESS) {
+            SQLCHAR name[128] = {};
+            SQLSMALLINT code = 0;
+            SQLLEN length = 0;
+            ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, name, sizeof(name), &length), SQL_SUCCESS);
+            ASSERT_GT(length, 0);
+            ASSERT_EQ(SQLGetData(hStmt, 2, SQL_C_SSHORT, &code, sizeof(code), &length), SQL_SUCCESS);
+            ASSERT_NE(length, SQL_NULL_DATA);
+            rows[code].emplace_back((char*)name);
+        }
+        ASSERT_EQ(rc, SQL_NO_DATA);
+        ASSERT_EQ(SQLFreeStmt(hStmt, SQL_CLOSE), SQL_SUCCESS);
+    };
+    ASSERT_NO_FATAL_FAILURE(read(SQL_ALL_TYPES, all));
+    ASSERT_TRUE(all.count(SQL_CHAR));
+    ASSERT_TRUE(all.count(SQL_TYPE_TIMESTAMP));
+    for (const auto& entry : all) {
+        SCOPED_TRACE(entry.first);
+        std::map<SQLSMALLINT, Names> filtered;
+        ASSERT_NO_FATAL_FAILURE(read(entry.first, filtered));
+        ASSERT_EQ(filtered.size(), 1u);
+        EXPECT_EQ(filtered.at(entry.first), entry.second);
+    }
 }

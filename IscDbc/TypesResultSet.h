@@ -31,6 +31,8 @@
 
 namespace IscDbcLibrary {
 
+struct Types;
+
 class TypesResultSet : public IscResultSet
 {
 public: // StatementMetaData
@@ -42,7 +44,7 @@ public:
 
 	virtual bool nextFetch();
 	virtual bool next();
-	int findType();
+	std::vector<Types> types;
 
 	int			recordNumber;
 	int			dataTypes;
