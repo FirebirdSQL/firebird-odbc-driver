@@ -1887,13 +1887,13 @@ SQLRETURN OdbcStatement::prepareGetData(int column, DescRecord *recordARD)
 		return SQL_ERROR;
 	}
 
-	recordARD->isPrepared = true;
 	(*listBindGetData)(column) = CBindColumn(column,recordIRD,recordARD);
+	recordARD->isPrepared = true;
 
 	return SQL_SUCCESS;
 }
 
-SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN bufferLength, SQLLEN * indicatorPointer)
+SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN bufferLength, SQLLEN * indicatorPointer) try
 {
 	clearErrors();
 
@@ -1975,6 +1975,10 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 	}
 
 	return sqlSuccess();
+}
+catch (const std::bad_alloc&)
+{
+	return sqlReturn(SQL_ERROR, "HY001", "Memory allocation error");
 }
 
 SQLRETURN OdbcStatement::sqlExecute()
