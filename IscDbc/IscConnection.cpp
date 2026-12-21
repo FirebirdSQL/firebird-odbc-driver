@@ -1450,7 +1450,19 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 		if ( IS_MATCH( ptOut, "COMMIT" ) )
 			statysModify = -1;
 		else if ( IS_MATCH( ptOut, "ROLLBACK" ) )
-			statysModify = -2;
+		{
+			// Only a transaction-wide rollback belongs to the connection.
+			// Let the engine parse ROLLBACK [WORK] TO [SAVEPOINT] name.
+			const char *tail = ptOut + TOKEN_LENGTH("ROLLBACK");
+			SKIP_WHITE(tail);
+			if (IS_MATCH(tail, "WORK"))
+			{
+				tail += TOKEN_LENGTH("WORK");
+				SKIP_WHITE(tail);
+			}
+			if (!*tail || *tail == ';')
+				statysModify = -2;
+		}
 		else if ( IS_MATCH_EXT( "SET" ) )
 		{
 			if ( IS_MATCH_EXT( "TRANSACTION" ) )
