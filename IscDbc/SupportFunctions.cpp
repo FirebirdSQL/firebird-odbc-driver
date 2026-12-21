@@ -68,7 +68,7 @@ SupportFunctions::SupportFunctions()
     ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_INSERT, 			"INSERT", 			"OVERLAY",			insertTranslator );
     ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LCASE, 			"LCASE", 			"LOWER",			defaultTranslator);
     ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LEFT, 			"LEFT", 			"LEFT",				defaultTranslator);
-    ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LENGTH, 			"LENGTH", 			"LENGTH",			defaultTranslator);
+    ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LENGTH, 			"LENGTH", 			"CHAR_LENGTH(TRIM(TRAILING FROM ",	wrappedArgumentTranslator);
     ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LOCATE, 			"LOCATE", 			"POSITION",			defaultTranslator);
     ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LOCATE_2, 		"LOCATE_2", 		"LOCATE_2",			defaultTranslator);
     ADD_SUPPORT_FN( STR_FN, SQL_FN_STR_LTRIM, 			"LTRIM", 			"TRIM",				trimTranslator   );
@@ -94,7 +94,7 @@ SupportFunctions::SupportFunctions()
     ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_DEGREES, 	"DEGREES", 	"DEGREES",	defaultTranslator);
     ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_EXP, 		"EXP", 		"EXP",		defaultTranslator);
     ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_FLOOR, 		"FLOOR", 	"FLOOR",	defaultTranslator);
-    ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_LOG, 		"LOG", 		"LOG",		defaultTranslator);
+    ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_LOG, 		"LOG", 		"LN",		defaultTranslator);
     ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_LOG10, 		"LOG10", 	"LOG10",	defaultTranslator);
     ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_MOD, 		"MOD", 		"MOD",		defaultTranslator);
     ADD_SUPPORT_FN( NUM_FN, SQL_FN_NUM_PI, 			"PI", 		"PI",		defaultTranslator);
@@ -118,7 +118,7 @@ SupportFunctions::SupportFunctions()
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYNAME, 			"DAYNAME", 			"DAYNAME",				defaultTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFMONTH, 		"DAYOFMONTH", 		" extract(day from ",		bracketfromTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFWEEK, 		"DAYOFWEEK", 		" 1 + extract(weekday from ",	bracketfromTranslator);
-    ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFYEAR, 		"DAYOFYEAR", 		" extract(yearday from ",	bracketfromTranslator);
+    ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFYEAR, 		"DAYOFYEAR", 		"(1 + EXTRACT(YEARDAY FROM ",	wrappedArgumentTranslator);
 //  ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_EXTRACT, 			"EXTRACT", 			"EXTRACT",				defaultTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_HOUR, 				"HOUR", 			" extract(hour from ",		bracketfromTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_MINUTE, 			"MINUTE", 			" extract(minute from ",	bracketfromTranslator);
@@ -134,6 +134,7 @@ SupportFunctions::SupportFunctions()
 
 //  System functions
 
+    ADD_SUPPORT_FN( SYS_FN, SQL_FN_SYS_DBNAME, 			"DATABASE", 		"RDB$GET_CONTEXT('SYSTEM', 'DB_NAME')",	fullreplaceTranslator);
     ADD_SUPPORT_FN( SYS_FN, SQL_FN_SYS_DBNAME, 			"DBNAME", 			"DBNAME",			defaultTranslator);
     ADD_SUPPORT_FN( SYS_FN, SQL_FN_SYS_IFNULL, 			"IFNULL", 			"COALESCE",			defaultTranslator);
     ADD_SUPPORT_FN( SYS_FN, SQL_FN_SYS_USERNAME, 		"USER", 			"CURRENT_USER",		fullreplaceTranslator);
@@ -164,6 +165,23 @@ void SupportFunctions::translateNativeFunction ( char *&ptIn, char *&ptOut )
 			(this->*supportFn->translate)( ptIn, ptOut );
 		}
 	}
+}
+
+// LENGTH and DAYOFYEAR wrap one expression in two pairs of parentheses.
+void SupportFunctions::wrappedArgumentTranslator ( char *&ptIn, char *&ptOut )
+{
+	char *end = ptIn;
+	std::vector<std::string> args;
+
+	if ( !Tokenize ( end, args ) || args.size() != 1 )
+		return;
+
+	const std::string result = std::string ( supportFn->nameFbFn ) + args.front() + "))";
+	lenSqlFn = (int)( end + 1 - ptOut );
+	lenFbFn = (int)result.size();
+	lenOut = (int)strlen ( ptOut );
+	writeResult ( result.c_str(), ptOut );
+	ptIn = ptOut;
 }
 
 void SupportFunctions::defaultTranslator ( char *&ptIn, char *&ptOut )
