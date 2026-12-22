@@ -52,6 +52,47 @@ TEST_F(SavepointTest, RollbackWorkDiscardsAllChanges) {
     EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
 }
 
+// Anything that is not a savepoint rollback must stay with the driver: if the
+// engine ended the transaction, the connection would keep a stale handle.
+TEST_F(SavepointTest, TransactionRollbackVariantsDiscardAllChanges) {
+    for (const char* sql : {"ROLLBACK", "rollback work;", "ROLLBACK -- done",
+                            "ROLLBACK WORK /* TO SAVEPOINT X */", "ROLLBACK RETAIN"}) {
+        SCOPED_TRACE(sql);
+        ReallocStmt();
+        ExecDirect("INSERT INTO ODBC_TEST_SVP VALUES (1, 'before')");
+        ReallocStmt();
+        ExecDirect(sql);
+        ReallocStmt();
+        ExecDirect("SELECT ID FROM ODBC_TEST_SVP");
+        EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+        ReallocStmt();
+        Commit();
+    }
+}
+
+TEST_F(SavepointTest, RollbackToSpellingsPreserveEarlierWork) {
+    ExecDirect("INSERT INTO ODBC_TEST_SVP VALUES (1, 'before')");
+    ReallocStmt();
+    ExecDirect("SAVEPOINT ODBC_SP");
+    for (const char* sql : {"ROLLBACK WORK TO SAVEPOINT ODBC_SP", "rollback\n\tto odbc_sp",
+                            "ROLLBACK /* undo */ TO ODBC_SP", "ROLLBACK -- undo\nTO ODBC_SP",
+                            "ROLLBACK WORK/**/TO/**/ODBC_SP", "ROLLBACK TO\"ODBC_SP\""}) {
+        SCOPED_TRACE(sql);
+        ReallocStmt();
+        ExecDirect("INSERT INTO ODBC_TEST_SVP VALUES (2, 'after')");
+        ReallocStmt();
+        ExecDirect(sql);
+        ReallocStmt();
+        ExecDirect("SELECT ID FROM ODBC_TEST_SVP");
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        SQLINTEGER id = 0;
+        SQLLEN length = 0;
+        ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_SLONG, &id, sizeof(id), &length), SQL_SUCCESS);
+        EXPECT_EQ(id, 1);
+        EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+    }
+}
+
 TEST_F(SavepointTest, RepeatedSavepointRollbackAndCommit) {
     ExecDirect("INSERT INTO ODBC_TEST_SVP VALUES (10, 'before')");
     for (int i = 0; i < 2; ++i) {

@@ -1285,6 +1285,40 @@ bool IscConnection::removeSchemaFromSQL( char *strSql, int lenSql, char *strSqlO
 	return success;
 }
 
+static const char * skipWhiteAndComments( const char * p )
+{
+	for ( ;; )
+	{
+		SKIP_WHITE( p );
+
+		if ( p[0] == '-' && p[1] == '-' )
+		{
+			while ( *p && *p != '\n' && *p != '\r' )
+				++p;
+		}
+		else if ( p[0] == '/' && p[1] == '*' )
+		{
+			const char * end = strstr( p + 2, "*/" );
+			if ( !end )
+				return p;
+			p = end + 2;
+		}
+		else
+			return p;
+	}
+}
+
+// tail points just past the ROLLBACK keyword
+static bool isRollbackToSavepoint( const char * tail )
+{
+	tail = skipWhiteAndComments( tail );
+
+	if ( !strncasecmp( tail, "WORK", 4 ) && !IS_IDENT( (unsigned char)tail[4] ) )
+		tail = skipWhiteAndComments( tail + 4 );
+
+	return !strncasecmp( tail, "TO", 2 ) && !IS_IDENT( (unsigned char)tail[2] );
+}
+
 int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 								char * outStatementText, int bufferLength,
 								int * textLength2Ptr)
@@ -1451,16 +1485,9 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 			statysModify = -1;
 		else if ( IS_MATCH( ptOut, "ROLLBACK" ) )
 		{
-			// Only a transaction-wide rollback belongs to the connection.
-			// Let the engine parse ROLLBACK [WORK] TO [SAVEPOINT] name.
-			const char *tail = ptOut + TOKEN_LENGTH("ROLLBACK");
-			SKIP_WHITE(tail);
-			if (IS_MATCH(tail, "WORK"))
-			{
-				tail += TOKEN_LENGTH("WORK");
-				SKIP_WHITE(tail);
-			}
-			if (!*tail || *tail == ';')
+			// The engine handles ROLLBACK [WORK] TO [SAVEPOINT] name. Everything else
+			// ends the transaction, whose handle is owned by the driver.
+			if ( !isRollbackToSavepoint( ptOut + TOKEN_LENGTH( "ROLLBACK" ) ) )
 				statysModify = -2;
 		}
 		else if ( IS_MATCH_EXT( "SET" ) )
