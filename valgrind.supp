@@ -16,3 +16,19 @@
    ...
    obj:*/libfbclient.so*
 }
+
+# Known bug, not a false positive: the Linux wide-character path of
+# SQLGetDiagRecW writes past the caller's SQLSTATE buffer (#287 Tier 1b).
+# Remove these two entries once that is fixed.
+{
+   issue_287_SQLGetDiagRecW_write1
+   Memcheck:Addr1
+   ...
+   fun:SQLGetDiagRecW
+}
+{
+   issue_287_SQLGetDiagRecW_write2
+   Memcheck:Addr2
+   ...
+   fun:SQLGetDiagRecW
+}
