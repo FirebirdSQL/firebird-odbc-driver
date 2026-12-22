@@ -1,4 +1,5 @@
 #include "IscDbc.h"
+#include "SQLError.h"
 #ifndef _WINDOWS
 #include <dlfcn.h>
 #include <stdio.h>
@@ -7,6 +8,55 @@
 using namespace Firebird;
 
 namespace IscDbcLibrary {
+
+namespace {
+
+// Classifies a CLIENT= value for DLL loading:
+//  - absolute: an absolute path (drive-rooted or UNC on Windows, / on Unix)
+//  - bare:     a bare library name with no separators or drive letter
+//  - relative: anything else (e.g. ..\x.dll, sub/x.dll, C:x.dll, \x.dll)
+// Relative paths are rejected so the driver never loads a DLL from the
+// current directory or search path that could be hijacked.
+bool isAbsoluteClientPath(const char* client)
+{
+	if (!client || !*client)
+		return false;
+
+#ifdef _WINDOWS
+	// Drive-rooted absolute path: X:\... or X:/...
+	if (client[1] == ':')
+	{
+		const char c = client[0];
+		const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+		return letter && (client[2] == '\\' || client[2] == '/');
+	}
+	// UNC path: \\server\share\... (Windows also accepts forward slashes)
+	return (client[0] == '\\' || client[0] == '/') &&
+		(client[1] == '\\' || client[1] == '/');
+#else
+	return client[0] == '/';
+#endif
+}
+
+bool isBareClientName(const char* client)
+{
+	if (!client || !*client)
+		return false;
+
+	for (const char* p = client; *p; ++p)
+	{
+#ifdef _WINDOWS
+		if (*p == '\\' || *p == '/' || *p == ':')
+			return false;
+#else
+		if (*p == '/')
+			return false;
+#endif
+	}
+	return true;
+}
+
+} // anonymous namespace
 
 CFbDll::CFbDll() :
 	_isMsAccess{ detectMsAccess() },
@@ -24,6 +74,17 @@ CFbDll::~CFbDll()
 
 bool CFbDll::LoadDll (const char * client, const char * clientDef)
 {
+	// Reject a relative CLIENT= path. An absolute path or a bare library
+	// name is accepted; a relative path (with separators or a drive but not
+	// absolute) is refused with a clear error and never falls back to another
+	// library.
+	if (client && *client && !isAbsoluteClientPath(client) && !isBareClientName(client))
+	{
+		throw SQLEXCEPTION( RUNTIME_ERROR,
+			"Unable to connect to data source: client library path '%s' is a relative path and is not allowed; use an absolute path or a bare library name",
+			client );
+	}
+
 #ifdef _WINDOWS
 	_Handle = LoadLibraryEx (client, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 	if ( !_Handle && clientDef )
@@ -114,6 +175,21 @@ bool CFbDll::LoadDll (const char * client, const char * clientDef)
 	__ENTRYPOINT_OOAPI(get_master_interface);
 	__ENTRYPOINT_OOAPI(get_transaction_handle);
 	__ENTRYPOINT_OOAPI(get_database_handle);
+
+	// The OOAPI bootstrap entry point is required: calling a null function
+	// pointer would crash. Report a clear error instead.
+	if ( !_get_master_interface )
+	{
+#ifdef _WINDOWS
+		FreeLibrary(_Handle);
+#else
+		dlclose(_Handle);
+#endif
+		_Handle = NULL;
+		throw SQLEXCEPTION( RUNTIME_ERROR,
+			"Unable to connect to data source: library '%s' does not export the required entry point 'fb_get_master_interface'",
+			client );
+	}
 
 	_master = _get_master_interface();
 	_prov   = _master->getDispatcher();
