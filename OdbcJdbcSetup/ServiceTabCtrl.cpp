@@ -217,10 +217,12 @@ intptr_t CServiceTabCtrl::DoModal()
 bool CServiceTabCtrl::setExecutorForViewLogFile()
 {
     HKEY hKey = NULL;
-	UCHAR buffer[512];
+	UCHAR buffer[512 + 1];
 	ULONG bufferLengthOut;
-	ULONG bufferType;
+	ULONG bufferType = REG_NONE;
 	LONG ret;
+
+	executorViewLogFile.setString( NULL );
 
 	ret = RegOpenKeyEx( HKEY_CLASSES_ROOT,
                         "http\\shell\\open\\command",
@@ -231,7 +233,7 @@ bool CServiceTabCtrl::setExecutorForViewLogFile()
 	if ( ERROR_SUCCESS != ret )
 		return false;
 
-	bufferLengthOut = sizeof ( buffer );
+	bufferLengthOut = sizeof ( buffer ) - sizeof ( buffer[0] );
 	ret = RegQueryValueEx( hKey,
                         "",
                         NULL,
@@ -239,12 +241,20 @@ bool CServiceTabCtrl::setExecutorForViewLogFile()
                         buffer,
                         &bufferLengthOut );
 
-	if ( ERROR_SUCCESS == ret )
+	if ( ERROR_SUCCESS == ret &&
+		( bufferType == REG_SZ || bufferType == REG_EXPAND_SZ ) )
 	{
+		ULONG bufferLength = bufferLengthOut;
+
+		if ( bufferLength > sizeof ( buffer ) - sizeof ( buffer[0] ) )
+			bufferLength = sizeof ( buffer ) - sizeof ( buffer[0] );
+		buffer[bufferLength] = '\0';
+
 		int level = 0;
 		unsigned char *pt = buffer;
+		unsigned char *end = buffer + bufferLength;
 
-		while ( *pt )
+		while ( pt < end && *pt )
 		{
 			if ( *pt == '"' )
 			{
@@ -266,7 +276,8 @@ bool CServiceTabCtrl::setExecutorForViewLogFile()
 
 	RegCloseKey( hKey );
 
-	return ERROR_SUCCESS == ret;
+	return ERROR_SUCCESS == ret &&
+		( bufferType == REG_SZ || bufferType == REG_EXPAND_SZ );
 }
 
 }; // end namespace OdbcJdbcSetupLibrary
