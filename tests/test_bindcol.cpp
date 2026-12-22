@@ -320,3 +320,27 @@ TEST_F(BindColTest, ReversedBindingsAcrossGrowthBoundaries) {
     ASSERT_EQ(SQLGetData(hStmt, 105, SQL_C_SLONG, &last, sizeof(last), &len), SQL_SUCCESS);
     EXPECT_EQ(last, 105);
 }
+
+// Named transactions keep their own parameter buffers in the shared list, which
+// starts with room for five entries. Declare enough of them to make it grow.
+TEST_F(BindColTest, NamedTransactionsKeepTheirParameters) {
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
+    TempTable table(this, "ODBC_TEST_NAMED_TX", "ID INTEGER");
+    for (int i = 0; i < 12; ++i) {
+        ReallocStmt();
+        ExecDirect(("DECLARE TRANSACTION NAME ODBC_TX" + std::to_string(i) +
+                    (i % 2 ? " READ ONLY" : " READ WRITE") + " WAIT SNAPSHOT").c_str());
+    }
+    for (int i = 0; i < 12; ++i) {
+        SCOPED_TRACE(i);
+        Rollback();
+        ReallocStmt();
+        ExecDirect(("SET TRANSACTION NAME ODBC_TX" + std::to_string(i)).c_str());
+        ReallocStmt();
+        SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_NAMED_TX VALUES (1)", SQL_NTS);
+        EXPECT_EQ(SQL_SUCCEEDED(rc), i % 2 == 0) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    Rollback();
+    ReallocStmt();
+    ExecDirect("SET TRANSACTION READ WRITE WAIT SNAPSHOT");
+}
