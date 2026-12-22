@@ -247,3 +247,145 @@ TEST_F(CursorsTest, FetchPastEndReturnsNoData) {
     rc = SQLFetch(hStmt);
     EXPECT_EQ(rc, SQL_NO_DATA);
 }
+
+// --- SQLSetPos: unsupported operations must fail instead of silently succeeding ---
+
+class SetPosTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+
+        table_ = std::make_unique<TempTable>(this, "ODBC_TEST_SETPOS",
+            "ID INTEGER NOT NULL PRIMARY KEY, VAL VARCHAR(50)");
+
+        for (int i = 1; i <= 3; i++) {
+            ReallocStmt();
+            char sql[160];
+            snprintf(sql, sizeof(sql),
+                "INSERT INTO ODBC_TEST_SETPOS (ID, VAL) VALUES (%d, 'val%d')", i, i);
+            ExecDirect(sql);
+        }
+        Commit();
+        ReallocStmt();
+    }
+
+    void TearDown() override {
+        if (hDbc != SQL_NULL_HDBC) {
+            SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT,
+                (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0);
+        }
+        table_.reset();
+        OdbcConnectedTest::TearDown();
+    }
+
+    void OpenCursor() {
+        SQLRETURN rc = SQLExecDirect(hStmt,
+            (SQLCHAR*)"SELECT ID, VAL FROM ODBC_TEST_SETPOS ORDER BY ID", SQL_NTS);
+        ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        rc = SQLFetch(hStmt);
+        ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+
+    int RowCount() {
+        SQLHSTMT stmt = AllocExtraStmt();
+        SQLRETURN rc = SQLExecDirect(stmt,
+            (SQLCHAR*)"SELECT COUNT(*) FROM ODBC_TEST_SETPOS", SQL_NTS);
+        EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        SQLINTEGER count = -1;
+        SQLLEN ind = 0;
+        if (SQL_SUCCEEDED(rc)) {
+            rc = SQLFetch(stmt);
+            EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+            if (SQL_SUCCEEDED(rc)) {
+                SQLGetData(stmt, 1, SQL_C_SLONG, &count, sizeof(count), &ind);
+            }
+        }
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        return (int)count;
+    }
+
+    std::string ValForId(int id) {
+        SQLHSTMT stmt = AllocExtraStmt();
+        char sql[160];
+        snprintf(sql, sizeof(sql),
+            "SELECT VAL FROM ODBC_TEST_SETPOS WHERE ID = %d", id);
+        SQLRETURN rc = SQLExecDirect(stmt, (SQLCHAR*)sql, SQL_NTS);
+        EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        char buf[64] = {};
+        SQLLEN ind = 0;
+        if (SQL_SUCCEEDED(rc)) {
+            rc = SQLFetch(stmt);
+            EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+            if (SQL_SUCCEEDED(rc)) {
+                SQLGetData(stmt, 1, SQL_C_CHAR, buf, sizeof(buf), &ind);
+            }
+        }
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        return std::string(buf);
+    }
+
+    std::unique_ptr<TempTable> table_;
+};
+
+TEST_F(SetPosTest, UpdateReturnsNotImplementedAndLeavesTableUnchanged) {
+    OpenCursor();
+
+    SQLRETURN rc = SQLSetPos(hStmt, 1, SQL_UPDATE, SQL_LOCK_NO_CHANGE);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYC00");
+    EXPECT_EQ(RowCount(), 3);
+    EXPECT_EQ(ValForId(1), "val1");
+}
+
+TEST_F(SetPosTest, DeleteReturnsNotImplementedAndLeavesTableUnchanged) {
+    OpenCursor();
+
+    SQLRETURN rc = SQLSetPos(hStmt, 1, SQL_DELETE, SQL_LOCK_NO_CHANGE);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYC00");
+    EXPECT_EQ(RowCount(), 3);
+    EXPECT_EQ(ValForId(1), "val1");
+}
+
+TEST_F(SetPosTest, RefreshReturnsNotImplemented) {
+    OpenCursor();
+
+    SQLRETURN rc = SQLSetPos(hStmt, 1, SQL_REFRESH, SQL_LOCK_NO_CHANGE);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYC00");
+    EXPECT_EQ(RowCount(), 3);
+    EXPECT_EQ(ValForId(1), "val1");
+}
+
+TEST_F(SetPosTest, InvalidOperationReturnsFunctionSequenceError) {
+    OpenCursor();
+
+    SQLRETURN rc = SQLSetPos(hStmt, 1, static_cast<SQLUSMALLINT>(99), SQL_LOCK_NO_CHANGE);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY092");
+}
+
+TEST_F(SetPosTest, PositionStillSucceeds) {
+    SQLRETURN rc = SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE,
+        (SQLPOINTER)(intptr_t)SQL_CURSOR_STATIC, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc));
+    rc = SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_SCROLLABLE,
+        (SQLPOINTER)(intptr_t)SQL_SCROLLABLE, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc));
+    rc = SQLExecDirect(hStmt,
+        (SQLCHAR*)"SELECT ID, VAL FROM ODBC_TEST_SETPOS ORDER BY ID", SQL_NTS);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    rc = SQLFetchScroll(hStmt, SQL_FETCH_FIRST, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    rc = SQLSetPos(hStmt, 3, SQL_POSITION, SQL_LOCK_NO_CHANGE);
+    EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    rc = SQLFetchScroll(hStmt, SQL_FETCH_RELATIVE, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLINTEGER id = 0;
+    SQLLEN ind = 0;
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &id, 0, &ind);
+    EXPECT_EQ(id, 3);
+}

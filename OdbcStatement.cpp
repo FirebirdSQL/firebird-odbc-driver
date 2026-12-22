@@ -1292,10 +1292,13 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 {
 #ifdef DEBUG
 	char strTmp[128];
-	sprintf(strTmp,"\t%s : current bookmark %i : row %i\n",strDebOrientSetPos[operation],
+	const char *operationName = operation < sizeof(strDebOrientSetPos) / sizeof(strDebOrientSetPos[0])
+								? strDebOrientSetPos[operation] : "UNKNOWN";
+	sprintf(strTmp,"\t%s : current bookmark %i : row %i\n",operationName,
 								fetchBookmarkPtr ? *(int*)fetchBookmarkPtr : 0, row );
 	OutputDebugString(strTmp); 
 #endif
+	clearErrors();
 
 	switch ( operation )
 	{
@@ -1309,11 +1312,11 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 		++countFetched;
 		break;
 	case SQL_REFRESH:
-		break;
 	case SQL_UPDATE:
-		break;
 	case SQL_DELETE:
-		break;
+		return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
+	default:
+		return sqlReturn( SQL_ERROR, "HY092", "Invalid attribute/option identifier" );
 	}
 
 	return sqlSuccess();
