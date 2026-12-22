@@ -933,3 +933,258 @@ TEST_F(NullHandleTests, SQLFreeEnvNullEnv)
     SQLRETURN rc = fn(SQL_NULL_HENV);
     EXPECT_EQ(rc, SQL_INVALID_HANDLE);
 }
+
+#ifdef _WIN32
+class StringHelpersTest : public NullHandleTests {
+protected:
+    // FIREBIRD_ODBC_TEST_DLL names the driver; by default it is looked for in the
+    // build layout (tests/<config>/ next to <config>/).
+    static void SetUpTestSuite() {
+        std::string path;
+        if (const char* dll = std::getenv("FIREBIRD_ODBC_TEST_DLL")) {
+            path = dll;
+        } else {
+            char exePath[MAX_PATH] = {};
+            GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+            std::string dir(exePath);
+            dir.erase(dir.find_last_of("\\/"));
+            const std::string config = dir.substr(dir.find_last_of("\\/") + 1);
+            path = dir + "\\..\\..\\" + config + "\\FirebirdODBC.dll";
+        }
+        hDriver_ = LoadLibraryA(path.c_str());
+    }
+
+    SQLHENV env = nullptr;
+    SQLHDBC dbc = nullptr;
+    SQLHDESC desc = nullptr;
+    SQLFreeHandle_t release = nullptr;
+    SQLHSTMT stmt = nullptr;
+    SQLDescribeCol_t describeCol = nullptr;
+    SQLColAttribute_t colAttribute = nullptr;
+    SQLDisconnect_t disconnect = nullptr;
+    static const char* const kColumnName;
+    static const SQLSMALLINT kColumnLength = 8; // "COL_NAME"
+
+    void SetUp() override {
+        const char* connection = std::getenv("FIREBIRD_ODBC_CONNECTION");
+        if (!connection) GTEST_SKIP() << "Set FIREBIRD_ODBC_CONNECTION";
+        ASSERT_NE(hDriver_, nullptr) << "Set FIREBIRD_ODBC_TEST_DLL to the built driver";
+        using SetEnvAttr_t = SQLRETURN (SQL_API*)(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER);
+        using DriverConnect_t = SQLRETURN (SQL_API*)(SQLHDBC, SQLHWND, SQLCHAR*, SQLSMALLINT, SQLCHAR*,
+                                                     SQLSMALLINT, SQLSMALLINT*, SQLUSMALLINT);
+        using FreeHandle_t = SQLRETURN (SQL_API*)(SQLSMALLINT, SQLHANDLE);
+        auto alloc = getDriverFunc<SQLAllocHandle_t>("SQLAllocHandle");
+        auto setEnv = getDriverFunc<SetEnvAttr_t>("SQLSetEnvAttr");
+        auto connect = getDriverFunc<DriverConnect_t>("SQLDriverConnect");
+        release = getDriverFunc<FreeHandle_t>("SQLFreeHandle");
+        ASSERT_TRUE(alloc && setEnv && connect && release);
+        ASSERT_EQ(alloc(SQL_HANDLE_ENV, nullptr, &env), SQL_SUCCESS);
+        ASSERT_EQ(setEnv(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3, 0), SQL_SUCCESS);
+        ASSERT_EQ(alloc(SQL_HANDLE_DBC, env, &dbc), SQL_SUCCESS);
+        ASSERT_TRUE(SQL_SUCCEEDED(connect(dbc, nullptr, (SQLCHAR*)connection, SQL_NTS,
+                                          nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT)));
+        auto exec = getDriverFunc<SQLExecDirect_t>("SQLExecDirect");
+        describeCol = getDriverFunc<SQLDescribeCol_t>("SQLDescribeCol");
+        colAttribute = getDriverFunc<SQLColAttribute_t>("SQLColAttribute");
+        disconnect = getDriverFunc<SQLDisconnect_t>("SQLDisconnect");
+        ASSERT_TRUE(alloc && exec && describeCol && colAttribute && disconnect);
+        ASSERT_EQ(alloc(SQL_HANDLE_STMT, dbc, &stmt), SQL_SUCCESS);
+        ASSERT_EQ(exec(stmt, (SQLCHAR*)"SELECT 1 AS COL_NAME FROM RDB$DATABASE", SQL_NTS), SQL_SUCCESS);
+    }
+
+    void TearDown() override {
+        if (stmt) {
+            release(SQL_HANDLE_STMT, stmt);
+            stmt = nullptr;
+        }
+        if (disconnect && dbc) disconnect(dbc);
+        if (dbc) release(SQL_HANDLE_DBC, dbc);
+        if (env) release(SQL_HANDLE_ENV, env);
+    }
+
+    void ExpectState(const char* expected) {
+        auto diag = getDriverFunc<SQLGetDiagRec_t>("SQLGetDiagRec");
+        ASSERT_NE(diag, nullptr);
+        SQLCHAR state[6] = {}, message[512] = {};
+        ASSERT_EQ(diag(SQL_HANDLE_STMT, stmt, 1, state, nullptr, message, sizeof(message), nullptr), SQL_SUCCESS);
+        EXPECT_STREQ((char*)state, expected);
+    }
+
+    void ExpectNoDiagnostic() {
+        auto diag = getDriverFunc<SQLGetDiagRec_t>("SQLGetDiagRec");
+        ASSERT_NE(diag, nullptr);
+        SQLCHAR state[6] = {};
+        SQLSMALLINT length = 0;
+        EXPECT_EQ(diag(SQL_HANDLE_STMT, stmt, 1, state, nullptr, nullptr, 0, &length), SQL_NO_DATA);
+    }
+
+    static void ExpectSentinel(const SQLCHAR* buffer, size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i)
+            EXPECT_EQ(buffer[i], 0xA5) << "sentinel byte " << i;
+    }
+};
+
+const char* const StringHelpersTest::kColumnName = "COL_NAME";
+
+TEST_F(StringHelpersTest, DescribeColNullBufferReportsLength) {
+    SQLSMALLINT length = -1;
+    SQLRETURN ret = describeCol(stmt, 1, nullptr, 0, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+}
+
+TEST_F(StringHelpersTest, DescribeColZeroSizeLeavesBufferIntact) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 0, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColOneByteBufferIsEmptyAndTruncated) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 1, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_EQ(buffer[0], 0);
+    ExpectSentinel(buffer, 1, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColTruncatesAndKeepsSentinel) {
+    SQLCHAR buffer[6];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 4, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, "COL");
+    ExpectSentinel(buffer, 4, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColFitsWithoutWarning) {
+    SQLCHAR buffer[10];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 9, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, kColumnName);
+    ExpectSentinel(buffer, 9, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColNegativeSizeRejected) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, -1, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+
+    ret = describeCol(stmt, 1, nullptr, -1, &length,
+                      nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+}
+
+TEST_F(StringHelpersTest, ColAttributeNullBufferReportsLength) {
+    SQLSMALLINT length = -1;
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, nullptr, 0,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+}
+
+TEST_F(StringHelpersTest, ColAttributeZeroSizeLeavesBufferIntact) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 0,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeOneByteBufferIsEmptyAndTruncated) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 1,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_EQ(buffer[0], 0);
+    ExpectSentinel(buffer, 1, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeTruncatesAndKeepsSentinel) {
+    SQLCHAR buffer[6];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 4,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, "COL");
+    ExpectSentinel(buffer, 4, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeFitsWithoutWarning) {
+    SQLCHAR buffer[10];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 9,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, kColumnName);
+    ExpectSentinel(buffer, 9, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeNegativeSizeRejected) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, -1,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+
+    ret = colAttribute(stmt, 1, SQL_DESC_NAME, nullptr, -1,
+                       &length, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+}
+#endif // _WIN32
