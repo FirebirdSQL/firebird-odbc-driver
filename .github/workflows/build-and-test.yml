@@ -53,17 +53,17 @@ jobs:
             firebird-branch: master
 
           # ── Linux x64 native ─────────────────────────────────────────────────
-          - os: ubuntu-22.04
+          - os: ubuntu-26.04
             artifact-name: linux-x64-binaries
             firebird-version: '5.0.4'
-          - os: ubuntu-22.04
+          - os: ubuntu-26.04
             firebird-branch: master
 
           # ── Linux ARM64 native ──────────────────────────────────────────────
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-26.04-arm
             artifact-name: linux-arm64-binaries
             firebird-version: '5.0.4'
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-26.04-arm
             firebird-branch: master
 
           # ── Linux x64 sanitizers (Debug, Firebird 5.0.4) ─────────────────────
@@ -71,10 +71,10 @@ jobs:
           # conversion paths in MainUnicode.cpp are rewritten (#287 Tier 1b,
           # draft PR #291). Until then it fails on a heap-buffer-overflow in
           # SQLGetDiagRecW.
-          # - os: ubuntu-22.04
+          # - os: ubuntu-26.04
           #   sanitizer: Asan
           #   firebird-version: '5.0.4'
-          - os: ubuntu-22.04
+          - os: ubuntu-26.04
             sanitizer: Valgrind
             firebird-version: '5.0.4'
 

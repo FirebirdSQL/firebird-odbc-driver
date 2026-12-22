@@ -32,3 +32,21 @@
    ...
    fun:SQLGetDiagRecW
 }
+
+# glibc's dynamic loader reads whole words while parsing an RPATH, which may
+# pass the end of the string. Harmless.
+{
+   glibc_ld_so_rpath_strncmp
+   Memcheck:Addr8
+   fun:strncmp
+   fun:is_dst
+   ...
+   fun:decompose_rpath
+}
+
+# Reported inside the Firebird 5.0.4 engine plugin, not in the driver.
+{
+   firebird_engine_uninitialised_jump
+   Memcheck:Cond
+   obj:*/plugins/libEngine*.so*
+}
