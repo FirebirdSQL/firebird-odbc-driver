@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <string>
 #include "IscDbc.h"
 #include "Attachment.h"
 #include "SQLError.h"
@@ -129,13 +130,10 @@ void Attachment::loadClientLiblary( Properties *properties )
 
 void Attachment::createDatabase(const char *dbName, Properties *properties)
 {
-	char sql[1024];
-	char *p = sql;
-
 	if( !GDS )
 		loadClientLiblary( properties );
 
-	p += sprintf( p, "CREATE DATABASE \'%s\' ", dbName );
+	std::string sql = std::string( "CREATE DATABASE '" ) + dbName + "' ";
 
 	const char *dialect = properties->findValue ("dialect", NULL);
 
@@ -147,32 +145,30 @@ void Attachment::createDatabase(const char *dbName, Properties *properties)
 	const char *user = properties->findValue ("user", NULL);
 
 	if (user && *user)
-		p += sprintf( p, "USER \'%s\' ", user );
+		sql += std::string( "USER '" ) + user + "' ";
 
 	const char *password = properties->findValue ("password", NULL);
 
 	if (password && *password)
-		p += sprintf( p, "PASSWORD \'%s\' ", password );
+		sql += std::string( "PASSWORD '" ) + password + "' ";
 
 	const char *pagesize = properties->findValue ("pagesize", NULL);
 
 	if (pagesize && *pagesize)
-		p += sprintf( p, "PAGE_SIZE %s ", pagesize );
+		sql += std::string( "PAGE_SIZE " ) + pagesize + " ";
 
 	const char *charset = properties->findValue ("charset", NULL);
 	if ( !charset )
 		charset = properties->findValue ("characterset", NULL);
 
 	if (charset && *charset)
-		p += sprintf( p, "DEFAULT CHARACTER SET %s ", charset );
+		sql += std::string( "DEFAULT CHARACTER SET " ) + charset + " ";
 
-	*p = '\0';
-	
 	ThrowStatusWrapper status( GDS->_status );
 	try
 	{
 		databaseHandle =
-			GDS->_master->getUtilInterface()->executeCreateDatabase( &status, strlen(sql), sql, databaseDialect, nullptr );
+			GDS->_master->getUtilInterface()->executeCreateDatabase( &status, (unsigned)sql.length(), sql.c_str(), databaseDialect, nullptr );
 	}
 	catch( const FbException& error )
 	{
