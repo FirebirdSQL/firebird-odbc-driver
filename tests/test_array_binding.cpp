@@ -1149,3 +1149,48 @@ TEST_F(ArrayBindingTest, ColumnWiseFixedLengthTypesBufferLengthZero) {
     }
     EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
 }
+
+// Column-wise binding, fixed-length C types with a BufferLength that is not the
+// element size. It is ignored for these types, so it must not become the stride:
+// here the size of the whole array, and one smaller than an element.
+TEST_F(ArrayBindingTest, ColumnWiseFixedLengthBufferLengthIgnored) {
+    ExecIgnoreError("DROP TABLE ARRAY_BIND_TEST");
+    Commit();
+    ReallocStmt();
+    ExecDirect("CREATE TABLE ARRAY_BIND_TEST (I INTEGER NOT NULL, D DOUBLE PRECISION)");
+    Commit();
+    ReallocStmt();
+
+    const int N = 4;
+    // Padding behind the elements, so a wrong stride reads a poisoned value
+    // instead of running past the array.
+    SQLINTEGER ids[N * N] = {1, 2, 3, 4};
+    double dbls[N] = {1.5, 2.5, 3.5, 4.5};
+    for (int i = N; i < N * N; i++) ids[i] = -1;
+    SQLULEN nprocessed = 0;
+
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(intptr_t)N, 0)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMS_PROCESSED_PTR, &nprocessed, 0)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER,
+                                               0, 0, ids, N * sizeof(SQLINTEGER), NULL)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_DOUBLE,
+                                               0, 0, dbls, 1, NULL)));
+
+    SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ARRAY_BIND_TEST (I, D) VALUES (?, ?)", SQL_NTS);
+    ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(nprocessed, (SQLULEN)N);
+    Commit();
+    ReallocStmt();
+
+    ExecDirect("SELECT I, D FROM ARRAY_BIND_TEST ORDER BY I");
+    SQLINTEGER id = 0;
+    double dbl = 0;
+    SQLBindCol(hStmt, 1, SQL_C_SLONG, &id, 0, NULL);
+    SQLBindCol(hStmt, 2, SQL_C_DOUBLE, &dbl, 0, NULL);
+    for (int i = 0; i < N; i++) {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << "Row " << i;
+        EXPECT_EQ(id, i + 1) << "Row " << i;
+        EXPECT_DOUBLE_EQ(dbl, i + 1.5) << "Row " << i;
+    }
+    EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+}
