@@ -952,8 +952,8 @@ bool Setup::addDsn()
 
 		auto handle_error = [&](const char* text, int sqlcode = 0, int fbcode = 0)
 		{
-			char buffer[1024];
-			sprintf(buffer, "sqlcode %d, fbcode %d - %s", sqlcode, fbcode, text);
+			char buffer[4096 + 64];
+			sprintf(buffer, "sqlcode %d, fbcode %d - %.4095s", sqlcode, fbcode, text);
 			SQLPostInstallerError(ODBC_ERROR_CREATE_DSN_FAILED, buffer);
 		};
 
@@ -1207,8 +1207,8 @@ bool Setup::removeDsn()
 {
 	auto handle_error = [&](const char* text, int sqlcode = 0, int fbcode = 0)
 	{
-		char buffer[1024];
-		sprintf(buffer, "sqlcode %d, fbcode %d - %s", sqlcode, fbcode, text);
+		char buffer[4096 + 64];
+		sprintf(buffer, "sqlcode %d, fbcode %d - %.4095s", sqlcode, fbcode, text);
 		SQLPostInstallerError(ODBC_ERROR_REMOVE_DSN_FAILED, buffer);
 	};
 

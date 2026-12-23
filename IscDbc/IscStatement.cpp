@@ -215,7 +215,7 @@ void IscStatement::setActiveLocalParamTransaction()
 	{
 		CNodeParamTransaction &tmp = *connection->tmpParamTransaction;
 
-		if ( tmp.tpbBuffer && tmp.lengthTpbBuffer )
+		if ( !tmp.tpbBuffer.empty() )
 		{
 			if ( !transactionInfo.nodeParamTransaction )
 				transactionInfo.nodeParamTransaction = new CNodeParamTransaction;
@@ -255,7 +255,7 @@ void IscStatement::declareLocalParamTransaction()
 	{
 		CNodeParamTransaction &tmp = *connection->tmpParamTransaction;
 
-		if ( tmp.tpbBuffer && tmp.lengthTpbBuffer )
+		if ( !tmp.tpbBuffer.empty() )
 		{
 			if ( !transactionInfo.nodeParamTransaction )
 				transactionInfo.nodeParamTransaction = new CNodeParamTransaction;
@@ -377,8 +377,8 @@ ITransaction* IscStatement::startTransaction()
 		}
 		else
 		{
-			tpbBuffer = tr->nodeParamTransaction->tpbBuffer;
-			count = tr->nodeParamTransaction->lengthTpbBuffer;
+			tpbBuffer = tr->nodeParamTransaction->tpbBuffer.data();
+			count = (int)tr->nodeParamTransaction->tpbBuffer.size();
 			tr->autoCommit = tr->nodeParamTransaction->autoCommit;
 		}
 

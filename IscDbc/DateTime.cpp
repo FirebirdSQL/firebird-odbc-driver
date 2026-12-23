@@ -256,7 +256,7 @@ DateTime DateTime::convert(const char *dateString, int length)
 		(date.date == -1) ||
 	    (time.tm_mon != month - 1) || 
 		(time.tm_mday != day))
-		throw SQLEXCEPTION (CONVERSION_ERROR, 
+		throw SQLEXCEPTION (SQLError::Format, CONVERSION_ERROR,
 				"error converting to date from %s", dateString);
 	return date;
 }
