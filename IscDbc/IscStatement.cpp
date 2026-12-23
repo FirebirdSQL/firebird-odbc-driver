@@ -761,6 +761,19 @@ bool IscStatement::executeProcedure()
 	return outputSqlda.getColumnCount() > 0;
 }
 
+// executeProcedure() leaves its transaction open in autocommit mode, because the
+// output values can be BLOBs that belong to it. Commits what was executed so far.
+void IscStatement::commitAutoProcedure()
+{
+	if ( transactionLocal )
+	{
+		if ( transactionInfo.autoCommit )
+			commitLocal();
+	}
+	else if ( connection->transactionInfo.autoCommit )
+		connection->commitAuto();
+}
+
 void IscStatement::clearResults()
 {
 #if 0

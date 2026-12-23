@@ -83,6 +83,8 @@ public:
 	SQLRETURN executeStatement();
 	SQLRETURN executeStatementParamArray();
 	SQLRETURN executeProcedure();
+	void setProcedureResultSet();
+	SQLRETURN executeProcedureParamSet( SQLRETURN ret, bool arrayColumnWiseBinding = false );
 	SQLRETURN executeCommit();
 	SQLRETURN executeRollback();
 	SQLRETURN executeNone();
