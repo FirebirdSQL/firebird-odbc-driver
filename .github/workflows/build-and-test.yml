@@ -52,16 +52,25 @@ jobs:
             artifact-name: windows-arm64-binaries
             firebird-branch: master
 
+          # The released Linux binaries are built on ubuntu-22.04 on purpose: a
+          # driver needs at least the glibc it was linked against (2.34 there,
+          # 2.38 when built on 26.04), so a newer image would lock out Ubuntu
+          # 22.04, Debian 12 and RHEL 9. Everything else runs on 26.04.
+
           # ── Linux x64 native ─────────────────────────────────────────────────
-          - os: ubuntu-26.04
+          - os: ubuntu-22.04
             artifact-name: linux-x64-binaries
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04
             firebird-version: '5.0.4'
           - os: ubuntu-26.04
             firebird-branch: master
 
           # ── Linux ARM64 native ──────────────────────────────────────────────
-          - os: ubuntu-26.04-arm
+          - os: ubuntu-22.04-arm
             artifact-name: linux-arm64-binaries
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04-arm
             firebird-version: '5.0.4'
           - os: ubuntu-26.04-arm
             firebird-branch: master
