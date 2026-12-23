@@ -73,6 +73,8 @@
 //
 //////////////////////////////////////////////////////////////////////
 
+#include <string>
+#include <vector>
 #include <stdio.h>
 #ifndef _WINDOWS
 #include <unistd.h>
@@ -513,10 +515,13 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 	const char *end = (const char*) connectString + length;
 	JString driver = DRIVER_FULL_NAME;
 
+	// no name or value is longer than the whole string
+	std::vector<char> nameBuffer (length + 1), valueBuffer (length + 1);
+
 	for (const char *p = (const char*) connectString; p < end;)
 	{
-		char name [256];
-		char value [256];
+		char *name = nameBuffer.data();
+		char *value = valueBuffer.data();
 		int nameLength;
 		char *q = name;
 		char c;
@@ -535,7 +540,7 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 
 			while (p < end && *p == ' ') p++;
 
-			if (*p == '{')
+			if (p < end && *p == '{')
 			{
 				term = '}';
 				p++;
@@ -584,10 +589,14 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 		{
 			if ( strlen(value) > 40 )
 			{
-				char buffer[256];
+				int size = (int)strlen( value ) / 2 + 1;
+				JString decoded;
+				char *buffer = decoded.getBuffer( size - 1 );
 				CSecurityPassword security;
-				security.decode( value, buffer );
-				password = buffer;
+				if ( security.decode( value, buffer, size ) )
+					password = buffer;
+				else
+					password = value;
 			}
 			else
 				password = value;
@@ -677,35 +686,33 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 
 	expandConnectParameters();
 
-	char returnString [1024], *r = returnString;
-
-	*r = '\0';
+	std::string returnString;
 
 	if (!dsn.IsEmpty())
 	{
-		r = appendString (r, SETUP_DSN"=");
-		r = appendString (r, dsn);
+		returnString += SETUP_DSN"=";
+		returnString += (const char *)dsn;
 	}
 
 	if (!driver.IsEmpty())
 	{
-		if ( r > returnString )
-			r = appendString (r, ";" SETUP_DRIVER"=");
+		if ( !returnString.empty() )
+			returnString += ";" SETUP_DRIVER"=";
 		else
-			r = appendString (r, SETUP_DRIVER"=");
-		r = appendString (r, driver);
+			returnString += SETUP_DRIVER"=";
+		returnString += (const char *)driver;
 	}
 
 	if (!databaseName.IsEmpty())
 	{
-		r = appendString (r, ";" SETUP_DBNAME"=");
-		r = appendString (r, databaseName);
+		returnString += ";" SETUP_DBNAME"=";
+		returnString += (const char *)databaseName;
 	}
 
 	if (!charset.IsEmpty())
 	{
-		r = appendString (r, ";" KEY_DSN_CHARSET"=");
-		r = appendString (r, charset);
+		returnString += ";" KEY_DSN_CHARSET"=";
+		returnString += (const char *)charset;
 	}
 
 #ifdef _WINDOWS
@@ -741,47 +748,48 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 	{
 		if (!password.IsEmpty())
 		{
-			r = appendString (r, ";" KEY_DSN_PWD"=");
+			returnString += ";" KEY_DSN_PWD"=";
 
 			if ( connection->getUseAppOdbcVersion() == SQL_OV_ODBC3 )
 			{
-				char buffer[256];
+				int size = (40 + (int)strlen( password )) * 2 + 1;
+				JString encoded;
+				char *buffer = encoded.getBuffer( size - 1 );
 				CSecurityPassword security;
-				security.encode( (char*)(const char *)password, buffer );
-				r = appendString (r, buffer);
+				if ( security.encode( password, buffer, size ) )
+					returnString += (const char *)buffer;
 			}
 			else
-				r = appendString (r, password);
+				returnString += (const char *)password;
 		}
 
 		if (!account.IsEmpty())
 		{
-			r = appendString (r, ";" KEY_DSN_UID"=");
-			r = appendString (r, account);
+			returnString += ";" KEY_DSN_UID"=";
+			returnString += (const char *)account;
 		}
 
 		if (!role.IsEmpty())
 		{
-			r = appendString (r, ";" SETUP_ROLE"=");
-			r = appendString (r, role);
+			returnString += ";" SETUP_ROLE"=";
+			returnString += (const char *)role;
 		}
 
 		if (!client.IsEmpty())
 		{
-			r = appendString (r, ";" SETUP_CLIENT"=");
-			r = appendString (r, client);
+			returnString += ";" SETUP_CLIENT"=";
+			returnString += (const char *)client;
 		}
 
 		if (!filedsn.IsEmpty())
 		{
-			r = appendString (r, ";" KEY_FILEDSN"=");
-			r = appendString (r, filedsn);
+			returnString += ";" KEY_FILEDSN"=";
+			returnString += (const char *)filedsn;
 		}
 
-		*r++ = ';';
-		*r = '\0';
+		returnString += ';';
 
-		if (setString ((UCHAR*) returnString, r - returnString, outConnectBuffer, connectBufferLength, outStringLength))
+		if (setString ((UCHAR*) returnString.c_str(), (int)returnString.length(), outConnectBuffer, connectBufferLength, outStringLength))
 			postError ("01004", "String data, right truncated");
 	}
 
@@ -810,10 +818,13 @@ SQLRETURN OdbcConnection::sqlBrowseConnect(SQLCHAR * inConnectionString, SQLSMAL
 
 	levelBrowseConnect = 0;
 
+	// no name or value is longer than the whole string
+	std::vector<char> nameBuffer (length + 1), valueBuffer (length + 1);
+
 	for (const char *p = (const char*) inConnectionString; p < end;)
 	{
-		char name [256];
-		char value [256];
+		char *name = nameBuffer.data();
+		char *value = valueBuffer.data();
 		char *q = name;
 		char c;
 
@@ -891,94 +902,92 @@ SQLRETURN OdbcConnection::sqlBrowseConnect(SQLCHAR * inConnectionString, SQLSMAL
 	if( levelBrowseConnect == 1 )
 		expandConnectParameters();
 
-	char returnString [1024], *r = returnString;
-	*r = '\0';
-
+	std::string returnString;
 	switch ( levelBrowseConnect )
 	{
 	case 1:
-		r = appendString (r, "*ROLE=");
+		returnString += "*ROLE=";
 		if (!role.IsEmpty())
-			r = appendString (r, role);
+			returnString += (const char *)role;
 		else
-			r = appendString (r, "?");
+			returnString += "?";
 
-		r = appendString (r, "*CHARSET=");
+		returnString += "*CHARSET=";
 		if (!charset.IsEmpty())
-			r = appendString (r, charset);
+			returnString += (const char *)charset;
 		else
-			r = appendString (r, "?");
+			returnString += "?";
 
-		r = appendString (r, ";UID=");
+		returnString += ";UID=";
 		if (!account.IsEmpty())
-			r = appendString (r, account);
+			returnString += (const char *)account;
 		else
-			r = appendString (r, "?");
+			returnString += "?";
 
-		r = appendString (r, ";PWD=");
+		returnString += ";PWD=";
 		if (!password.IsEmpty())
-			r = appendString (r, password);
+			returnString += (const char *)password;
 		else
-			r = appendString (r, "?");
+			returnString += "?";
 
 		break;
 
 	case 2:
-		r = appendString (r, "DBNAME=");
+		returnString += "DBNAME=";
 		if (!databaseName.IsEmpty())
-			r = appendString (r, databaseName);
+			returnString += (const char *)databaseName;
 		else
-			r = appendString (r, "?");
+			returnString += "?";
 		break;
 
 	case 3:
 		if (!dsn.IsEmpty())
 		{
-			r = appendString (r, "DSN=");
-			r = appendString (r, dsn);
+			returnString += "DSN=";
+			returnString += (const char *)dsn;
 		}
 
 		if (!driver.IsEmpty())
 		{
-			r = appendString (r, ";DRIVER=");
-			r = appendString (r, driver);
+			returnString += ";DRIVER=";
+			returnString += (const char *)driver;
 		}
 
 		if (!role.IsEmpty())
 		{
-			r = appendString (r, ";ROLE=");
-			r = appendString (r, role);
+			returnString += ";ROLE=";
+			returnString += (const char *)role;
 		}
 
 		if (!charset.IsEmpty())
 		{
-			r = appendString (r, ";CHARSET=");
-			r = appendString (r, charset);
+			returnString += ";CHARSET=";
+			returnString += (const char *)charset;
 		}
 
 		if (!account.IsEmpty())
 		{
-			r = appendString (r, ";UID=");
-			r = appendString (r, account);
+			returnString += ";UID=";
+			returnString += (const char *)account;
 		}
 
 		if (!password.IsEmpty())
 		{
-			r = appendString (r, ";PWD=");
-			r = appendString (r, password);
+			returnString += ";PWD=";
+			returnString += (const char *)password;
 		}
 
 		if (!databaseName.IsEmpty())
 		{
-			r = appendString (r, ";DBNAME=");
-			r = appendString (r, databaseName);
+			returnString += ";DBNAME=";
+			returnString += (const char *)databaseName;
 		}
 		break;
 	}
 
 	if ( outConnectionString && bufferLength )
 	{
-		if (setString ((UCHAR*) returnString, r - returnString, outConnectionString, bufferLength, stringLength2Ptr))
+		if (setString ((UCHAR*) returnString.c_str(), (int)returnString.length(), outConnectionString, bufferLength, stringLength2Ptr))
 			postError ("01004", "String data, right truncated");
 	}
 
@@ -1058,21 +1067,25 @@ SQLRETURN OdbcConnection::sqlNativeSql( SQLCHAR * inStatementText, SQLINTEGER te
 
 JString OdbcConnection::readAttribute(const char * attribute)
 {
-	char buffer [256];
+	char buffer [8192] = "";	// a stored password is more than twice as long as the password
 
-	int ret = SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), env->odbcIniFileName);
-	if (ret < 0) ret = 0;
+	if ( SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), env->odbcIniFileName) < 0 )
+		return JString ("", 0);
 
-	return JString (buffer, ret);
+	buffer [sizeof (buffer) - 1] = 0;
+	return JString (buffer);
 }
 
 JString OdbcConnection::readAttributeFileDSN(const char * attribute)
 {
-	char buffer [256];
+	char buffer [8192] = "";
 	unsigned short ret;
 
 	if ( SQLReadFileDSN (filedsn, "ODBC", attribute, buffer, sizeof (buffer), &ret) )
-		return JString (buffer, ret);
+	{
+		buffer [sizeof (buffer) - 1] = 0;
+		return JString (buffer);
+	}
 
 	return JString ("", 0);
 }
@@ -1566,14 +1579,6 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 	return sqlSuccess();
 }
 
-char* OdbcConnection::appendString(char * ptr, const char * string)
-{
-	while (*string)
-		*ptr++ = *string++;
-
-	return ptr;
-}
-
 SQLRETURN OdbcConnection::allocHandle(int handleType, SQLHANDLE * outputHandle)
 {
 	clearErrors();
@@ -1621,11 +1626,16 @@ SQLRETURN OdbcConnection::sqlConnect(const SQLCHAR *dataSetName, int dsnLength, 
 	if (connected)
 		return sqlReturn (SQL_ERROR, "08002", "Connection name is use");
 
-	char temp [1024], *p = temp;
+	auto toString = []( const SQLCHAR *string, int length )
+	{
+		if ( !string )
+			return JString( "", 0 );
+		return length < 0 ? JString( (const char*)string ) : JString( (const char*)string, length );
+	};
 
-	dsn = getString (&p, dataSetName, dsnLength, "");
-	account = getString (&p, uid, uidLength, "");
-	password = getString (&p, passwd, passwdLength, "");
+	dsn = toString( dataSetName, dsnLength );
+	account = toString( uid, uidLength );
+	password = toString( passwd, passwdLength );
 	role = "";
 	charset = "";
 	expandConnectParameters();
@@ -1857,10 +1867,13 @@ void OdbcConnection::expandConnectParameters()
 			JString pass = readAttribute (SETUP_PASSWORD);
 			if ( pass.length() > 40 )
 			{
-				char buffer[256];
+				JString decoded;
+				char *buffer = decoded.getBuffer( pass.length() / 2 );
 				CSecurityPassword security;
-				security.decode( (char*)(const char *)pass, buffer );
-				password = buffer;
+				if ( security.decode( (const char *)pass, buffer, pass.length() / 2 + 1 ) )
+					password = buffer;
+				else
+					password = pass;
 			}
 			else
 				password = pass;
@@ -1977,10 +1990,13 @@ void OdbcConnection::expandConnectParameters()
 			JString pass = readAttributeFileDSN (SETUP_PASSWORD);
 			if ( pass.length() > 40 )
 			{
-				char buffer[256];
+				JString decoded;
+				char *buffer = decoded.getBuffer( pass.length() / 2 );
 				CSecurityPassword security;
-				security.decode( (char*)(const char *)pass, buffer );
-				password = buffer;
+				if ( security.decode( (const char *)pass, buffer, pass.length() / 2 + 1 ) )
+					password = buffer;
+				else
+					password = pass;
 			}
 			else
 				password = pass;
@@ -2092,10 +2108,12 @@ void OdbcConnection::saveConnectParameters()
 	writeAttributeFileDSN (SETUP_SET_COMPAT_BIND, setCompatBindStr);
 	writeAttributeFileDSN (SETUP_ENABLE_WIRECOMPRESSION, enableWireCompression ? "Y" : "N");
 
-	char buffer[256];
+	int size = (40 + (int)strlen( password )) * 2 + 1;
+	JString encoded;
+	char *buffer = encoded.getBuffer( size - 1 );
 	CSecurityPassword security;
-	security.encode( (char*)(const char *)password, buffer );
-	writeAttributeFileDSN (SETUP_PASSWORD, buffer);
+	if ( security.encode( password, buffer, size ) )
+		writeAttributeFileDSN (SETUP_PASSWORD, buffer);
 }
 
 OdbcDesc* OdbcConnection::allocDescriptor(OdbcDescType type)

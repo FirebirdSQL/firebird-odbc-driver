@@ -761,6 +761,31 @@ bool IscStatement::executeProcedure()
 	return outputSqlda.getColumnCount() > 0;
 }
 
+// executeProcedure() leaves its transaction open in autocommit mode, because the
+// output values can be BLOBs that belong to it. The caller ends the transaction
+// with one of these when it has read the values; a result set does it on closing.
+void IscStatement::commitAutoProcedure()
+{
+	if ( transactionLocal )
+	{
+		if ( transactionInfo.autoCommit )
+			commitLocal();
+	}
+	else if ( connection->transactionInfo.autoCommit )
+		connection->commitAuto();
+}
+
+void IscStatement::rollbackAutoProcedure()
+{
+	if ( transactionLocal )
+	{
+		if ( transactionInfo.autoCommit )
+			rollbackLocal();
+	}
+	else if ( connection->transactionInfo.autoCommit )
+		connection->rollbackAuto();
+}
+
 void IscStatement::clearResults()
 {
 #if 0
@@ -856,8 +881,7 @@ void IscStatement::setValue( Value *value, unsigned index, Sqlda& sqlData )
 			{
 			case SQL_TEXT:
 				{
-				buf [ var->sqllen ] = 0;    
-				value->setString (buf, false);
+				value->setString (var->sqllen, buf, true);
 				}
 				break;
 

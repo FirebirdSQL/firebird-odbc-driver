@@ -836,3 +836,73 @@ TEST_F(ConnectOptionsTest, NonexistentDatabaseReturnsValidDiagRec) {
         << "Message must contain more than a single byte; got '"
         << (char*)msg << "'";
 }
+
+// ===== Connection strings with long values =====
+
+class LongConnectionStringTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hLong)));
+    }
+
+    void TearDown() override {
+        if (hLong != SQL_NULL_HDBC) {
+            SQLDisconnect(hLong);
+            SQLFreeHandle(SQL_HANDLE_DBC, hLong);
+        }
+        OdbcConnectedTest::TearDown();
+    }
+
+    SQLHDBC hLong = SQL_NULL_HDBC;
+};
+
+TEST_F(LongConnectionStringTest, LongValueAndKeyword) {
+    std::string conn = GetConnectionString();
+    if (conn.back() != ';') conn += ';';
+    conn += "DESCRIPTION=" + std::string(3000, 'd') + ";" + std::string(3000, 'k') + "=1;";
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+    EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_DBC, hLong);
+}
+
+TEST_F(LongConnectionStringTest, LongDatabaseNameFails) {
+    std::string conn = GetConnectionString() + ";DBNAME=/no/such/" + std::string(3000, 'x') + ";";
+    SQLCHAR out[8192] = {};
+    SQLSMALLINT outLen = 0;
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        out, sizeof(out), &outLen, SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_FALSE(GetSqlState(SQL_HANDLE_DBC, hLong).empty());
+}
+
+TEST_F(LongConnectionStringTest, LongClientLibraryNameFails) {
+    std::string conn = GetConnectionString() + ";CLIENT=/no/such/" + std::string(3000, 'x') + ";";
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_FALSE(GetSqlState(SQL_HANDLE_DBC, hLong).empty());
+}
+
+// "/./" in the path makes the returned string long and still opens the same database.
+TEST_F(LongConnectionStringTest, LongReturnedString) {
+    std::string conn = GetConnectionString();
+    const size_t database = conn.find("Database=");
+    const size_t slash = database == std::string::npos ? database
+        : conn.rfind('/', conn.find(';', database));
+    if (slash == std::string::npos || slash < database)
+        GTEST_SKIP() << "Needs a database path with a slash";
+    std::string dots;
+    for (int i = 0; i < 700; ++i) dots += "/.";
+    conn.insert(slash, dots);
+
+    SQLCHAR out[8192] = {};
+    SQLSMALLINT outLen = 0;
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        out, sizeof(out), &outLen, SQL_DRIVER_NOPROMPT);
+    if (!SQL_SUCCEEDED(rc))
+        GTEST_SKIP() << "The path is too long here: " << GetOdbcError(SQL_HANDLE_DBC, hLong);
+    EXPECT_NE(std::string((char*)out).find(dots), std::string::npos);
+    EXPECT_EQ(outLen, (SQLSMALLINT)strlen((char*)out));
+}

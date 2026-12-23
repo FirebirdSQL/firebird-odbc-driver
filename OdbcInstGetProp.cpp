@@ -43,7 +43,7 @@ static const char *useshemas []=
 	NULL
 };
 
-static const char *szHelpPassword = "Your Password will be used to gain additional information from the DBMS and will not be saved anywhere.";
+static const char *szHelpPassword = "Your Password is used to connect to the DBMS and is saved in the data source configuration (ODBC.INI) in a reversible obfuscated form (not securely encrypted).";
 static const char *szHelpReadOnly = "Init transaction (default Write)";
 static const char *szHelpNoWait = "Init transaction (default Wait)";
 static const char *szHelpQuotedIdentifier = "Quoted identifier (default Yes)";

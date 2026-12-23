@@ -1664,10 +1664,12 @@ void Setup::writeAttributes()
 	writeAttribute( SETUP_ENABLE_COMPAT_BIND, enableCompatBind);
 	writeAttribute( SETUP_ENABLE_WIRECOMPRESSION, enableWireCompression);
 
-	char buffer[256];
+	int len = (int)strlen( (const char *)password );
+	JString encoded;
+	char *buffer = encoded.getBuffer( (40 + len) * 2 );
 	CSecurityPassword security;
-	security.encode( (char*)(const char *)password, buffer );
-	writeAttribute( SETUP_PASSWORD, buffer );
+	if ( security.encode( (const char *)password, buffer, (40 + len) * 2 + 1 ) )
+		writeAttribute( SETUP_PASSWORD, buffer );
 }
 
 void Setup::readAttributes()
@@ -1696,10 +1698,13 @@ void Setup::readAttributes()
 	JString pass = readAttribute( SETUP_PASSWORD );
 	if ( pass.length() > 40 )
 	{
-		char buffer[256];
+		JString decoded;
+		char *buffer = decoded.getBuffer( pass.length() / 2 );
 		CSecurityPassword security;
-		security.decode( (char*)(const char *)pass, buffer );
-		password = buffer;
+		if ( security.decode( (const char *)pass, buffer, pass.length() / 2 + 1 ) )
+			password = buffer;
+		else
+			password = pass;
 	}
 	else
 		password = pass;
@@ -1712,12 +1717,13 @@ void Setup::writeAttribute(const char * attribute, const char * value)
 
 JString Setup::readAttribute (const char * attribute)
 {
-	char buffer [256];
+	char buffer [8192] = "";	// a stored password is more than twice as long as the password
 
-	int ret = SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), "ODBC.INI");
-	if (ret < 0) ret = 0;
+	if ( SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), "ODBC.INI") < 0 )
+		return JString ("", 0);
 
-	return JString (buffer, ret);
+	buffer [sizeof (buffer) - 1] = 0;
+	return JString (buffer);
 }
 
 }; // end namespace OdbcJdbcSetupLibrary
