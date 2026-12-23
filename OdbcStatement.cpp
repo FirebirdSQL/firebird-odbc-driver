@@ -161,7 +161,7 @@ static void TraceOutput(char * msg, intptr_t val)
 
 //	Bound Address + Binding Offset + ((Row Number - 1) x Element Size)
 //	*ptr = binding->pointer + bindOffsetPtr + ((1 - 1) * rowBindType); // <-- for single row
-#define GETBOUNDADDRESS(binding)	( (uintptr_t)binding->dataPtr + ( applicationParamDescriptor->headBindType ? (uintptr_t)bindOffsetPtr : 0 ) );
+#define GETBOUNDADDRESS(binding)	( (uintptr_t)binding->dataPtr + ( bindOffsetPtr ? *bindOffsetPtr : 0 ) );
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
@@ -2074,7 +2074,7 @@ void OdbcStatement::rebindParam ( bool initAttrDataAtExec )
 		{
 			SQLLEN * length;
 
-			if ( !applicationParamDescriptor->headBindOffsetPtr )
+			if ( !recordApp->indicatorPtr || !applicationParamDescriptor->headBindOffsetPtr )
 				length = recordApp->indicatorPtr;
 			else
 				length = (SQLLEN*)((char*)recordApp->indicatorPtr + *applicationParamDescriptor->headBindOffsetPtr);
@@ -2978,8 +2978,9 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding )
 
 			if ( arrayColumnWiseBinding )
 			{
-				bindOffsetColumnWiseBinding = ( *applicationParamDescriptor->headBindOffsetPtr
-												+ rowNumberParamArray ) * record->sizeColumnExtendedFetch;
+				// the bind offset is in bytes, only the row number counts elements
+				bindOffsetColumnWiseBinding = *applicationParamDescriptor->headBindOffsetPtr
+												+ (SQLLEN)rowNumberParamArray * record->sizeColumnExtendedFetch;
 
 				convert->setBindOffsetPtrFrom ( &bindOffsetColumnWiseBinding, 
 												&bindOffsetIndColumnWiseBinding );
@@ -3111,7 +3112,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 		++*rowCountPt;
 
 		if ( arrayColumnWiseBinding )
-			bindOffsetIndColumnWiseBinding = ( bindOffsetPtrTmp + rowNumberParamArray ) * sizeof ( SQLLEN );
+			bindOffsetIndColumnWiseBinding = bindOffsetPtrTmp + (SQLLEN)rowNumberParamArray * sizeof ( SQLLEN );
 
 		try
 		{
@@ -3430,11 +3431,33 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 				valueSize = (SQLINTEGER)strlen( (char*)value );
 
 		CBindColumn &bindParam = (*listBindIn)[ parameterNeedData - 1 ];
-		SQLPOINTER valueSave = binding->dataPtr;
+
+		// Convert from the buffer and length of this call. The application's own
+		// length/indicator keeps SQL_DATA_AT_EXEC for the next execution, and the
+		// bind offset applies to the bound buffers only.
+		SQLPOINTER dataPtrSave = binding->dataPtr;
+		SQLLEN *indicatorPtrSave = binding->indicatorPtr;
+		SQLLEN *octetLengthPtrSave = binding->octetLengthPtr;
+
 		binding->dataPtr = value;
-		*binding->indicatorPtr = valueSize;
-		(convert->*bindParam.appRecord->fnConv)(bindParam.appRecord,bindParam.impRecord);
-		binding->dataPtr = valueSave;
+		binding->indicatorPtr = binding->octetLengthPtr = &valueSize;
+		convert->setBindOffsetPtrFrom ( NULL, NULL );
+
+		SQLRETURN ret = (convert->*bindParam.appRecord->fnConv)(bindParam.appRecord,bindParam.impRecord);
+
+		binding->dataPtr = dataPtrSave;
+		binding->indicatorPtr = indicatorPtrSave;
+		binding->octetLengthPtr = octetLengthPtrSave;
+		convert->setBindOffsetPtrFrom ( applicationParamDescriptor->headBindOffsetPtr, applicationParamDescriptor->headBindOffsetPtr );
+
+		if ( ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO )
+		{
+			// the value was not taken over: give up this execution
+			binding->startedTransfer = false;
+			binding->dataOffset = 0;
+			parameterNeedData = 0;
+			return ret;
+		}
 	}
 	return sqlSuccess();
 }

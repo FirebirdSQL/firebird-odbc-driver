@@ -1342,3 +1342,59 @@ TEST_F(ArrayBindingTest, ColumnWiseFixedLengthBufferLengthIgnored) {
     }
     EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
 }
+
+// ===== SQL_ATTR_PARAM_BIND_OFFSET_PTR =====
+
+class ParamBindOffsetTest : public OdbcConnectedTest {
+protected:
+    std::string ReadAll(const char* sql) {
+        ReallocStmt();
+        ExecDirect(sql);
+        std::string all;
+        while (SQL_SUCCEEDED(SQLFetch(hStmt))) {
+            char text[40] = {};
+            SQLLEN ind = 0;
+            SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind);
+            all += (ind == SQL_NULL_DATA ? "null" : text) + std::string(";");
+        }
+        return all;
+    }
+};
+
+// The offset is a number of bytes, also for column-wise arrays.
+TEST_F(ParamBindOffsetTest, ColumnWiseArrayOffsetIsInBytes) {
+    TempTable table(this, "ODBC_TEST_POFF", "V INTEGER");
+    ReallocStmt();
+    SQLINTEGER values[40];
+    SQLLEN inds[40];
+    for (int i = 0; i < 40; ++i) {
+        values[i] = -i;
+        inds[i] = SQL_NULL_DATA;
+    }
+    // 8 bytes: two integers and one indicator further
+    SQLLEN offset = sizeof(SQLLEN);
+    const int firstValue = sizeof(SQLLEN) / sizeof(SQLINTEGER);
+    for (int i = 0; i < 3; ++i) {
+        values[firstValue + i] = 10 + i;
+        inds[1 + i] = 0;
+    }
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)3, 0);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, &offset, 0);
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, inds);
+    SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_POFF VALUES (?)", SQL_NTS);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_POFF ORDER BY V"), "10;11;12;");
+}
+
+// A parameter without a length/indicator buffer has nothing the offset applies to.
+TEST_F(ParamBindOffsetTest, OffsetWithoutIndicator) {
+    TempTable table(this, "ODBC_TEST_POFF", "V INTEGER");
+    ReallocStmt();
+    SQLINTEGER values[4] = {1, 2, 3, 4};
+    SQLLEN offset = 2 * sizeof(SQLINTEGER);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, &offset, 0);
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, NULL);
+    SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_POFF VALUES (?)", SQL_NTS);
+    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_POFF"), "3;");
+}

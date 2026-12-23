@@ -181,12 +181,102 @@ void OdbcConvert::setBindOffsetPtrFrom(SQLLEN *bindOffsetPtr, SQLLEN *bindOffset
 		bindOffsetPtrIndFrom = &tempBindOffsetPtr;
 }
 
+// The converters below read every integer C type as signed (SQL_C_*TINYINT as
+// unsigned, except to text) and several ignore the scale of the parameter.
+// A parameter whose value they would change goes through SQL_C_SBIGINT.
+bool OdbcConvert::isWidenedParam(DescRecord * from, DescRecord * to)
+{
+	switch ( from->conciseType )
+	{
+	case SQL_C_TINYINT:
+	case SQL_C_UTINYINT:
+	case SQL_C_STINYINT:
+	case SQL_C_SHORT:
+	case SQL_C_SSHORT:
+	case SQL_C_USHORT:
+	case SQL_C_ULONG:
+		return getBigintParamFunction ( from, to ) != NULL;
+	}
+	return false;
+}
+
+ADRESS_FUNCTION OdbcConvert::getBigintParamFunction(DescRecord * from, DescRecord * to)
+{
+	switch ( to->conciseType )
+	{
+	case SQL_C_SHORT:
+	case SQL_C_SSHORT:
+		return &OdbcConvert::convBigintToShort;
+	case SQL_C_LONG:
+	case SQL_C_SLONG:
+		return &OdbcConvert::convBigintToLong;
+	case SQL_C_SBIGINT:
+		return &OdbcConvert::convBigintToBigint;
+	case SQL_C_FLOAT:
+		if ( from->scale || to->scale )
+			return &OdbcConvert::convBigintToFloatWithScale;
+		return &OdbcConvert::convBigintToFloat;
+	case SQL_C_DOUBLE:
+		if ( from->scale || to->scale )
+			return &OdbcConvert::convBigintToDoubleWithScale;
+		return &OdbcConvert::convBigintToDouble;
+	case SQL_C_CHAR:
+	case SQL_C_WCHAR:
+		return &OdbcConvert::convBigintToString;
+	}
+	return NULL;
+}
+
+int OdbcConvert::convIntegerParam(DescRecord * from, DescRecord * to)
+{
+	SQLPOINTER pointer = getAdressBindDataFrom((char*)from->dataPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+	QUAD value = 0;
+
+	if ( pointer && !checkIndicatorPtr( indicatorFrom, SQL_NULL_DATA, from ) )
+	{
+		switch ( from->conciseType )
+		{
+		case SQL_C_STINYINT:
+			value = *(signed char*)pointer;
+			break;
+		case SQL_C_TINYINT:
+		case SQL_C_UTINYINT:
+			value = *(unsigned char*)pointer;
+			break;
+		case SQL_C_USHORT:
+			value = *(unsigned short*)pointer;
+			break;
+		case SQL_C_ULONG:
+			value = *(unsigned int*)pointer;
+			break;
+		default:
+			value = *(short*)pointer;
+		}
+	}
+
+	SQLPOINTER dataPtrSave = from->dataPtr;
+	SQLLEN * bindOffsetSave = bindOffsetPtrFrom;
+
+	from->dataPtr = &value;
+	bindOffsetPtrFrom = &tempBindOffsetPtr;
+
+	int ret = (this->*getBigintParamFunction ( from, to ))( from, to );
+
+	from->dataPtr = dataPtrSave;
+	bindOffsetPtrFrom = bindOffsetSave;
+	return ret;
+}
+
 ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * to)
 {
 	bIdentity = false;
 
 	if ( to->isIndicatorSqlDa )
 		setHeadSqlVar ( to );
+
+	if ( to->isIndicatorSqlDa && !from->isIndicatorSqlDa && isWidenedParam ( from, to ) )
+		return &OdbcConvert::convIntegerParam;
 
 	switch(from->conciseType)
 	{
@@ -3960,10 +4050,10 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 	else
 	{
 		if ( !to->isLocalDataPtr )
-		{
 			to->allocateLocalDataPtr();
-			to->headSqlVarPtr->setSqlData( to->localDataPtr );
-		}
+
+		// an execution without data-at-execution leaves the application's buffer here
+		to->headSqlVarPtr->setSqlData( to->localDataPtr );
 
 		if ( len + from->dataOffset > to->length )
 		{

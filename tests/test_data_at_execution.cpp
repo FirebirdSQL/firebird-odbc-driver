@@ -308,3 +308,116 @@ TEST_F(DataAtExecutionTest, BlobDAE) {
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
     EXPECT_STREQ((char*)buf, blobText.c_str());
 }
+
+// ===== The application's buffers during SQLPutData =====
+
+class PutDataBuffersTest : public OdbcConnectedTest {
+protected:
+    // Answers one SQL_NEED_DATA round and finishes the execution.
+    SQLRETURN Supply(SQLPOINTER value, SQLLEN size, SQLPOINTER* token) {
+        SQLRETURN rc = SQLParamData(hStmt, token);
+        if (rc != SQL_NEED_DATA)
+            return rc;
+        rc = SQLPutData(hStmt, value, size);
+        if (!SQL_SUCCEEDED(rc))
+            return rc;
+        SQLPOINTER next = nullptr;
+        return SQLParamData(hStmt, &next);
+    }
+
+    std::string ReadAll(const char* sql) {
+        ReallocStmt();
+        ExecDirect(sql);
+        std::string all;
+        while (SQL_SUCCEEDED(SQLFetch(hStmt))) {
+            char text[40] = {};
+            SQLLEN ind = 0;
+            SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind);
+            all += (ind == SQL_NULL_DATA ? "null" : text) + std::string(";");
+        }
+        return all;
+    }
+};
+
+// SQL_DATA_AT_EXEC set once serves every execution, and an execution with a
+// bound value in between does not disturb the next one.
+TEST_F(PutDataBuffersTest, IndicatorSurvivesExecutions) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "V VARCHAR(20)");
+    ReallocStmt();
+    char bound[20] = "bound";
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?)", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0,
+                     bound, sizeof(bound), &ind);
+
+    char one[] = "one", two[] = "two", three[] = "three";
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(one, 3, &token)));
+    EXPECT_EQ(token, (SQLPOINTER)bound);
+    ASSERT_EQ(ind, SQL_DATA_AT_EXEC) << "SQLPutData changed the application's indicator";
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(two, 3, &token)));
+
+    ind = SQL_NTS;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    ind = SQL_DATA_AT_EXEC;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(three, 5, &token)));
+    EXPECT_STREQ(bound, "bound");
+
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(nullptr, SQL_NULL_DATA, &token)));
+
+    EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_PUTD ORDER BY V NULLS LAST"),
+              "bound;one;three;two;null;");
+}
+
+// The bind offset applies to the bound address, not to the buffer of SQLPutData.
+TEST_F(PutDataBuffersTest, BindOffset) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "V VARCHAR(20)");
+    ReallocStmt();
+    struct Row { char data[8]; SQLLEN ind; } rows[2] = {};
+    rows[1].ind = SQL_DATA_AT_EXEC;
+    SQLLEN offset = sizeof(Row);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_TYPE, (SQLPOINTER)sizeof(Row), 0);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, &offset, 0);
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0,
+                     rows[0].data, sizeof(rows[0].data), &rows[0].ind);
+    ASSERT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?)", SQL_NTS),
+              SQL_NEED_DATA);
+    char value[] = "hello";
+    SQLPOINTER token = nullptr;
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(value, 5, &token)));
+    EXPECT_EQ(token, (SQLPOINTER)rows[1].data);
+    EXPECT_EQ(rows[0].ind, 0);
+    EXPECT_EQ(rows[1].ind, SQL_DATA_AT_EXEC);
+    EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_PUTD"), "hello;");
+}
+
+// A value the parameter cannot take is an error of SQLPutData, and the
+// statement can be executed again.
+TEST_F(PutDataBuffersTest, ConversionErrorIsReported) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "V VARCHAR(3)");
+    ReallocStmt();
+    SQLINTEGER value = 1234567;
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?)", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &value, 0, &ind);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    ASSERT_EQ(SQLPutData(hStmt, &value, 0), SQL_ERROR);
+    EXPECT_NE(GetOdbcError(SQL_HANDLE_STMT, hStmt).find("22001"), std::string::npos);
+
+    value = 12;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(&value, 0, &token)));
+    EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_PUTD"), "12;");
+}
