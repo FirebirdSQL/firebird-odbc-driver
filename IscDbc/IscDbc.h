@@ -49,7 +49,7 @@
 
 #define SQLEXCEPTION		SQLError
 #define NOT_YET_IMPLEMENTED	throw SQLEXCEPTION (FEATURE_NOT_YET_IMPLEMENTED, "not yet implemented")
-#define NOT_SUPPORTED(type,rellen,rel,collen,col) throw SQLEXCEPTION (UNSUPPORTED_DATATYPE, "datatype is not supported in ODBC: %s column %*s.%*s", type,rellen,rel,collen,col)
+#define NOT_SUPPORTED(type,rellen,rel,collen,col) throw SQLEXCEPTION (SQLError::Format, UNSUPPORTED_DATATYPE, "datatype is not supported in ODBC: %s column %.*s.%.*s", type,rellen,rel,collen,col)
 
 #define THROW_ISC_EXCEPTION(connection, status)\
 const ISC_STATUS * statusVector = status->getErrors();\
