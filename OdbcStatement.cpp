@@ -2812,9 +2812,8 @@ void OdbcStatement::bindInputOutputParam(int param, DescRecord * recordApp)
 		case SQL_C_BINARY:
 			break;
 
-		default:
-			if ( !recordApp->sizeColumnExtendedFetch )
-				recordApp->sizeColumnExtendedFetch = ipd->getConciseSize( recordApp->conciseType, recordApp->length );
+		default:	// BufferLength is ignored for fixed-length C types
+			recordApp->sizeColumnExtendedFetch = ipd->getConciseSize( recordApp->conciseType, recordApp->length );
 		}
 
 //		if ( convert->isIdentity() )
