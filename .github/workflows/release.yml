@@ -4,44 +4,40 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
-  workflow_dispatch:  # allows manual retrigger via: gh workflow run Release --ref v<tag>
+  # On a tag this retriggers the release: gh workflow run Release --ref v<tag>
+  # On a branch it is a dry run: everything is built, packaged and tested, but
+  # nothing is published.
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-test:
     uses: ./.github/workflows/build-and-test.yml
 
-  release:
-    needs: build-and-test
+  version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     steps:
       - name: Get version from tag
         id: get_version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
-      - name: Detect prerelease
-        id: detect_prerelease
         run: |
-          if [[ "${{ github.ref }}" =~ -[a-zA-Z] ]]; then
-            echo "is_prerelease=true" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else
-            echo "is_prerelease=false" >> $GITHUB_OUTPUT
+            echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2.6.1
-        with:
-          name: Firebird ODBC Driver v${{ steps.get_version.outputs.version }}
-          draft: false
-          prerelease: ${{ steps.detect_prerelease.outputs.is_prerelease }}
-          generate_release_notes: true
-
   package-windows:
-    needs: [build-and-test, release]
+    needs: [build-and-test, version]
+    timeout-minutes: 15
     runs-on: windows-2022
 
     strategy:
@@ -61,8 +57,9 @@ jobs:
             suffix: win-arm64
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         sparse-checkout: |
           installer
           README.md
@@ -86,7 +83,7 @@ jobs:
     - name: Build MSI installer
       shell: pwsh
       run: |
-        $version = "${{ needs.release.outputs.version }}"
+        $version = "${{ needs.version.outputs.version }}"
         # MSI ProductVersion requires exactly 3 or 4 numeric parts — strip any prerelease suffix
         $msiVersion = ($version -replace '-.*', '') + '.0'
         $dllPath = Resolve-Path "artifacts/FirebirdODBC.dll"
@@ -110,7 +107,7 @@ jobs:
     - name: Package Windows ZIP
       shell: pwsh
       run: |
-        $version = "${{ needs.release.outputs.version }}"
+        $version = "${{ needs.version.outputs.version }}"
         $packageDir = "package-windows"
         New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
 
@@ -128,21 +125,18 @@ jobs:
         Compress-Archive -Path "$packageDir/*" `
           -DestinationPath "firebird-odbc-driver-$version-${{ matrix.suffix }}.zip"
 
-    - name: Upload release assets
-      uses: softprops/action-gh-release@v2.6.1
-      with:
-        files: |
-          firebird-odbc-driver-${{ needs.release.outputs.version }}-${{ matrix.suffix }}.msi
-          firebird-odbc-driver-${{ needs.release.outputs.version }}-${{ matrix.suffix }}.zip
-
-    - name: Upload MSI as workflow artifact (for installer tests)
+    - name: Upload packages
       uses: actions/upload-artifact@v7
       with:
-        name: msi-${{ matrix.suffix }}
-        path: firebird-odbc-driver-${{ needs.release.outputs.version }}-${{ matrix.suffix }}.msi
+        name: package-${{ matrix.suffix }}
+        if-no-files-found: error
+        path: |
+          firebird-odbc-driver-*.msi
+          firebird-odbc-driver-*.zip
 
   test-installer:
     needs: [package-windows]
+    timeout-minutes: 15
     runs-on: windows-2022
 
     strategy:
@@ -155,10 +149,10 @@ jobs:
           # ARM64 MSI cannot be installed on x64 runners — skip
 
     steps:
-    - name: Download MSI
+    - name: Download package
       uses: actions/download-artifact@v8
       with:
-        name: msi-${{ matrix.suffix }}
+        name: package-${{ matrix.suffix }}
         path: msi
 
     - name: Find MSI file
@@ -229,7 +223,8 @@ jobs:
         Write-Host "PASS: Driver cleanly uninstalled"
 
   package-linux:
-    needs: [build-and-test, release]
+    needs: [build-and-test, version]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
 
     strategy:
@@ -241,8 +236,9 @@ jobs:
             suffix: linux-arm64
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         sparse-checkout: README.md
 
     - name: Download Linux artifacts
@@ -253,7 +249,7 @@ jobs:
 
     - name: Package Linux build
       run: |
-        version="${{ needs.release.outputs.version }}"
+        version="${{ needs.version.outputs.version }}"
         packageDir="package-linux"
         mkdir -p "$packageDir"
 
@@ -272,8 +268,46 @@ jobs:
         cd "$packageDir"
         tar -czf "../firebird-odbc-driver-${version}-${{ matrix.suffix }}.tar.gz" *
 
-    - name: Upload release assets
-      uses: softprops/action-gh-release@v2.6.1
+    - name: Upload packages
+      uses: actions/upload-artifact@v7
       with:
-        files: |
-          firebird-odbc-driver-${{ needs.release.outputs.version }}-${{ matrix.suffix }}.tar.gz
+        name: package-${{ matrix.suffix }}
+        if-no-files-found: error
+        path: firebird-odbc-driver-*.tar.gz
+
+  # Runs last, so a release is only published once every package has been built
+  # and the installers have been tested.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, package-windows, package-linux, test-installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -l packages
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # Retriggered for an existing release: replace its packages.
+            gh release upload "$TAG" packages/* --clobber
+          else
+            args=()
+            if [[ "$TAG" =~ -[a-zA-Z] ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$TAG" packages/* --verify-tag --generate-notes \
+              --title "Firebird ODBC Driver v$VERSION" "${args[@]}"
+          fi
