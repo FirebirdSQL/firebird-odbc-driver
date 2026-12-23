@@ -98,7 +98,7 @@ void IscPreparedStatement::executeMetaDataQuery()
 Value* IscPreparedStatement::getParameter(int index)
 {
 	if (index < 0 || index >= parameters.count)
-		throw SQLEXCEPTION (RUNTIME_ERROR, "invalid parameter index %d", index);
+		throw SQLEXCEPTION (SQLError::Format, RUNTIME_ERROR, "invalid parameter index %d", index);
 
 	return parameters.values + index;
 }

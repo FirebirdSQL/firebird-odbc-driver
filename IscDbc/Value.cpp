@@ -750,7 +750,7 @@ QUAD Value::convertToQuad(double & divisor)
 		else if (c == DECIMAL_POINT)
 			decimal = true;
 		else if (c != ' ' && c != '\t' && c != '\n')
-			throw SQLEXCEPTION (CONVERSION_ERROR, "error converting to numeric from '%*s'",
+			throw SQLEXCEPTION (SQLError::Format, CONVERSION_ERROR, "error converting to numeric from '%.*s'",
 									data.string.length, data.string.string);
 		}
 
