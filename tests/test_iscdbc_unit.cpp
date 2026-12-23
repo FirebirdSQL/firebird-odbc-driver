@@ -3,6 +3,10 @@
 // The ODBC functions convert fetched rows themselves and never get here, so the
 // code covered by these tests cannot be reached through the driver manager.
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -15,6 +19,10 @@
 #include "DateTime.h"
 #include "Parameters.h"
 #include "ParametersEvents.h"
+
+#ifdef _WIN32
+UINT codePage = CP_ACP; // the driver defines it in Main.cpp, for MbsAndWcs.cpp
+#endif
 
 using namespace IscDbcLibrary;
 

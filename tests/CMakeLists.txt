@@ -123,6 +123,10 @@ if(TARGET IscDbc)
         test_iscdbc_unit.cpp
         $<TARGET_OBJECTS:IscDbc>
     )
+    if(WIN32)
+        # The driver supplies these text conversions to IscDbc.
+        target_sources(firebird_odbc_tests PRIVATE ../MbsAndWcs.cpp)
+    endif()
     target_link_libraries(firebird_odbc_tests PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
