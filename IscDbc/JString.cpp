@@ -176,11 +176,25 @@ void JString::Format (const char* stuff, ...)
  *
  **************************************/
 va_list	args;
-va_start (args, stuff);
 char	temp [1024];
 
-vsprintf (temp, stuff, args);
-setString (temp);
+va_start (args, stuff);
+int length = vsnprintf (temp, sizeof (temp), stuff, args);
+va_end (args);
+
+if (length < (int) sizeof (temp))
+	{
+	setString (length < 0 ? "" : temp);
+	return;
+	}
+
+// the arguments can refer to this string, so keep it until the text is built
+JString	text;
+text.alloc (length);
+va_start (args, stuff);
+vsnprintf (text.string, length + 1, stuff, args);
+va_end (args);
+*this = text;
 }
 
 const char* JString::getString()

@@ -1717,12 +1717,13 @@ void Setup::writeAttribute(const char * attribute, const char * value)
 
 JString Setup::readAttribute (const char * attribute)
 {
-	char buffer [256];
+	char buffer [8192] = "";	// a stored password is more than twice as long as the password
 
-	int ret = SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), "ODBC.INI");
-	if (ret < 0) ret = 0;
+	if ( SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), "ODBC.INI") < 0 )
+		return JString ("", 0);
 
-	return JString (buffer, ret);
+	buffer [sizeof (buffer) - 1] = 0;
+	return JString (buffer);
 }
 
 }; // end namespace OdbcJdbcSetupLibrary

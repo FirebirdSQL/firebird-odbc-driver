@@ -74,6 +74,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include <string>
+#include <vector>
 #include <stdio.h>
 #ifndef _WINDOWS
 #include <unistd.h>
@@ -514,10 +515,13 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 	const char *end = (const char*) connectString + length;
 	JString driver = DRIVER_FULL_NAME;
 
+	// no name or value is longer than the whole string
+	std::vector<char> nameBuffer (length + 1), valueBuffer (length + 1);
+
 	for (const char *p = (const char*) connectString; p < end;)
 	{
-		char name [256];
-		char value [256];
+		char *name = nameBuffer.data();
+		char *value = valueBuffer.data();
 		int nameLength;
 		char *q = name;
 		char c;
@@ -536,7 +540,7 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 
 			while (p < end && *p == ' ') p++;
 
-			if (*p == '{')
+			if (p < end && *p == '{')
 			{
 				term = '}';
 				p++;
@@ -814,10 +818,13 @@ SQLRETURN OdbcConnection::sqlBrowseConnect(SQLCHAR * inConnectionString, SQLSMAL
 
 	levelBrowseConnect = 0;
 
+	// no name or value is longer than the whole string
+	std::vector<char> nameBuffer (length + 1), valueBuffer (length + 1);
+
 	for (const char *p = (const char*) inConnectionString; p < end;)
 	{
-		char name [256];
-		char value [256];
+		char *name = nameBuffer.data();
+		char *value = valueBuffer.data();
 		char *q = name;
 		char c;
 
@@ -1060,21 +1067,25 @@ SQLRETURN OdbcConnection::sqlNativeSql( SQLCHAR * inStatementText, SQLINTEGER te
 
 JString OdbcConnection::readAttribute(const char * attribute)
 {
-	char buffer [256];
+	char buffer [8192] = "";	// a stored password is more than twice as long as the password
 
-	int ret = SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), env->odbcIniFileName);
-	if (ret < 0) ret = 0;
+	if ( SQLGetPrivateProfileString (dsn, attribute, "", buffer, sizeof (buffer), env->odbcIniFileName) < 0 )
+		return JString ("", 0);
 
-	return JString (buffer, ret);
+	buffer [sizeof (buffer) - 1] = 0;
+	return JString (buffer);
 }
 
 JString OdbcConnection::readAttributeFileDSN(const char * attribute)
 {
-	char buffer [256];
+	char buffer [8192] = "";
 	unsigned short ret;
 
 	if ( SQLReadFileDSN (filedsn, "ODBC", attribute, buffer, sizeof (buffer), &ret) )
-		return JString (buffer, ret);
+	{
+		buffer [sizeof (buffer) - 1] = 0;
+		return JString (buffer);
+	}
 
 	return JString ("", 0);
 }
@@ -1568,14 +1579,6 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 	return sqlSuccess();
 }
 
-char* OdbcConnection::appendString(char * ptr, const char * string)
-{
-	while (*string)
-		*ptr++ = *string++;
-
-	return ptr;
-}
-
 SQLRETURN OdbcConnection::allocHandle(int handleType, SQLHANDLE * outputHandle)
 {
 	clearErrors();
@@ -1623,11 +1626,16 @@ SQLRETURN OdbcConnection::sqlConnect(const SQLCHAR *dataSetName, int dsnLength, 
 	if (connected)
 		return sqlReturn (SQL_ERROR, "08002", "Connection name is use");
 
-	char temp [1024], *p = temp;
+	auto toString = []( const SQLCHAR *string, int length )
+	{
+		if ( !string )
+			return JString( "", 0 );
+		return length < 0 ? JString( (const char*)string ) : JString( (const char*)string, length );
+	};
 
-	dsn = getString (&p, dataSetName, dsnLength, "");
-	account = getString (&p, uid, uidLength, "");
-	password = getString (&p, passwd, passwdLength, "");
+	dsn = toString( dataSetName, dsnLength );
+	account = toString( uid, uidLength );
+	password = toString( passwd, passwdLength );
 	role = "";
 	charset = "";
 	expandConnectParameters();
