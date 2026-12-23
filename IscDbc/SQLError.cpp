@@ -39,64 +39,33 @@ namespace IscDbcLibrary {
 using namespace classJString;
 
 
-SQLError::SQLError (SqlCode code, const char *txt, ...)
+// Engine and application diagnostics are data, including any percent signs.
+SQLError::SQLError (SqlCode code, const char *txt)
+    : SQLError((int)code, 0, txt)
 {
-/**************************************
- *
- *		S Q L E x c e p t i o n
- *
- **************************************
- *
- * Functional description
- *		SQL exception -- quite generic.
- *
- **************************************/
-	va_list		args;
-	va_start	(args, txt);
-	char		temp [1024];
-
-	stackTrace = NULL;
-	useCount = 0;
-
-	if (vsnprintf (temp, sizeof (temp) - 1, txt, args) < 0)
-		temp [sizeof (temp) - 1] = 0;
-
-	text = temp;
-	sqlcode = (int) code;
-	fbcode = 0;
 }
-
-SQLError::SQLError(Stream * trace, SqlCode code, const char * txt, ...)
-{
-/**************************************
- *
- *		S Q L E x c e p t i o n
- *
- **************************************
- *
- * Functional description
- *		SQL exception -- quite generic.
- *
- **************************************/
-	va_list		args;
-	va_start	(args, txt);
-	char		temp [1024];
 
-	useCount = 0;
+SQLError::SQLError (FormatTag, SqlCode code, const char *format, ...)
+    : SQLError(code, "")
+{
+	char temp[1024] = {};
+	va_list args;
+	va_start(args, format);
+	vsnprintf(temp, sizeof(temp) - 1, format, args);
+	va_end(args);
+	text = temp;
+}
+
+SQLError::SQLError(Stream *trace, SqlCode code, const char *txt)
+    : SQLError(code, txt)
+{
 	int length = trace->getLength();
 	char *buffer = stackTrace.getBuffer (length + 1);
 	trace->getSegment (0, length, buffer);
 	buffer [length] = 0;
 	stackTrace.releaseBuffer();
-
-	if (vsnprintf (temp, sizeof (temp) - 1, txt, args) < 0)
-		temp [sizeof (temp) - 1] = 0;
-
-	text = temp;
-	sqlcode = (int) code;
-	fbcode = 0;
 }
-
+
 SQLError::~SQLError () throw()
 {
 /**************************************
@@ -112,7 +81,7 @@ SQLError::~SQLError () throw()
 
 }
 
-int SQLError::getSqlcode ()
+int SQLError::getSqlcode () const
 {
 /**************************************
  *
@@ -128,7 +97,7 @@ int SQLError::getSqlcode ()
 return sqlcode;
 }
 
-int SQLError::getFbcode ()
+int SQLError::getFbcode () const
 {
 /**************************************
  *
@@ -144,7 +113,7 @@ int SQLError::getFbcode ()
 return fbcode;
 }
 
-const char *SQLError::getText ()
+const char *SQLError::getText () const
 {
 /**************************************
  *
@@ -160,7 +129,7 @@ const char *SQLError::getText ()
 return text;
 }
 
-SQLError::operator const char* ()
+SQLError::operator const char* () const
 {
 /**************************************
  *
@@ -176,24 +145,12 @@ SQLError::operator const char* ()
 return getText();
 }
 
-SQLError::SQLError( int code, __int64 codefb, const char * txt, ...)
+SQLError::SQLError(int code, __int64 codefb, const char *txt)
+    : fbcode((int)codefb), sqlcode(code), text(txt), useCount(0)
 {
-	va_list		args;
-	va_start	(args, txt);
-	char		temp [1024];
-
-	useCount = 0;
-	stackTrace = NULL;
-
-	if (vsnprintf (temp, sizeof (temp) - 1, txt, args) < 0)
-		temp [sizeof (temp) - 1] = 0;
-
-	text = temp;
-	sqlcode = (int) code;
-	fbcode = (int) codefb;
 }
 
-const char* SQLError::getTrace()
+const char* SQLError::getTrace() const
 {
 	return stackTrace;
 }

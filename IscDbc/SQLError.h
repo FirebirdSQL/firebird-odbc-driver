@@ -33,18 +33,20 @@ class SQLError : public SQLException
 public:
 	virtual int release();
 	virtual void addRef();
-	virtual const char* getTrace();
-	SQLError (int sqlcode, __int64 fbcode, const char *text, ...);
-	SQLError (SqlCode sqlcode, const char *text, ...);
-	SQLError (Stream *trace, SqlCode code, const char *txt,...);
+	virtual const char* getTrace() const;
+	SQLError (int sqlcode, __int64 fbcode, const char *text);
+	SQLError (SqlCode sqlcode, const char *text);
+	SQLError (Stream *trace, SqlCode code, const char *txt);
+	enum FormatTag { Format };
+	SQLError (FormatTag, SqlCode code, const char *format, ...);
 	~SQLError() throw();
 
-	virtual int			getFbcode ();
-	virtual int			getSqlcode ();
-	virtual const char	*getText();
+	virtual int			getFbcode () const;
+	virtual int			getSqlcode () const;
+	virtual const char	*getText() const;
 
 	//void		Delete();
-	operator	const char*();
+	operator	const char*() const;
 
 	int		fbcode;
 	int		sqlcode;

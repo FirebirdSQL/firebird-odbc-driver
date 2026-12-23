@@ -52,6 +52,7 @@ public:
 	int column;
 	DescRecord * impRecord;
 	DescRecord * appRecord;
+	CBindColumn() { remove(); }
 	CBindColumn(int col,DescRecord * imp,DescRecord * app)
 	{
 		column = col;
