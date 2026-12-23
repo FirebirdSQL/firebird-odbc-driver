@@ -759,7 +759,7 @@ const char* Sqlda::getColumnName(int index)
 
 int Sqlda::getPrecision(int index)
 {
-	CAttrSqlVar *var = Var(index);
+	const SqlProperties *var = describedSqlProperties(index);
 
 	switch (var->sqltype)
 	{
@@ -799,7 +799,7 @@ int Sqlda::getPrecision(int index)
 										MAX_QUAD_LENGTH);
 
 	case SQL_ARRAY:	
-		return var->array->arrOctetLength;
+		return Var(index)->array->arrOctetLength;
 //		return MAX_ARRAY_LENGTH;
 	
 	case SQL_BLOB:		
