@@ -678,3 +678,61 @@ TEST_F(TypeInfoTest, EveryFilterMatchesAllTypes) {
         EXPECT_EQ(filtered.at(entry.first), entry.second);
     }
 }
+
+// The date and time codes depend on the ODBC version of the application. Result
+// sets of applications with different versions, open together, keep their own.
+TEST_F(TypeInfoTest, OdbcVersionsDoNotMix) {
+    struct App {
+        SQLHENV env = SQL_NULL_HENV;
+        SQLHDBC dbc = SQL_NULL_HDBC;
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        ~App() {
+            if (stmt) SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+            if (dbc) { SQLDisconnect(dbc); SQLFreeHandle(SQL_HANDLE_DBC, dbc); }
+            if (env) SQLFreeHandle(SQL_HANDLE_ENV, env);
+        }
+    };
+    struct { SQLINTEGER version; bool odbc2; } expected[] = {
+        {SQL_OV_ODBC3, false}, {SQL_OV_ODBC2, true}, {SQL_OV_ODBC3_80, false}};
+    App apps[3];
+    std::string conn = GetConnectionString();
+    for (int i = 0; i < 3; ++i) {
+        SCOPED_TRACE(expected[i].version);
+        App& app = apps[i];
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &app.env)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLSetEnvAttr(app.env, SQL_ATTR_ODBC_VERSION,
+            (SQLPOINTER)(intptr_t)expected[i].version, 0)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, app.env, &app.dbc)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(app.dbc, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+            NULL, 0, NULL, SQL_DRIVER_NOPROMPT))) << GetOdbcError(SQL_HANDLE_DBC, app.dbc);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, app.dbc, &app.stmt)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLGetTypeInfo(app.stmt, SQL_ALL_TYPES)));
+    }
+
+    // One row from each in turn
+    bool found[3][2] = {};
+    bool more = true;
+    while (more) {
+        more = false;
+        for (int i = 0; i < 3; ++i) {
+            if (!SQL_SUCCEEDED(SQLFetch(apps[i].stmt))) continue;
+            more = true;
+            SQLCHAR name[128] = {};
+            SQLSMALLINT code = 0;
+            SQLGetData(apps[i].stmt, 1, SQL_C_CHAR, name, sizeof(name), NULL);
+            SQLGetData(apps[i].stmt, 2, SQL_C_SSHORT, &code, sizeof(code), NULL);
+            if (std::string((char*)name) == "TIMESTAMP") {
+                found[i][0] = true;
+                EXPECT_EQ(code, expected[i].odbc2 ? SQL_TIMESTAMP : SQL_TYPE_TIMESTAMP) << expected[i].version;
+            }
+            if (std::string((char*)name) == "DATE") {
+                found[i][1] = true;
+                EXPECT_EQ(code, expected[i].odbc2 ? SQL_DATE : SQL_TYPE_DATE) << expected[i].version;
+            }
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_TRUE(found[i][0]) << expected[i].version;
+        EXPECT_TRUE(found[i][1]) << expected[i].version;
+    }
+}
