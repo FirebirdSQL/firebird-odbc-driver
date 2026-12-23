@@ -61,8 +61,8 @@ public:
 	SQLRETURN sqlMoreResults();
 	inline SQLRETURN fetchData();
 	inline SQLRETURN returnData();
-	inline SQLRETURN returnDataFromExtendedFetch();
-#ifdef _WIN64
+	inline SQLRETURN returnDataFromExtendedFetch( int row, SQLLEN bindOffset );
+#if defined(_WIN64) || !defined(_WIN32)
 	SQLRETURN sqlColAttribute( int column, int fieldId, SQLPOINTER attributePtr, int bufferLength, SQLSMALLINT *strLengthPtr, SQLLEN *numericAttributePtr );
 #else
 	SQLRETURN sqlColAttribute( int column, int fieldId, SQLPOINTER attributePtr, int bufferLength, SQLSMALLINT *strLengthPtr, SQLPOINTER numericAttributePtr );
@@ -79,14 +79,21 @@ public:
 	SQLRETURN	sqlPutData (SQLPOINTER value, SQLLEN valueSize);
 	SQLRETURN sqlGetTypeInfo (int dataType);
 	bool 	registerOutParameter();
-	SQLRETURN inputParam( bool arrayColumnWiseBinding = false );
+	SQLRETURN inputParam( bool arrayColumnWiseBinding = false, bool newParamSet = false );
 	SQLRETURN executeStatement();
 	SQLRETURN executeStatementParamArray();
 	SQLRETURN executeProcedure();
+	void setProcedureResultSet();
+	// closing a result set makes the statement forget its type, but not how to run it
+	bool isProcedure(){ return execute == &OdbcStatement::executeProcedure || statement->isActiveProcedure(); }
+	void setDataAtExec( bool arrayColumnWiseBinding );
+	SQLPOINTER getParamAddress( DescRecord * record );
+	SQLRETURN executeProcedureParamSet( SQLRETURN ret, bool arrayColumnWiseBinding = false );
 	SQLRETURN executeCommit();
 	SQLRETURN executeRollback();
 	SQLRETURN executeNone();
 	SQLRETURN executeCreateDatabase();
+	SQLRETURN executeParamSet();
 	SQLRETURN sqlGetCursorName (SQLCHAR *name, int bufferLength, SQLSMALLINT *nameLength);
 	SQLRETURN sqlGetStmtAttr (int attribute, SQLPOINTER value, int bufferLength, SQLINTEGER *lengthPtr);
 	SQLRETURN sqlCloseCursor();
@@ -134,7 +141,7 @@ public:
 	~OdbcStatement();
 	bool isStaticCursor(){ return cursorType != SQL_CURSOR_FORWARD_ONLY && cursorScrollable == SQL_SCROLLABLE || isResultSetFromSystemCatalog; }
 	int getCurrentFetched(){ return countFetched; }
-	bool getSchemaFetchData(){ return applicationRowDescriptor->headBindType || applicationRowDescriptor->headBindOffsetPtr; }
+	bool getSchemaFetchData(){ return applicationRowDescriptor->headBindType != SQL_BIND_BY_COLUMN; }
 	inline StatementMetaData	*getStatementMetaDataIRD();
 	inline void clearErrors();
 	SQLRETURN prepareGetData(int column, DescRecord *recordARD);
@@ -192,9 +199,14 @@ public:
 	bool				asyncEnable;
 	int					rowNumber;
 	int					rowNumberParamArray;
+	bool				needDataParamArray;	// an array waits for the data of row rowNumberParamArray
+	SQLLEN				updateCountParamArray;
+	SQLULEN				keysetSize;
 	int					lastRowsetSize;
 	SQLLEN				indicatorRowNumber;
 	int					maxRows;
+	int					forwardRowsFetched;	// rows read from a forward-only cursor, for maxRows
+	int limitRowCount( int count ) { return maxRows > 0 && count > maxRows ? maxRows : count; }
 	int					maxLength;
 };
 

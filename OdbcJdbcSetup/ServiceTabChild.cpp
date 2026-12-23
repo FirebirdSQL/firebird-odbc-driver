@@ -424,14 +424,21 @@ bool CServiceTabChild::viewLogFile()
 {
 	if ( !logPathFile.IsEmpty() )
 	{
+		JString parameters;
 		SHELLEXECUTEINFO sh;
 		memset( &sh, 0, sizeof ( SHELLEXECUTEINFO ) );
 		sh.cbSize = sizeof ( SHELLEXECUTEINFO );
 		sh.fMask = SEE_MASK_NOCLOSEPROCESS;
 		sh.hwnd = parent;
 		sh.lpVerb = "open";
-		sh.lpParameters = (const char*)logPathFile;
-		sh.lpFile = (const char*)tabCtrl->executorViewLogFile;
+		if ( !tabCtrl->executorViewLogFile.IsEmpty() )
+		{
+			parameters.Format( "\"%s\"", (const char*)logPathFile );
+			sh.lpFile = (const char*)tabCtrl->executorViewLogFile;
+			sh.lpParameters = (const char*)parameters;
+		}
+		else	// no browser found, use the default application for the file
+			sh.lpFile = (const char*)logPathFile;
 		sh.lpDirectory = NULL;
 		sh.nShow = SW_SHOWNORMAL;
 

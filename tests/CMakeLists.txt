@@ -64,10 +64,14 @@ add_executable(firebird_odbc_tests
     # Category A — tests expected to pass on vanilla master
     test_data_types.cpp
     test_result_conversions.cpp
+    test_robustness_inputs.cpp
     test_param_conversions.cpp
+    test_numeric_to_varchar.cpp
     test_prepare.cpp
     test_cursors.cpp
+    test_block_cursor.cpp
     test_cursor_commit.cpp
+    test_stmt_attrs.cpp
     test_cursor_name.cpp
     test_data_at_execution.cpp
     test_array_binding.cpp
@@ -110,6 +114,21 @@ if(GTest_FOUND)
     target_link_libraries(firebird_odbc_tests PRIVATE GTest::gtest ODBC::ODBC)
 else()
     target_link_libraries(firebird_odbc_tests PRIVATE gtest ODBC::ODBC)
+endif()
+
+# ---------------------------------------------------------------------------
+# Unit tests of the IscDbc classes (only when built as part of the driver)
+# ---------------------------------------------------------------------------
+if(TARGET IscDbc)
+    target_sources(firebird_odbc_tests PRIVATE
+        test_iscdbc_unit.cpp
+        $<TARGET_OBJECTS:IscDbc>
+    )
+    if(WIN32)
+        # The driver supplies these text conversions to IscDbc.
+        target_sources(firebird_odbc_tests PRIVATE ../MbsAndWcs.cpp)
+    endif()
+    target_link_libraries(firebird_odbc_tests PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 # ---------------------------------------------------------------------------

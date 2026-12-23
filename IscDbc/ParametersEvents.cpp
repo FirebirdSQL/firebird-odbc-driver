@@ -113,6 +113,8 @@ void ParametersEvents::clear()
 		parameters = parameter->nextParameter;
 		delete parameter;
 	}
+
+	count = 0;
 }
 
 void ParametersEvents::addRef()
