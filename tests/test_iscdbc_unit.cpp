@@ -15,6 +15,7 @@
 
 #include "IscDbc.h"
 #include "Connection.h"
+#include "LoadFbClientDll.h"
 #include "SQLException.h"
 #include "DateTime.h"
 #include "Parameters.h"
@@ -132,4 +133,51 @@ TEST(IscDbcResultSetTest, AdjacentCharColumnsKeepTheirValues) {
     }
     properties->release();
     connection->close();
+}
+
+// ===== Choice of the client library =====
+
+namespace {
+
+// A system library that is always present and is no Firebird client.
+#ifdef _WIN32
+const char* const notAClient = "kernel32.dll";
+#elif defined(__APPLE__)
+const char* const notAClient = "/usr/lib/libSystem.B.dylib";
+#else
+const char* const notAClient = "libm.so.6";
+#endif
+
+} // namespace
+
+TEST(IscDbcClientLibraryTest, UnsuitableLibraryDoesNotHideTheDefault) {
+    const char* env = std::getenv("FIREBIRD_ODBC_CONNECTION");
+    const std::string conn = env ? env : "";
+    const size_t start = conn.find("CLIENT=");
+    if (start == std::string::npos)
+        GTEST_SKIP() << "no CLIENT in connection string";
+    const size_t value = start + 7;
+    const std::string client = conn.substr(value, conn.find(';', value) - value);
+
+    CFbDll dll;
+    try {
+        EXPECT_TRUE(dll.LoadDll(notAClient, client.c_str()));
+        EXPECT_NE(dll._prov, nullptr);
+    }
+    catch (const SQLException& error) {
+        ADD_FAILURE() << error.getText();
+    }
+}
+
+TEST(IscDbcClientLibraryTest, ErrorNamesTheLibraryThatWasLoaded) {
+    CFbDll dll;
+    try {
+        dll.LoadDll("no-such-client-library", notAClient);
+        ADD_FAILURE() << "a library without the entry point was accepted";
+    }
+    catch (const SQLException& error) {
+        EXPECT_NE(std::string(error.getText()).find(notAClient), std::string::npos)
+            << error.getText();
+    }
+    EXPECT_FALSE(dll._Handle);
 }

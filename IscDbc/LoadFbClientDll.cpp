@@ -3,6 +3,7 @@
 #ifndef _WINDOWS
 #include <dlfcn.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
@@ -86,7 +87,10 @@ std::string inApplicationFolder(const char* client)
 	std::vector<char> full(GetFullPathNameA(path.c_str(), 0, NULL, NULL) + 1);
 	if (!GetFullPathNameA(path.c_str(), (DWORD)full.size(), full.data(), NULL))
 		return "";
-	return GetFileAttributesA(full.data()) == INVALID_FILE_ATTRIBUTES ? "" : full.data();
+	const DWORD attributes = GetFileAttributesA(full.data());
+	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+		return "";
+	return full.data();
 #else
 	std::vector<char> module(4096);
 #ifdef __APPLE__
@@ -102,7 +106,8 @@ std::string inApplicationFolder(const char* client)
 #endif
 	path.erase(path.find_last_of('/') + 1);
 	path += client;
-	return access(path.c_str(), F_OK) ? "" : path;
+	struct stat info;
+	return stat(path.c_str(), &info) || S_ISDIR(info.st_mode) ? "" : path;
 #endif
 }
 
@@ -139,18 +144,41 @@ bool CFbDll::LoadDll (const char * client, const char * clientDef)
 			client = resolved.c_str();
 	}
 
+	// The driver cannot work without fb_get_master_interface. A library that
+	// lacks it, such as an old gds32.dll, must not hide a usable default one.
+	const char* unsuitable = nullptr;
+	for ( const char* name : { client, clientDef } )
+	{
+		if ( !name )
+			continue;
 #ifdef _WINDOWS
-	_Handle = LoadLibraryEx (client, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-	if ( !_Handle && clientDef )
-		_Handle = LoadLibraryEx (clientDef, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-#else
-	_Handle = dlopen (client, RTLD_NOW);
-	if ( !_Handle && clientDef ) {
-		_Handle = dlopen (clientDef, RTLD_NOW);
+		_Handle = LoadLibraryEx (name, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 		if ( !_Handle )
-			fputs (dlerror(), stderr);
-	}
+			continue;
+		if ( GetProcAddress (_Handle, "fb_get_master_interface") )
+			break;
+		FreeLibrary (_Handle);
+#else
+		_Handle = dlopen (name, RTLD_NOW);
+		if ( !_Handle )
+		{
+			if ( name == clientDef )
+				fputs (dlerror(), stderr);
+			continue;
+		}
+		if ( dlsym (_Handle, "fb_get_master_interface") )
+			break;
+		dlclose (_Handle);
 #endif
+		_Handle = NULL;
+		unsuitable = name;
+	}
+
+	if ( !_Handle && unsuitable )
+		throw SQLEXCEPTION( SQLError::Format, RUNTIME_ERROR,
+			"Unable to connect to data source: library '%s' does not export the required entry point 'fb_get_master_interface'",
+			unsuitable );
+
 	if ( !_Handle )
 		return false;
 
@@ -229,21 +257,6 @@ bool CFbDll::LoadDll (const char * client, const char * clientDef)
 	__ENTRYPOINT_OOAPI(get_master_interface);
 	__ENTRYPOINT_OOAPI(get_transaction_handle);
 	__ENTRYPOINT_OOAPI(get_database_handle);
-
-	// The OOAPI bootstrap entry point is required: calling a null function
-	// pointer would crash. Report a clear error instead.
-	if ( !_get_master_interface )
-	{
-#ifdef _WINDOWS
-		FreeLibrary(_Handle);
-#else
-		dlclose(_Handle);
-#endif
-		_Handle = NULL;
-		throw SQLEXCEPTION( SQLError::Format, RUNTIME_ERROR,
-			"Unable to connect to data source: library '%s' does not export the required entry point 'fb_get_master_interface'",
-			client );
-	}
 
 	_master = _get_master_interface();
 	_prov   = _master->getDispatcher();

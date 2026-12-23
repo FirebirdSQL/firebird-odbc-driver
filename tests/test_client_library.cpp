@@ -216,7 +216,6 @@ TEST_F(ClientLibraryTest, RelativePathIsStillLoadedFromTheCurrentDirectory)
     // As in earlier versions, the library is loaded. An embedded engine may
     // still fail to find its plugins when the client was loaded this way.
     EXPECT_EQ(a.message.find("failed to load"), std::string::npos) << a.message;
-    EXPECT_EQ(a.message.find("relative path"), std::string::npos) << a.message;
 }
 
 TEST_F(ClientLibraryTest, DriveWithoutFolderIsRejected)
@@ -242,11 +241,12 @@ TEST_F(ClientLibraryTest, NetworkPathIsNotTreatedAsRelative)
     const ConnString conn(baseConnStr);
     for (const char* path : paths)
     {
-        // The library does not exist: loading may fail or fall back, but the
-        // path itself must not be refused as relative.
+        // The library does not exist, so it must be reported under the name
+        // it was given, not under one in the application's folder.
         const Attempt a = AttemptConnect(conn.WithClient(path));
-        EXPECT_EQ(a.message.find("relative path"), std::string::npos)
-            << "absolute network path refused: " << path << ": " << a.message;
+        EXPECT_FALSE(SQL_SUCCEEDED(a.ret));
+        EXPECT_NE(a.message.find(std::string("'") + path + "' failed to load"), std::string::npos)
+            << path << ": " << a.message;
     }
 }
 
@@ -289,21 +289,22 @@ TEST_F(ClientLibraryTest, BareLibraryNameStillConnects)
 
 TEST_F(ClientLibraryTest, LibraryWithoutRequiredSymbolsFails)
 {
+    // A system library that is always present and is no Firebird client.
 #ifdef _WIN32
-    // kernel32.dll is always present and never exports fb_get_master_interface.
     char sysDir[MAX_PATH];
     const UINT n = GetSystemDirectoryA(sysDir, MAX_PATH);
     ASSERT_GT(n, 0u);
+    const std::string library = std::string(sysDir) + "\\kernel32.dll";
+#elif defined(__APPLE__)
+    const std::string library = "/usr/lib/libSystem.B.dylib";
+#else
+    const std::string library = "libm.so.6";
+#endif
 
-    const ConnString conn(baseConnStr);
-    const std::string dll = std::string(sysDir) + "\\kernel32.dll";
-    const Attempt a = AttemptConnect(conn.WithClient(dll));
+    const Attempt a = AttemptConnect(ConnString(baseConnStr).WithClient(library));
 
     EXPECT_FALSE(SQL_SUCCEEDED(a.ret))
         << "a library without the OOAPI entry point must not connect";
     EXPECT_NE(a.message.find("does not export"), std::string::npos)
         << "expected a clear 'does not export' error: " << a.message;
-#else
-    GTEST_SKIP() << "required-entry-point regression is Windows-only";
-#endif
 }

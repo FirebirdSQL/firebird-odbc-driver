@@ -550,21 +550,6 @@ BOOL CDsnDialog::OnInitDialog( HWND hDlg )
 #define DWORD_PTR DWORD
 #endif
 
-// Loads a system library by its full System32 path only, so that a DLL planted
-// in the application directory or on the search path cannot be loaded instead.
-static HINSTANCE LoadSystem32Library( const char* name )
-{
-	char fullPath[MAX_PATH];
-	const UINT len = GetSystemDirectoryA( fullPath, MAX_PATH );
-	if ( !len || len + strlen( name ) + 2 > MAX_PATH )
-		return NULL;
-
-	fullPath[len] = '\\';
-	strcpy( fullPath + len + 1, name );
-
-	return LoadLibraryA( fullPath );
-}
-
 void CDsnDialog::WinHtmlHelp( HWND hDlg )
 {
 #ifdef UNICODE
@@ -575,7 +560,8 @@ void CDsnDialog::WinHtmlHelp( HWND hDlg )
 
 	if ( !instanceHtmlHelp )
 	{
-		instanceHtmlHelp = LoadSystem32Library("hhctrl.ocx");
+		// Only System32 is searched, for the library and for those it needs.
+		instanceHtmlHelp = LoadLibraryExA("hhctrl.ocx", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	
 		if ( !instanceHtmlHelp )
 			return;
