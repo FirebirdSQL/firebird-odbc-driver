@@ -560,7 +560,8 @@ void CDsnDialog::WinHtmlHelp( HWND hDlg )
 
 	if ( !instanceHtmlHelp )
 	{
-		instanceHtmlHelp = LoadLibrary("hhctrl.ocx");
+		// Only System32 is searched, for the library and for those it needs.
+		instanceHtmlHelp = LoadLibraryExA("hhctrl.ocx", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	
 		if ( !instanceHtmlHelp )
 			return;

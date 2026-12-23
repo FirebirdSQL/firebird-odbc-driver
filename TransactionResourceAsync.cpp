@@ -83,7 +83,8 @@ bool OdbcConnection::IsInstalledMsTdsInterface()
 {
 	if ( !instanceResourceManager )
 	{
-		instanceResourceManager = LoadLibrary("xolehlp.dll");
+		// Only System32 is searched, for the library and for those it needs.
+		instanceResourceManager = LoadLibraryExA("xolehlp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	
 		if ( !instanceResourceManager )
 			return false;
