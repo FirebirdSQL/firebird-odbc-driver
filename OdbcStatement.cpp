@@ -2784,7 +2784,15 @@ void OdbcStatement::bindInputOutputParam(int param, DescRecord * recordApp)
 	if ( record->parameterType != SQL_PARAM_OUTPUT && param <= metaDataIn->getColumnCount() )
 	{
 		if ( !record->isDefined )
+		{
+			// A string transfer leaves sqldata pointing at the application's buffer.
+			// Take the parameter's own buffer back before describing it again, or
+			// the next converter writes into memory that is not the driver's.
+			if ( record->headSqlVarPtr )
+				record->headSqlVarPtr->restoreOrgPtrSqlData();
+
 			ipd->defFromMetaDataIn( param, record );
+		}
 		
 		if( recordApp->conciseType == SQL_C_DEFAULT )
 		{
