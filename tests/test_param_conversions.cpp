@@ -451,3 +451,41 @@ TEST_F(ParamConversionsTest, DescribeParamStableAfterCharBind) {
 // (IntegerParamInsertAndSelect, VarcharParamInsertAndSelect,
 //  DoubleParamInsertAndSelect, DateParamInsertAndSelect,
 //  TimestampParamInsertAndSelect are tested there)
+
+// ===== rebinding a parameter from a string to another C type =====
+
+// The string is sent straight from the application's buffer. After a rebind the
+// driver must neither write into that buffer nor size the parameter by the
+// length of the value it held.
+TEST_F(ParamConversionsTest, RebindFromStringLeavesTheOldBufferAlone) {
+    SKIP_ON_FIREBIRD6();
+    SQLRETURN ret = SQLPrepare(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_PCONV (ID, VAL_VARCHAR) VALUES (?, ?)", SQL_NTS);
+    ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    SQLINTEGER id = 1;
+    char text[16] = "abc";
+    SQLLEN textInd = SQL_NTS;
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 200, 0,
+                     text, sizeof(text), &textInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    id = 2;
+    SQLINTEGER value = 1234567;
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &value, 0, NULL);
+    SQLExecute(hStmt);
+    EXPECT_STREQ(text, "abc") << "the driver wrote into the previously bound buffer";
+
+    // Back to a string longer than the first one.
+    id = 3;
+    char longText[] = "a longer string";
+    SQLLEN longInd = SQL_NTS;
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 200, 0,
+                     longText, sizeof(longText), &longInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    Commit();
+    ReallocStmt();
+    EXPECT_EQ(readBack("VAL_VARCHAR", 1), "abc");
+    EXPECT_EQ(readBack("VAL_VARCHAR", 3), "a longer string");
+}
