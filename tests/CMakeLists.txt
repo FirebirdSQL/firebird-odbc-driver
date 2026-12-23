@@ -116,6 +116,17 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Unit tests of the IscDbc classes (only when built as part of the driver)
+# ---------------------------------------------------------------------------
+if(TARGET IscDbc)
+    target_sources(firebird_odbc_tests PRIVATE
+        test_iscdbc_unit.cpp
+        $<TARGET_OBJECTS:IscDbc>
+    )
+    target_link_libraries(firebird_odbc_tests PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# ---------------------------------------------------------------------------
 # Discover tests for CTest
 # ---------------------------------------------------------------------------
 gtest_discover_tests(firebird_odbc_tests

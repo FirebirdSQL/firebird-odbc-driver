@@ -1,4 +1,7 @@
-// tests/test_robustness_inputs.cpp — Regression tests for robustness regressions
+// tests/test_robustness_inputs.cpp — Unusual values fetched through ODBC
+//
+// The ODBC functions convert rows themselves; the IscDbc counterparts are
+// covered by test_iscdbc_unit.cpp.
 //
 // Covers long non-numeric VARCHAR values read as TIMESTAMP (must not crash)
 // and space-padding of consecutive CHAR columns read as SQL_C_CHAR.
