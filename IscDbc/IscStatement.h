@@ -65,6 +65,8 @@ public:
 	void clearResults();
 	virtual bool execute();
 	virtual bool executeProcedure();
+	void commitAutoProcedure();
+	void rollbackAutoProcedure();
 	virtual void prepareStatement (const char *sqlString);
 	void deleteResultSet (IscResultSet *resultSet);
 	IscStatement(IscConnection *connect);

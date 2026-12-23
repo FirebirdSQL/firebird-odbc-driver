@@ -55,6 +55,7 @@ public:
 public:
 	bool			isDefined;
 	bool			isPrepared;
+	bool			isBoundParam;	// IPD record as SQLBindParameter described it
 	bool			isIndicatorSqlDa;
 	bool			isZeroColumn;
 	bool			isLocalDataPtr;  // use sqlPutData for set data_at_exec
