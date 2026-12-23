@@ -760,8 +760,8 @@ void CDsnDialog::OnTestConnection( HWND hDlg )
 
 	auto handle_error = [&](const char* text)
 	{
-		char buffer[2048];
-		sprintf(buffer, "%s\n%s", _TR(IDS_MESSAGE_02, "Connection failed!"), text);
+		char buffer[4096 + 512];
+		sprintf(buffer, "%.500s\n%.4095s", _TR(IDS_MESSAGE_02, "Connection failed!"), text);
 		removeNameFileDBfromMessage(buffer);
 		MessageBox(hDlg, TEXT(buffer), TEXT(strHeadDlg), MB_ICONERROR | MB_OK);
 	};

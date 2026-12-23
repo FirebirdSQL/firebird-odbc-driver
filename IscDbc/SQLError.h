@@ -34,9 +34,11 @@ public:
 	virtual int release();
 	virtual void addRef();
 	virtual const char* getTrace() const;
-	SQLError (int sqlcode, __int64 fbcode, const char *text, ...);
-	SQLError (SqlCode sqlcode, const char *text, ...);
-	SQLError (Stream *trace, SqlCode code, const char *txt,...);
+	SQLError (int sqlcode, __int64 fbcode, const char *text);
+	SQLError (SqlCode sqlcode, const char *text);
+	SQLError (Stream *trace, SqlCode code, const char *txt);
+	enum FormatTag { Format };
+	SQLError (FormatTag, SqlCode code, const char *format, ...);
 	~SQLError() throw();
 
 	virtual int			getFbcode () const;

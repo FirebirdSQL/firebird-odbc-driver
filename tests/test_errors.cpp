@@ -7,6 +7,13 @@
 
 class ErrorsTest : public OdbcConnectedTest {};
 
+TEST_F(ErrorsTest, PreservesLiteralPercentInServerDiagnostic) {
+    SQLCHAR sql[] = "SELECT * FROM \"MISSING%%TABLE\"";
+    ASSERT_EQ(SQLExecDirect(hStmt, sql, SQL_NTS), SQL_ERROR);
+    const auto diagnostic = GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_NE(diagnostic.find("MISSING%%TABLE"), std::string::npos) << diagnostic;
+}
+
 // ===== Parse-time errors =====
 
 TEST_F(ErrorsTest, SimpleParseError) {
