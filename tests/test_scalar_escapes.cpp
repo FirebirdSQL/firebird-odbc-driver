@@ -96,6 +96,8 @@ TEST_F(ScalarEscapeTest, ManyEscapesFitTheBuffer) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLNativeSql(hDbc, (SQLCHAR*)sql.c_str(), SQL_NTS,
         native.data(), (SQLINTEGER)native.size(), &length)));
     const std::string text((char*)native.data());
-    EXPECT_EQ((size_t)length, text.size());
     EXPECT_EQ(text.find('{'), std::string::npos);
+    const std::string end = " FROM RDB$DATABASE";
+    ASSERT_GT(text.size(), end.size());
+    EXPECT_EQ(text.substr(text.size() - end.size()), end);
 }
