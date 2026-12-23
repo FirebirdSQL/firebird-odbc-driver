@@ -867,10 +867,12 @@ void CServiceManager::addRef()
 
 int CServiceManager::release()
 {
-	if ( !--useCount )
+	int count = --useCount;
+
+	if ( !count )
 		delete this;
 
-	return useCount;
+	return count;
 }
 
 }; // end namespace IscDbcLibrary

@@ -214,7 +214,8 @@ DateTime DateTime::convert(const char *dateString, int length)
 			case '7':
 			case '8':
 			case '9':
-				*q++ = c;
+				if (q < string + sizeof (string) - 1)
+					*q++ = c;
 				break;
 
 			case '+':
@@ -222,7 +223,8 @@ DateTime DateTime::convert(const char *dateString, int length)
 				break;
 
 			default:
-				*q++ = c;
+				if (q < string + sizeof (string) - 1)
+					*q++ = c;
 				numeric = false;			
 			}
 		}
