@@ -67,6 +67,7 @@ add_executable(firebird_odbc_tests
     test_param_conversions.cpp
     test_prepare.cpp
     test_cursors.cpp
+    test_block_cursor.cpp
     test_cursor_commit.cpp
     test_stmt_attrs.cpp
     test_cursor_name.cpp
