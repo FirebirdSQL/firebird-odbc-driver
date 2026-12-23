@@ -762,7 +762,8 @@ bool IscStatement::executeProcedure()
 }
 
 // executeProcedure() leaves its transaction open in autocommit mode, because the
-// output values can be BLOBs that belong to it. Commits what was executed so far.
+// output values can be BLOBs that belong to it. The caller ends the transaction
+// with one of these when it has read the values; a result set does it on closing.
 void IscStatement::commitAutoProcedure()
 {
 	if ( transactionLocal )
@@ -772,6 +773,17 @@ void IscStatement::commitAutoProcedure()
 	}
 	else if ( connection->transactionInfo.autoCommit )
 		connection->commitAuto();
+}
+
+void IscStatement::rollbackAutoProcedure()
+{
+	if ( transactionLocal )
+	{
+		if ( transactionInfo.autoCommit )
+			rollbackLocal();
+	}
+	else if ( connection->transactionInfo.autoCommit )
+		connection->rollbackAuto();
 }
 
 void IscStatement::clearResults()

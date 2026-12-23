@@ -44,6 +44,7 @@ public:
 	virtual bool		executeStatement() { return IscStatement::execute(); }
 	virtual bool		executeProcedure(){ return IscStatement::executeProcedure(); }
 	virtual void		commitAutoProcedure(){ IscStatement::commitAutoProcedure(); }
+	virtual void		rollbackAutoProcedure(){ IscStatement::rollbackAutoProcedure(); }
 	virtual StatementMetaData*	
 						getStatementMetaDataIPD();
 	virtual StatementMetaData*	

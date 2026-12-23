@@ -224,3 +224,151 @@ TEST_F(CursorCommitTest, ReOpenCursorAfterCommit) {
     SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT,
         (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0);
 }
+
+// ===== EXECUTE PROCEDURE in autocommit mode (#339) =====
+
+class ProcedureCommitTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+        DropAll();
+        ExecDirect("CREATE TABLE ODBC_TEST_PAC (V INTEGER NOT NULL)");
+        ReallocStmt();
+        ExecDirect("CREATE PROCEDURE ODBC_TEST_PAC_P AS BEGIN INSERT INTO ODBC_TEST_PAC VALUES (1); END");
+        ReallocStmt();
+        ExecDirect("CREATE PROCEDURE ODBC_TEST_PAC_OUT RETURNS (R INTEGER, B BLOB SUB_TYPE TEXT) AS BEGIN "
+                   "INSERT INTO ODBC_TEST_PAC VALUES (1); "
+                   "SELECT COUNT(*), CAST('blob' AS BLOB SUB_TYPE TEXT) FROM ODBC_TEST_PAC INTO R, B; END");
+        ReallocStmt();
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hOther)));
+        std::string conn = GetConnectionString();
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(hOther, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+            NULL, 0, NULL, SQL_DRIVER_NOPROMPT))) << GetOdbcError(SQL_HANDLE_DBC, hOther);
+    }
+
+    void TearDown() override {
+        if (hOther != SQL_NULL_HDBC) {
+            SQLDisconnect(hOther);
+            SQLFreeHandle(SQL_HANDLE_DBC, hOther);
+        }
+        if (hStmt != SQL_NULL_HSTMT) DropAll();
+        OdbcConnectedTest::TearDown();
+    }
+
+    void DropAll() {
+        ReallocStmt();
+        SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+        for (const char* sql : {"DROP PROCEDURE ODBC_TEST_PAC_P", "DROP PROCEDURE ODBC_TEST_PAC_OUT",
+                                "DROP TABLE ODBC_TEST_PAC"}) {
+            ExecIgnoreError(sql);
+            SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT);
+        }
+    }
+
+    // Rows that another connection can see
+    int Committed() {
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        SQLINTEGER count = -1;
+        SQLAllocHandle(SQL_HANDLE_STMT, hOther, &stmt);
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)"SELECT COUNT(*) FROM ODBC_TEST_PAC", SQL_NTS)))
+            << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        SQLFetch(stmt);
+        SQLGetData(stmt, 1, SQL_C_SLONG, &count, 0, NULL);
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        return count;
+    }
+
+    SQLHDBC hOther = SQL_NULL_HDBC;
+};
+
+TEST_F(ProcedureCommitTest, WithoutOutput) {
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PAC_P", SQL_NTS)));
+    for (int i = 1; i <= 2; ++i) {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(Committed(), i);
+    }
+
+    // An error in another statement does not take the finished call back
+    SQLHSTMT stmt = AllocExtraStmt();
+    EXPECT_EQ(SQLExecDirect(stmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PAC VALUES (NULL)", SQL_NTS), SQL_ERROR);
+    SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+    EXPECT_EQ(Committed(), 2);
+}
+
+TEST_F(ProcedureCommitTest, BoundOutput) {
+    SQLINTEGER r = 0;
+    char blob[20] = {};
+    SQLLEN rInd = 0, blobInd = 0;
+    SQLBindParameter(hStmt, 1, SQL_PARAM_OUTPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &r, 0, &rInd);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_OUTPUT, SQL_C_CHAR, SQL_LONGVARCHAR, 20, 0, blob, sizeof(blob), &blobInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PAC_OUT", SQL_NTS)));
+    for (int i = 1; i <= 2; ++i) {
+        blob[0] = 0;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(r, i);
+        EXPECT_STREQ(blob, "blob");
+        EXPECT_EQ(Committed(), i);
+    }
+}
+
+// The result set can hold BLOBs of the transaction, so closing it commits.
+TEST_F(ProcedureCommitTest, ResultSet) {
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PAC_OUT", SQL_NTS)));
+    for (int i = 1; i <= 3; ++i) {
+        SCOPED_TRACE(i);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        SQLINTEGER r = 0;
+        char blob[20] = {};
+        SQLGetData(hStmt, 1, SQL_C_SLONG, &r, 0, NULL);
+        SQLGetData(hStmt, 2, SQL_C_CHAR, blob, sizeof(blob), NULL);
+        EXPECT_EQ(r, i);
+        EXPECT_STREQ(blob, "blob");
+        EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+        ASSERT_TRUE(SQL_SUCCEEDED(i == 2 ? SQLCloseCursor(hStmt) : SQLFreeStmt(hStmt, SQL_CLOSE)));
+        EXPECT_EQ(Committed(), i);
+    }
+}
+
+// Closing the result set does not make the statement forget what it is.
+TEST_F(ProcedureCommitTest, ArrayAfterResultSet) {
+    SKIP_ON_FIREBIRD6();
+    SQLINTEGER values[3] = {1, 2, 3};
+    SQLUSMALLINT status[3] = {9, 9, 9};
+    SQLULEN processed = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_PAC VALUES (?) RETURNING V", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, NULL);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMS_PROCESSED_PTR, &processed, 0);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_STATUS_PTR, status, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(processed, 1u);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)3, 0);
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        processed = 0;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(processed, 3u);
+        EXPECT_EQ(status[2], SQL_PARAM_SUCCESS);
+        SQLINTEGER v = 0;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        SQLGetData(hStmt, 1, SQL_C_SLONG, &v, 0, NULL);
+        EXPECT_EQ(v, 3);
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+        EXPECT_EQ(Committed(), 1 + 3 * (i + 1));
+    }
+}
+
+TEST_F(ProcedureCommitTest, ManualCommitStaysManual) {
+    SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0);
+    ExecDirect("EXECUTE PROCEDURE ODBC_TEST_PAC_P");
+    EXPECT_EQ(Committed(), 0);
+    Rollback();
+    EXPECT_EQ(Committed(), 0);
+    ReallocStmt();
+    ExecDirect("EXECUTE PROCEDURE ODBC_TEST_PAC_P");
+    Commit();
+    EXPECT_EQ(Committed(), 1);
+}
