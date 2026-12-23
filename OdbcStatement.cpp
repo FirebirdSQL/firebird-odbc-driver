@@ -3371,6 +3371,13 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 	return sqlSuccess();
 }
 
+// Only these C types are passed to a BLOB in pieces; any other value is
+// converted by the SQLPutData call that supplies it.
+static bool isStreamedType( int conciseType )
+{
+	return conciseType == SQL_C_CHAR || conciseType == SQL_C_WCHAR || conciseType == SQL_C_BINARY;
+}
+
 SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 {
 	if (parameterNeedData == 0)
@@ -3381,7 +3388,7 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 
 	DescRecord *binding = applicationParamDescriptor->getDescRecord (parameterNeedData);
 
-	if ( valueSize != SQL_NULL_DATA && binding->isBlobOrArray )
+	if ( valueSize != SQL_NULL_DATA && binding->isBlobOrArray && isStreamedType( binding->conciseType ) )
 	{
 		if ( !binding->startedTransfer )
 			binding->beginBlobDataTransfer();
