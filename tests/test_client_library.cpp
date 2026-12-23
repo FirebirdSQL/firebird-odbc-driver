@@ -1,7 +1,8 @@
 // tests/test_client_library.cpp — CLIENT= library loading rules (issue #20, option A)
 //
 // Verifies that:
-//  - a relative CLIENT= path is rejected with a clear ODBC error,
+//  - a relative CLIENT= path is found in the application's folder,
+//  - or, as in earlier versions, from the current directory,
 //  - an absolute path keeps working,
 //  - a bare library name keeps working,
 //  - a library that lacks the required entry point produces an error (not a crash).
@@ -10,10 +11,13 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace {
@@ -141,6 +145,19 @@ Attempt AttemptConnect(const std::string& conn)
     return a;
 }
 
+std::filesystem::path ApplicationFolder()
+{
+#ifdef _WIN32
+    char module[MAX_PATH] = {};
+    GetModuleFileNameA(NULL, module, MAX_PATH);
+    return std::filesystem::path(module).parent_path();
+#else
+    char module[4096] = {};
+    const ssize_t length = readlink("/proc/self/exe", module, sizeof(module) - 1);
+    return std::filesystem::path(std::string(module, length > 0 ? length : 0)).parent_path();
+#endif
+}
+
 } // namespace
 
 class ClientLibraryTest : public ::testing::Test
@@ -156,30 +173,60 @@ protected:
     }
 };
 
-TEST_F(ClientLibraryTest, RelativePathIsRejected)
+TEST_F(ClientLibraryTest, MissingRelativeLibraryIsReported)
 {
-    const char* relatives[] = {
-        "../fbclient.dll",
-        "sub/fbclient.dll",
-#ifdef _WIN32
-        // On Unix a backslash or a colon is an ordinary file name character.
-        "..\\fbclient.dll",
-        "sub\\fbclient.dll",
-        "C:fbclient.dll",
-        "\\fbclient.dll",
-#endif
-    };
-
     const ConnString conn(baseConnStr);
-    for (const char* rel : relatives)
-    {
-        const Attempt a = AttemptConnect(conn.WithClient(rel));
-        EXPECT_FALSE(SQL_SUCCEEDED(a.ret))
-            << "relative path should be rejected: " << rel;
-        EXPECT_NE(a.message.find("relative path"), std::string::npos)
-            << "expected a clear 'relative path' error for '" << rel
-            << "': " << a.message;
-    }
+    const Attempt a = AttemptConnect(conn.WithClient("no-such-folder/fbclient.dll"));
+    EXPECT_FALSE(SQL_SUCCEEDED(a.ret));
+    EXPECT_NE(a.message.find("no-such-folder"), std::string::npos) << a.message;
+}
+
+TEST_F(ClientLibraryTest, RelativePathStartsAtTheApplicationFolder)
+{
+    const std::filesystem::path client = ConnString(baseConnStr).ClientValue();
+    if (client.empty())
+        GTEST_SKIP() << "no CLIENT in connection string";
+    std::error_code error;
+    const auto relative = std::filesystem::relative(client, ApplicationFolder(), error);
+    if (error || relative.empty() || !relative.has_parent_path())
+        GTEST_SKIP() << "the client cannot be reached by a relative path";
+
+    // From a current directory where the relative path means nothing.
+    const auto previous = std::filesystem::current_path();
+    std::filesystem::current_path(previous.root_path());
+    const Attempt a = AttemptConnect(ConnString(baseConnStr).WithClient(relative.string()));
+    std::filesystem::current_path(previous);
+
+    EXPECT_TRUE(SQL_SUCCEEDED(a.ret)) << relative << ": " << a.message;
+}
+
+TEST_F(ClientLibraryTest, RelativePathIsStillLoadedFromTheCurrentDirectory)
+{
+    const std::filesystem::path client = ConnString(baseConnStr).ClientValue();
+    if (client.empty() || !client.has_parent_path())
+        GTEST_SKIP() << "no absolute CLIENT in connection string";
+
+    std::filesystem::path relative = std::filesystem::path(".") / client.filename();
+    const auto previous = std::filesystem::current_path();
+    std::filesystem::current_path(client.parent_path());
+    const Attempt a = AttemptConnect(
+        ConnString(baseConnStr).WithClient(relative.make_preferred().string()));
+    std::filesystem::current_path(previous);
+
+    // As in earlier versions, the library is loaded. An embedded engine may
+    // still fail to find its plugins when the client was loaded this way.
+    EXPECT_EQ(a.message.find("failed to load"), std::string::npos) << a.message;
+    EXPECT_EQ(a.message.find("relative path"), std::string::npos) << a.message;
+}
+
+TEST_F(ClientLibraryTest, DriveWithoutFolderIsRejected)
+{
+#ifndef _WIN32
+    GTEST_SKIP() << "Windows drive letters";
+#endif
+    const Attempt a = AttemptConnect(ConnString(baseConnStr).WithClient("C:fbclient.dll"));
+    EXPECT_FALSE(SQL_SUCCEEDED(a.ret));
+    EXPECT_NE(a.message.find("no folder"), std::string::npos) << a.message;
 }
 
 TEST_F(ClientLibraryTest, NetworkPathIsNotTreatedAsRelative)

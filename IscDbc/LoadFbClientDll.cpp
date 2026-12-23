@@ -3,7 +3,13 @@
 #ifndef _WINDOWS
 #include <dlfcn.h>
 #include <stdio.h>
+#include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#include <string>
+#include <vector>
 
 using namespace Firebird;
 
@@ -14,9 +20,10 @@ namespace {
 // Classifies a CLIENT= value for DLL loading:
 //  - absolute: an absolute path (drive-rooted or UNC on Windows, / on Unix)
 //  - bare:     a bare library name with no separators or drive letter
-//  - relative: anything else (e.g. ..\x.dll, sub/x.dll, C:x.dll, \x.dll)
-// Relative paths are rejected so the driver never loads a DLL from the
-// current directory or search path that could be hijacked.
+//  - relative: anything else (e.g. ..\x.dll, sub/x.dll)
+// A relative path is looked for in the application's folder first, which is
+// where embedded Firebird usually sits. Otherwise it is loaded as written, so
+// that configurations from earlier versions keep working.
 bool isAbsoluteClientPath(const char* client)
 {
 	if (!client || !*client)
@@ -56,6 +63,49 @@ bool isBareClientName(const char* client)
 	return true;
 }
 
+// The existing file at this path below the folder of the running executable,
+// or "" when there is none or the form depends on the current drive.
+std::string inApplicationFolder(const char* client)
+{
+#ifdef _WINDOWS
+	if (client[0] == '\\' || client[0] == '/' || strchr(client, ':'))
+		return "";
+
+	std::vector<char> module(MAX_PATH);
+	DWORD length;
+	while ((length = GetModuleFileNameA(NULL, module.data(), (DWORD)module.size())) == module.size())
+		module.resize(module.size() * 2);
+	if (!length)
+		return "";
+
+	std::string path(module.data(), length);
+	path.erase(path.find_last_of('\\') + 1);
+	path += client;
+
+	// LoadLibraryEx needs backslashes; this also folds "." and "..".
+	std::vector<char> full(GetFullPathNameA(path.c_str(), 0, NULL, NULL) + 1);
+	if (!GetFullPathNameA(path.c_str(), (DWORD)full.size(), full.data(), NULL))
+		return "";
+	return GetFileAttributesA(full.data()) == INVALID_FILE_ATTRIBUTES ? "" : full.data();
+#else
+	std::vector<char> module(4096);
+#ifdef __APPLE__
+	uint32_t size = (uint32_t)module.size();
+	if (_NSGetExecutablePath(module.data(), &size))
+		return "";
+	std::string path(module.data());
+#else
+	const ssize_t length = readlink("/proc/self/exe", module.data(), module.size());
+	if (length <= 0 || (size_t)length == module.size())
+		return "";
+	std::string path(module.data(), length);
+#endif
+	path.erase(path.find_last_of('/') + 1);
+	path += client;
+	return access(path.c_str(), F_OK) ? "" : path;
+#endif
+}
+
 } // anonymous namespace
 
 CFbDll::CFbDll() :
@@ -74,15 +124,19 @@ CFbDll::~CFbDll()
 
 bool CFbDll::LoadDll (const char * client, const char * clientDef)
 {
-	// Reject a relative CLIENT= path. An absolute path or a bare library
-	// name is accepted; a relative path (with separators or a drive but not
-	// absolute) is refused with a clear error and never falls back to another
-	// library.
+	std::string resolved;
 	if (client && *client && !isAbsoluteClientPath(client) && !isBareClientName(client))
 	{
-		throw SQLEXCEPTION( RUNTIME_ERROR,
-			"Unable to connect to data source: client library path '%s' is a relative path and is not allowed; use an absolute path or a bare library name",
-			client );
+#ifdef _WINDOWS
+		// Windows never loads "C:name.dll", so say why.
+		if (client[1] == ':' && !strpbrk(client + 2, "\\/"))
+			throw SQLEXCEPTION( RUNTIME_ERROR,
+				"Unable to connect to data source: client library path '%s' has a drive letter but no folder; add the folder, or remove the drive letter",
+				client );
+#endif
+		resolved = inApplicationFolder(client);
+		if (!resolved.empty())
+			client = resolved.c_str();
 	}
 
 #ifdef _WINDOWS
