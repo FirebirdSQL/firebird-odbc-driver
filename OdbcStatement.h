@@ -193,6 +193,7 @@ public:
 	int					rowNumber;
 	int					rowNumberParamArray;
 	SQLLEN				updateCountParamArray;
+	SQLULEN				keysetSize;
 	int					lastRowsetSize;
 	SQLLEN				indicatorRowNumber;
 	int					maxRows;

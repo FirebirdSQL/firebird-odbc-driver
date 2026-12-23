@@ -25,7 +25,9 @@
 #if !defined(_MLIST_H_)
 #define _MLIST_H_
 
-#include <stdlib.h>
+#include <climits>
+#include <stdexcept>
+#include <vector>
 
 namespace IscDbcLibrary {
 
@@ -43,206 +45,86 @@ public:
 template <class T, typename Cmp = DefaultComparator<T> >
 class MList
 {
-private:
-	T	 	*ptRoot, // Head list
-			*ptActiveNode; // active list node
-	int		count;	// count node
-	char	bOk;
-	
-	const int	diffCache;
-	int		numberStartCache;
-	int		countCache;		 
-	int		rowActive;
+	std::vector<T> rows;
+	int rowActive = 0;
 
-private:
-	void OnInitList()
+	// Return the existing index or the complement of the insertion position.
+	int locate(const T* key) const
 	{
-		count = 0;
-		countCache = numberStartCache;
-		rowActive = 0;
-		ptActiveNode = NULL;
-		ptRoot = (T*)calloc(1, countCache * sizeof(T));
-		if ( ptRoot )
-			bOk = true;
-		else
-			bOk = false;
+		if (!key) throw std::invalid_argument("Missing list key");
+		int first = 0;
+		int last = GetCount();
+		while (first < last)
+		{
+			const int mid = first + (last - first) / 2;
+			const int cmp = Cmp::compare(key, &rows[mid]);
+			if (cmp == 0) return mid;
+			if (cmp < 0) last = mid;
+			else first = mid + 1;
+		}
+		return ~first;
 	}
 
 public:
-	MList( int cache = 50 ): diffCache( cache )
+	explicit MList(int cache = 50)
 	{
-		numberStartCache = diffCache;
-		OnInitList();
+		if (cache < 0) throw std::invalid_argument("Negative list capacity");
+		rows.reserve(cache);
 	}
 
-	void removeAll()
-	{
-		clear();
-		OnInitList();
-	}
-
-	~MList()
-	{
-		clear();
-	}
-
-	char reInit(int checkCount = 0)
-	{
-		if ( bOk == false )
-			return false;
-
-		if ( checkCount && checkCount < countCache )
-			return true;
-
-		char bRez=false;
-		T * tmp;
-
-		if ( checkCount > countCache + diffCache )
-			checkCount += diffCache;
-		else
-			checkCount = countCache + diffCache;
-
-		tmp = (T*)realloc(ptRoot, checkCount * sizeof(T));
-		if ( tmp )
-		{
-			countCache = checkCount;
-			ptRoot=tmp;
-			bRez=true;
-		}
-		return bRez;
-	}
-	
-	T & operator [](int pos){ return  ptRoot[pos];}
-	T & operator ()(int pos)
-	{ 
-		reInit(pos);
-		if ( count <= pos )
-			count = pos + 1;
-		return  ptRoot[pos];
-	}
-
-	void operator =(MList &Lst)
-	{
-		if ( !Lst.GetCount() )
-			return;
-
-		clear();
-		ptRoot=(T*)calloc(1,Lst.countCache * sizeof(T));
-		if ( ptRoot )
-		{
-			bOk = true;
-			count = Lst.count;
-			countCache = Lst.countCache;
-			numberStartCache = Lst.numberStartCache;
-			memcpy(ptRoot,Lst.ptRoot,sizeof(T)*count);
-		}
-		else
-			bOk=false;
-	}
-	char GetSuccess(){ return bOk; }
-	T * GetRoot(){ return ptRoot; }
-	int GetCount(){ return count; }
-
-	T *GetHeadPosition(int pos = 0)
-	{
-		if ( count == 0 )
-			return NULL;
-
-		if ( pos < count )
-		{
-			ptActiveNode = &ptRoot[pos];
-			rowActive = pos;
-		}
-		else
-		{
-			ptActiveNode = ptRoot;
-			rowActive = 0;
-		}
-		return ptActiveNode;
-	}
-	
-	T *GetNext()
-	{
-		if ( rowActive + 1 >= count )
-			return NULL;
-
-		ptActiveNode = &ptRoot[++rowActive];
-		return ptActiveNode;
-	}
-	
-	int SearchAndInsert(T * key)
-	{
-		register int ret = 1, i, l = 0, u = count - 1;
-		int size = sizeof(T);
-		T * buf = ptRoot;
-
-		while ( u >= l )
-		{
-			i = (l+u) >> 1;
-			if(ret = Cmp::compare(key, &buf[i]), ret < 0)
-				u=i-1;
-			else if ( ret > 0 )
-				l=i+1;
-			else 
-				break;
-		}
-
-		if ( ret )
-		{
-			if( ret > 0 )i = l;
-			else i = u+1;
-
-			memmove(&buf[i+1],&buf[i],(count++-i)*size);
-			memset(&buf[i++],0,size);
-
-			if ( count == countCache )
-				reInit();
-
-			i=-i;
-		}
-
-		return i;
-	}
-
-	int Search(T * key)
-	{
-		register int ret = 1, i, l = 0, u = count - 1;
-		int size = sizeof(T);
-		T * buf = ptRoot;
-
-		while ( u >= l )
-		{
-			i = (l+u) >> 1;
-			if(ret = Cmp::compare(key, &buf[i]), ret < 0)
-				u=i-1;
-			else if ( ret > 0 )
-				l=i+1;
-			else 
-				break;
-		}
-
-		if ( ret ) i = -1;
-		return i;
-	}
+	MList(const MList&) = delete;
+	MList& operator=(const MList&) = delete;
 
 	void clear()
 	{
-		if ( ptRoot )
+		rows.clear();
+		rowActive = 0;
+	}
+
+	void removeAll() { clear(); }
+	T* GetRoot() { return rows.empty() ? nullptr : rows.data(); }
+	int GetCount() const { return static_cast<int>(rows.size()); }
+	T& operator[](int pos) { return rows.at(pos); }
+
+	T& operator()(int pos)
+	{
+		if (pos < 0 || pos == INT_MAX) throw std::out_of_range("Invalid list index");
+		if (pos >= GetCount()) rows.resize(static_cast<size_t>(pos) + 1);
+		return rows[pos];
+	}
+
+	T* GetHeadPosition(int pos = 0)
+	{
+		if (pos < 0 || pos >= GetCount()) return nullptr;
+		rowActive = pos;
+		return &rows[pos];
+	}
+
+	T* GetNext()
+	{
+		if (rowActive + 1 >= GetCount()) return nullptr;
+		return &rows[++rowActive];
+	}
+
+	int SearchAndInsert(const T* key)
+	{
+		const int index = locate(key);
+		if (index < 0)
 		{
-			T * p = ptRoot;
-
-			while ( count-- )
-				(p++)->remove();
-
-			free( ptRoot );
-			ptRoot = NULL;
+			if (GetCount() == INT_MAX) throw std::length_error("List capacity exceeded");
+			// The caller fills this slot. Construct it before reporting success.
+			rows.emplace(rows.begin() + ~index);
 		}
+		return index;
+	}
 
-		count = 0; 
-		countCache = numberStartCache;
+	int Search(const T* key) const
+	{
+		const int index = locate(key);
+		return index < 0 ? -1 : index;
 	}
 };
 
-}; // end namespace IscDbcLibrary
+} // namespace IscDbcLibrary
 
 #endif // !defined(_MLIST_H_)
