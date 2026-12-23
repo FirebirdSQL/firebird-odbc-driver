@@ -159,10 +159,6 @@ static void TraceOutput(char * msg, intptr_t val)
 	OutputDebugString(buf);
 }
 
-//	Bound Address + Binding Offset + ((Row Number - 1) x Element Size)
-//	*ptr = binding->pointer + bindOffsetPtr + ((1 - 1) * rowBindType); // <-- for single row
-#define GETBOUNDADDRESS(binding)	( (uintptr_t)binding->dataPtr + ( bindOffsetPtr ? *bindOffsetPtr : 0 ) );
-
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
@@ -196,6 +192,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	sqldataOutOffsetPtr = NULL;
 	numberColumns = 0;
 	rowNumberParamArray = 0;
+	needDataParamArray = false;
 	registrationOutParameter = false;
 	isRegistrationOutParameter = false;
 	isResultSetFromSystemCatalog = false;
@@ -1435,6 +1432,7 @@ SQLRETURN OdbcStatement::sqlBulkOperations( int operation )
 										= applicationRowDescriptor->headArraySize;
 			}
 
+			bulkInsert->parameterNeedData = 0;
 			ret = bulkInsert->executeStatementParamArray();
 			if ( !SQL_SUCCEEDED( ret ) )
 			{
@@ -2081,6 +2079,8 @@ void OdbcStatement::rebindParam ( bool initAttrDataAtExec )
 	
 			recordApp->data_at_exec = length && 
 				(*length == SQL_DATA_AT_EXEC || *length <= SQL_LEN_DATA_AT_EXEC_OFFSET);
+			recordApp->startedTransfer = false;
+			recordApp->dataOffset = 0;
 		}
 	}
 }
@@ -2957,7 +2957,42 @@ bool OdbcStatement::registerOutParameter()
 	return true;
 }
 
-SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding )
+// Each set of an array has its own indicators.
+void OdbcStatement::setDataAtExec( bool arrayColumnWiseBinding )
+{
+	int nInputParam = statement->getStatementMetaDataIPD()->getColumnCount();
+	SQLLEN bindOffset = arrayColumnWiseBinding ? bindOffsetIndColumnWiseBinding
+											   : *applicationParamDescriptor->headBindOffsetPtr;
+
+	for ( int n = 1; n <= nInputParam; ++n )
+	{
+		DescRecord *record = applicationParamDescriptor->getDescRecord ( n );
+		SQLLEN *length = record->indicatorPtr ? (SQLLEN*)((char*)record->indicatorPtr + bindOffset) : NULL;
+
+		record->data_at_exec = length &&
+			(*length == SQL_DATA_AT_EXEC || *length <= SQL_LEN_DATA_AT_EXEC_OFFSET);
+		record->startedTransfer = false;
+		record->dataOffset = 0;
+	}
+}
+
+// What SQLParamData returns for a parameter: its bound address in the current set.
+//	Bound Address + Binding Offset + ((Row Number - 1) x Element Size)
+SQLPOINTER OdbcStatement::getParamAddress( DescRecord * record )
+{
+	OdbcDesc *apd = applicationParamDescriptor;
+	uintptr_t address = (uintptr_t)record->dataPtr;
+
+	if ( apd->headBindOffsetPtr )
+		address += *apd->headBindOffsetPtr;
+
+	if ( needDataParamArray )
+		address += (SQLLEN)rowNumberParamArray * ( apd->headBindType == SQL_PARAM_BIND_BY_COLUMN
+													? (SQLLEN)record->sizeColumnExtendedFetch : (SQLLEN)apd->headBindType );
+	return (SQLPOINTER)address;
+}
+
+SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding, bool newParamSet )
 {
 	SQLRETURN retCode, ret = SQL_SUCCESS;
 	StatementMetaData *metaData = statement->getStatementMetaDataIPD();
@@ -2982,6 +3017,9 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding )
 			convert->setBindOffsetPtrFrom ( applicationParamDescriptor->headBindOffsetPtr, applicationParamDescriptor->headBindOffsetPtr );
 			convert->setBindOffsetPtrTo(NULL, NULL);
 		}
+
+		if ( newParamSet )
+			setDataAtExec( arrayColumnWiseBinding );
 
 		for (int n = parameterNeedData; n <= nInputParam; ++n)
 		{
@@ -3049,6 +3087,9 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding )
 
 SQLRETURN OdbcStatement::executeStatement()
 {
+	if ( needDataParamArray && parameterNeedData )	// SQLParamData continues an array
+		return executeStatementParamArray();
+
 	SQLRETURN ret;
 
 	if ( (ret = inputParam(), ret) && ret != SQL_SUCCESS_WITH_INFO )
@@ -3096,46 +3137,67 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 	SQLLEN	*bindOffsetPtrSave = headBindOffsetPtr;
 	SQLLEN	bindOffsetPtrTmp = headBindOffsetPtr ? *headBindOffsetPtr : 0;
 	bool arrayColumnWiseBinding = rowSize == SQL_PARAM_BIND_BY_COLUMN;
+	bool resume = needDataParamArray && parameterNeedData;	// the data of the current set has arrived
 	bool isProcedure = statement->isActiveProcedure();
 
-	auto restoreBindOffset = [&]()
+	// Every way out: the array is finished, unless it waits for data
+	auto restoreBindOffset = [&]( bool needData = false )
 	{
+		needDataParamArray = needData;
+		if ( !needData )
+			parameterNeedData = 0;
 		headBindOffsetPtr = bindOffsetPtrSave;
 		convert->setBindOffsetPtrFrom ( applicationParamDescriptor->headBindOffsetPtr, applicationParamDescriptor->headBindOffsetPtr );
 	};
 
 	headBindOffsetPtr = &bindOffsetPtrTmp;
-	*rowCountPt = rowNumberParamArray = 0;
-	updateCountParamArray = 0;
+	needDataParamArray = false;
 	bool isProcedureSetDone = false;
 
-	if ( statusPtr )
-		for ( int n = 0; n < nCountRow; ++n )
-			statusPtr[n] = SQL_PARAM_UNUSED;
+	if ( resume )
+	{
+		bindOffsetPtrTmp += (SQLLEN)rowNumberParamArray * rowSize;
+		convert->setBindOffsetPtrFrom ( headBindOffsetPtr, headBindOffsetPtr );
+	}
+	else
+	{
+		*rowCountPt = rowNumberParamArray = 0;
+		updateCountParamArray = 0;
+
+		if ( statusPtr )
+			for ( int n = 0; n < nCountRow; ++n )
+				statusPtr[n] = SQL_PARAM_UNUSED;
+	}
 
 	while ( rowNumberParamArray < nCountRow )
 	{
-		if ( operationPtr && operationPtr[rowNumberParamArray] == SQL_PARAM_IGNORE )
+		if ( !resume && operationPtr && operationPtr[rowNumberParamArray] == SQL_PARAM_IGNORE )
 		{
 			bindOffsetPtrTmp += rowSize;
 			++rowNumberParamArray;
 			continue;
 		}
 
-		++*rowCountPt;
-
 		if ( arrayColumnWiseBinding )
 			bindOffsetIndColumnWiseBinding = bindOffsetPtrTmp + (SQLLEN)rowNumberParamArray * sizeof ( SQLLEN );
 
 		try
 		{
+			bool newParamSet = !resume;
+			resume = false;
+
+			if ( newParamSet )
+				++*rowCountPt;
+
 			if ( isProcedureSetDone )	// an error in this set must not undo the sets before it
 				statement->commitAutoProcedure();
 			isProcedureSetDone = isProcedure;
 
-			if ( (ret = inputParam( arrayColumnWiseBinding ), ret) && ret != SQL_SUCCESS_WITH_INFO )
+			if ( (ret = inputParam( arrayColumnWiseBinding, newParamSet ), ret) && ret != SQL_SUCCESS_WITH_INFO )
 			{
-				restoreBindOffset();
+				restoreBindOffset( ret == SQL_NEED_DATA );
+				if ( ret == SQL_NEED_DATA )
+					return ret;		// SQLParamData comes back for this set
 				if ( statusPtr )
 					statusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
 				return ret;
@@ -3362,9 +3424,8 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 		return sqlReturn (SQL_ERROR, "HY000", "General error :: OdbcStatement::sqlParamData");
 
 	DescRecord *binding = applicationParamDescriptor->getDescRecord ( parameterNeedData );
-	SQLLEN *bindOffsetPtr = applicationParamDescriptor->headBindOffsetPtr;
 
-	*(uintptr_t*)ptr = GETBOUNDADDRESS(binding);
+	*ptr = getParamAddress( binding );
 
 	if( binding->indicatorPtr && binding->data_at_exec )
 	{
@@ -3404,15 +3465,11 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 	
 	try
 	{
-		int saveParameter = parameterNeedData;
 
 		retcode = (this->*execute)();
 		
-		if ( retcode == SQL_NEED_DATA && saveParameter != parameterNeedData )
-		{
-			binding = applicationParamDescriptor->getDescRecord ( parameterNeedData );
-			*(uintptr_t*)ptr = GETBOUNDADDRESS(binding);
-		}
+		if ( retcode == SQL_NEED_DATA )
+			*ptr = getParamAddress( applicationParamDescriptor->getDescRecord ( parameterNeedData ) );
 	}
 	catch (const SQLException &ex)
 	{
@@ -3516,8 +3573,14 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 			binding->startedTransfer = false;
 			binding->dataOffset = 0;
 			parameterNeedData = 0;
+			if ( needDataParamArray && implementationParamDescriptor->headArrayStatusPtr )
+				implementationParamDescriptor->headArrayStatusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
+			needDataParamArray = false;
 			return ret;
 		}
+
+		// NULL for a BLOB is complete, there is no stream to store
+		binding->isBlobOrArray = 0;
 	}
 	return sqlSuccess();
 }

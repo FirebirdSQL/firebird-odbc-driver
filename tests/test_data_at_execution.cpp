@@ -421,3 +421,212 @@ TEST_F(PutDataBuffersTest, ConversionErrorIsReported) {
     ASSERT_TRUE(SQL_SUCCEEDED(Supply(&value, 0, &token)));
     EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_PUTD"), "12;");
 }
+
+// ===== Data-at-execution inside a parameter array =====
+
+class DataAtExecArrayTest : public PutDataBuffersTest {
+protected:
+    static constexpr int N = 4;
+    SQLUSMALLINT status[N] = {9, 9, 9, 9};
+    SQLULEN processed = 0;
+
+    void SetArray(SQLULEN bindType = SQL_PARAM_BIND_BY_COLUMN) {
+        ReallocStmt();
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(intptr_t)N, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_TYPE, (SQLPOINTER)bindType, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_STATUS_PTR, status, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMS_PROCESSED_PTR, &processed, 0);
+    }
+
+    // Answers every request with "d<column><row>", computed from the address
+    // the driver asks for; `size` is the distance between two rows. Returns
+    // the requests in order.
+    std::string Answer(SQLRETURN& rc, std::vector<char*> columns, size_t size) {
+        std::string asked;
+        SQLPOINTER token = nullptr;
+        for (int guard = 0; guard < 50 && rc == SQL_NEED_DATA; ++guard) {
+            rc = SQLParamData(hStmt, &token);
+            if (rc != SQL_NEED_DATA) break;
+            std::string name = "?";
+            for (size_t c = 0; c < columns.size(); ++c)
+                for (int row = 0; row < N; ++row)
+                    if (token == columns[c] + row * size) name = std::to_string(c + 1) + std::to_string(row);
+            asked += name + ";";
+            std::string value = "d" + name;
+            EXPECT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, &value[0], (SQLLEN)value.size())));
+        }
+        return asked;
+    }
+};
+
+TEST_F(DataAtExecArrayTest, ColumnWise) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "ID INTEGER, A VARCHAR(20), B VARCHAR(20)");
+    SQLINTEGER ids[N] = {0, 1, 2, 3};
+    char a[N][8] = {"a0", "a1", "a2", "a3"}, b[N][8] = {"b0", "b1", "b2", "b3"};
+    // Row 0 has everything bound, row 1 sends A, row 2 sends both, row 3 sends B
+    SQLLEN aInd[N] = {SQL_NTS, SQL_DATA_AT_EXEC, SQL_LEN_DATA_AT_EXEC(3), SQL_NTS};
+    SQLLEN bInd[N] = {SQL_NTS, SQL_NTS, SQL_DATA_AT_EXEC, SQL_DATA_AT_EXEC};
+
+    for (bool prepareFirst : {false, true}) {
+        SCOPED_TRACE(prepareFirst ? "array size set after SQLPrepare" : "array size set before SQLPrepare");
+        SetArray();
+        const char* sql = "INSERT INTO ODBC_TEST_PUTD VALUES (?, ?, ?)";
+        if (prepareFirst) {
+            SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)1, 0);
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)sql, SQL_NTS)));
+            SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(intptr_t)N, 0);
+        } else {
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)sql, SQL_NTS)));
+        }
+        SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids, 0, NULL);
+        SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, a, sizeof(a[0]), aInd);
+        SQLBindParameter(hStmt, 3, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, b, sizeof(b[0]), bInd);
+        for (int run = 0; run < 2; ++run) {
+            SQLRETURN rc = SQLExecute(hStmt);
+            ASSERT_EQ(rc, SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            EXPECT_EQ(status[0], SQL_PARAM_SUCCESS);
+            EXPECT_EQ(status[1], SQL_PARAM_UNUSED);
+            EXPECT_EQ(Answer(rc, {a[0], b[0]}, sizeof(a[0])), "11;12;22;23;");
+            ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            EXPECT_EQ(processed, (SQLULEN)N);
+            for (int i = 0; i < N; ++i) EXPECT_EQ(status[i], SQL_PARAM_SUCCESS) << i;
+            SQLLEN count = 0;
+            SQLRowCount(hStmt, &count);
+            EXPECT_EQ(count, N);
+            // The execution is over
+            SQLPOINTER token = nullptr;
+            EXPECT_EQ(SQLParamData(hStmt, &token), SQL_ERROR);
+        }
+        EXPECT_EQ(ReadAll("SELECT ID || A || B || COUNT(*) FROM ODBC_TEST_PUTD GROUP BY ID, A, B ORDER BY ID"),
+                  "0a0b02;1d11b12;2d12d222;3a3d232;");
+        ExecIgnoreError("DELETE FROM ODBC_TEST_PUTD");
+    }
+}
+
+TEST_F(DataAtExecArrayTest, RowWiseWithOffsetAndIgnoredRow) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "ID INTEGER, A VARCHAR(20)");
+    struct Row { SQLINTEGER id; char a[8]; SQLLEN aInd; } rows[N + 1] = {};
+    for (int i = 0; i <= N; ++i) rows[i] = {i, "x", i ? (SQLLEN)SQL_DATA_AT_EXEC : (SQLLEN)SQL_NTS};
+    SQLUSMALLINT operation[N] = {SQL_PARAM_IGNORE, SQL_PARAM_PROCEED, SQL_PARAM_IGNORE, SQL_PARAM_PROCEED};
+    SQLLEN offset = sizeof(Row);
+    SetArray(sizeof(Row));
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, &offset, 0);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_OPERATION_PTR, operation, 0);
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &rows[0].id, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, rows[0].a, sizeof(rows[0].a), &rows[0].aInd);
+    SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?, ?)", SQL_NTS);
+    ASSERT_EQ(rc, SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(Answer(rc, {rows[1].a}, sizeof(Row)), "11;13;");
+    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(status[0], SQL_PARAM_UNUSED);
+    EXPECT_EQ(status[1], SQL_PARAM_SUCCESS);
+    EXPECT_EQ(status[2], SQL_PARAM_UNUSED);
+    EXPECT_EQ(status[3], SQL_PARAM_SUCCESS);
+    EXPECT_EQ(ReadAll("SELECT ID || A FROM ODBC_TEST_PUTD ORDER BY ID"), "2d11;4d13;");
+}
+
+// Each set has its own BLOB, sent in pieces, and NULL does not repeat the one before.
+TEST_F(DataAtExecArrayTest, Blobs) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "ID INTEGER, A BLOB SUB_TYPE TEXT");
+    SQLINTEGER ids[N] = {0, 1, 2, 3};
+    char a[N][4] = {};
+    SQLLEN aInd[N] = {SQL_DATA_AT_EXEC, SQL_DATA_AT_EXEC, SQL_DATA_AT_EXEC, SQL_DATA_AT_EXEC};
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_LONGVARCHAR, 1000, 0, a, sizeof(a[0]), aInd);
+    SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?, ?)", SQL_NTS);
+    ASSERT_EQ(rc, SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLPOINTER token = nullptr;
+    for (int row = 0; row < N; ++row) {
+        ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA) << row;
+        EXPECT_EQ(token, (SQLPOINTER)a[row]) << row;
+        if (row == 2) {
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, nullptr, SQL_NULL_DATA)));
+            continue;
+        }
+        std::string piece(3, (char)('a' + row));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, &piece[0], 3)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, &piece[0], 2)));
+    }
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLParamData(hStmt, &token))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(ReadAll("SELECT CAST(A AS VARCHAR(20)) FROM ODBC_TEST_PUTD ORDER BY ID"),
+              "aaaaa;bbbbb;null;ddddd;");
+}
+
+// A failed set ends the array, whether SQLPutData or the server refuses it,
+// and the statement can be executed again.
+TEST_F(DataAtExecArrayTest, Errors) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "A VARCHAR(3) NOT NULL");
+    SQLINTEGER a[N] = {1, 2, 3, 4};
+    SQLLEN aInd[N] = {0, SQL_DATA_AT_EXEC, 0, 0};
+    SetArray();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?)", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, a, 0, aInd);
+    SQLPOINTER token = nullptr;
+    SQLINTEGER tooLong = 12345;
+
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    EXPECT_EQ(token, (SQLPOINTER)&a[1]);
+    ASSERT_EQ(SQLPutData(hStmt, &tooLong, 0), SQL_ERROR);
+    EXPECT_EQ(processed, 2u);
+    EXPECT_EQ(status[1], SQL_PARAM_ERROR);
+    EXPECT_EQ(status[2], SQL_PARAM_UNUSED);
+
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, nullptr, SQL_NULL_DATA)));
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_ERROR) << "NOT NULL column";
+    EXPECT_EQ(processed, 2u);
+    EXPECT_EQ(status[1], SQL_PARAM_ERROR);
+    EXPECT_EQ(status[2], SQL_PARAM_UNUSED);
+
+    SQLINTEGER value = 22;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, &value, 0)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLParamData(hStmt, &token))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(processed, (SQLULEN)N);
+    EXPECT_EQ(ReadAll("SELECT A FROM ODBC_TEST_PUTD ORDER BY A"), "1;1;1;22;3;4;");
+}
+
+TEST_F(DataAtExecArrayTest, ProcedureWithOutput) {
+    SKIP_ON_FIREBIRD6();
+    ReallocStmt();
+    ExecDirect("CREATE OR ALTER PROCEDURE ODBC_TEST_PUTD_P (A VARCHAR(20)) RETURNS (R VARCHAR(20)) "
+               "AS BEGIN R = A || '!'; END");
+    Commit();
+    char a[N][8] = {"a0", "a1", "a2", "a3"}, r[N][10] = {};
+    SQLLEN aInd[N] = {SQL_NTS, SQL_DATA_AT_EXEC, SQL_NTS, SQL_DATA_AT_EXEC}, rInd[N] = {};
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, a, sizeof(a[0]), aInd);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_OUTPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, r, sizeof(r[0]), rInd);
+    SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PUTD_P(?)", SQL_NTS);
+    EXPECT_EQ(rc, SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(Answer(rc, {a[0]}, sizeof(a[0])), "11;13;");
+    EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_STREQ(r[0], "a0!");
+    EXPECT_STREQ(r[1], "d11!");
+    EXPECT_STREQ(r[2], "a2!");
+    EXPECT_STREQ(r[3], "d13!");
+    ReallocStmt();
+    Commit();
+    ExecIgnoreError("DROP PROCEDURE ODBC_TEST_PUTD_P");
+}
+
+// NULL for a BLOB without an array
+TEST_F(DataAtExecArrayTest, SingleNullBlob) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_PUTD", "A BLOB SUB_TYPE TEXT");
+    char a[4] = {};
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_LONGVARCHAR, 100, 0, a, sizeof(a), &ind);
+    ASSERT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?)", SQL_NTS), SQL_NEED_DATA);
+    SQLPOINTER token = nullptr;
+    ASSERT_TRUE(SQL_SUCCEEDED(Supply(nullptr, SQL_NULL_DATA, &token)));
+    EXPECT_EQ(ReadAll("SELECT CAST(A AS VARCHAR(20)) FROM ODBC_TEST_PUTD"), "null;");
+}
