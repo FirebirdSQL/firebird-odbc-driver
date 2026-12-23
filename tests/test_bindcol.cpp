@@ -249,3 +249,98 @@ TEST_F(BindColTest, BindBeyondResultSetWidth) {
     // Extra column should not have been modified
     EXPECT_STREQ((char*)extra, "untouched");
 }
+
+#include "../IscDbc/ListParamTransaction.h"
+#include <type_traits>
+
+TEST(BindingListTest, SortedGrowthAndTransactionOwnership) {
+    using namespace IscDbcLibrary;
+    static_assert(!std::is_copy_constructible<ListParamTransaction>::value, "unique list");
+    static_assert(!std::is_copy_assignable<ListParamTransaction>::value, "unique list");
+    ListParamTransaction list(1);
+    CNodeParamTransaction key;
+    key.lengthNameTransaction = 1;
+    for (char c = 'z'; c >= 'a'; --c) {
+        key.nameTransaction[0] = c;
+        key.setTpbBuffer(&c, 1);
+        ASSERT_EQ(list.SearchAndInsert(&key), ~0);
+        list[0] = key;
+    }
+    key.setTpbBuffer(nullptr, 0);
+    ASSERT_EQ(list.GetCount(), 26);
+    EXPECT_EQ(list.SearchAndInsert(&key), 0);
+    int count = 0;
+    for (auto* p = list.GetHeadPosition(); p; p = list.GetNext()) {
+        ASSERT_EQ(p->tpbBuffer.size(), 1u);
+        EXPECT_EQ(p->tpbBuffer[0], 'a' + count++);
+    }
+    EXPECT_EQ(count, 26);
+    list.clear();
+    list.clear();
+    EXPECT_EQ(list.GetCount(), 0);
+    EXPECT_EQ(list.GetHeadPosition(), nullptr);
+    EXPECT_EQ(list.SearchAndInsert(&key), ~0);
+}
+
+TEST(BindingListTest, SparseAccessAndInvalidPositions) {
+    using namespace IscDbcLibrary;
+    ListParamTransaction rows(0);
+    rows(50).lockTimeout = 10;
+    rows(101).lockTimeout = 20;
+    EXPECT_EQ(rows.GetCount(), 102);
+    EXPECT_EQ(rows[49].lockTimeout, 0);
+    EXPECT_EQ(rows[50].lockTimeout, 10);
+    EXPECT_EQ(rows[101].lockTimeout, 20);
+    EXPECT_THROW(rows(-1), std::out_of_range);
+    EXPECT_THROW(rows(INT_MAX), std::out_of_range);
+    EXPECT_THROW(rows[102], std::out_of_range);
+    EXPECT_EQ(rows.GetHeadPosition(-1), nullptr);
+    EXPECT_EQ(rows.GetCount(), 102);
+    rows.removeAll();
+    EXPECT_EQ(rows(0).lockTimeout, 0);
+}
+
+TEST_F(BindColTest, ReversedBindingsAcrossGrowthBoundaries) {
+    std::string sql = "SELECT 1";
+    for (int i = 2; i <= 105; ++i) sql += ", " + std::to_string(i);
+    sql += " FROM RDB$DATABASE";
+    ExecDirect(sql.c_str());
+    SQLINTEGER values[105] = {};
+    SQLLEN lengths[105] = {};
+    for (int i = 104; i >= 0; --i)
+        ASSERT_EQ(SQLBindCol(hStmt, i + 1, SQL_C_SLONG, &values[i], sizeof(values[i]), &lengths[i]), SQL_SUCCESS);
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    for (int i = 0; i < 105; ++i) EXPECT_EQ(values[i], i + 1);
+    ASSERT_EQ(SQLFreeStmt(hStmt, SQL_UNBIND), SQL_SUCCESS);
+    ASSERT_EQ(SQLFreeStmt(hStmt, SQL_CLOSE), SQL_SUCCESS);
+    ExecDirect(sql.c_str());
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    SQLINTEGER last = 0;
+    SQLLEN len = 0;
+    ASSERT_EQ(SQLGetData(hStmt, 105, SQL_C_SLONG, &last, sizeof(last), &len), SQL_SUCCESS);
+    EXPECT_EQ(last, 105);
+}
+
+// Named transactions keep their own parameter buffers in the shared list, which
+// starts with room for five entries. Declare enough of them to make it grow.
+TEST_F(BindColTest, NamedTransactionsKeepTheirParameters) {
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
+    TempTable table(this, "ODBC_TEST_NAMED_TX", "ID INTEGER");
+    for (int i = 0; i < 12; ++i) {
+        ReallocStmt();
+        ExecDirect(("DECLARE TRANSACTION NAME ODBC_TX" + std::to_string(i) +
+                    (i % 2 ? " READ ONLY" : " READ WRITE") + " WAIT SNAPSHOT").c_str());
+    }
+    for (int i = 0; i < 12; ++i) {
+        SCOPED_TRACE(i);
+        Rollback();
+        ReallocStmt();
+        ExecDirect(("SET TRANSACTION NAME ODBC_TX" + std::to_string(i)).c_str());
+        ReallocStmt();
+        SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_NAMED_TX VALUES (1)", SQL_NTS);
+        EXPECT_EQ(SQL_SUCCEEDED(rc), i % 2 == 0) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    Rollback();
+    ReallocStmt();
+    ExecDirect("SET TRANSACTION READ WRITE WAIT SNAPSHOT");
+}
