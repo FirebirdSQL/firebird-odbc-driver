@@ -1319,6 +1319,7 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 	case SQL_REFRESH:
 	case SQL_UPDATE:
 	case SQL_DELETE:
+	case SQL_ADD:
 		return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
 	default:
 		return sqlReturn( SQL_ERROR, "HY092", "Invalid attribute/option identifier" );

@@ -358,7 +358,16 @@ TEST_F(SetPosTest, RefreshReturnsNotImplemented) {
     EXPECT_EQ(ValForId(1), "val1");
 }
 
-TEST_F(SetPosTest, InvalidOperationReturnsFunctionSequenceError) {
+TEST_F(SetPosTest, AddReturnsNotImplemented) {
+    OpenCursor();
+
+    SQLRETURN rc = SQLSetPos(hStmt, 1, SQL_ADD, SQL_LOCK_NO_CHANGE);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYC00");
+    EXPECT_EQ(RowCount(), 3);
+}
+
+TEST_F(SetPosTest, InvalidOperationReturnsInvalidAttribute) {
     OpenCursor();
 
     SQLRETURN rc = SQLSetPos(hStmt, 1, static_cast<SQLUSMALLINT>(99), SQL_LOCK_NO_CHANGE);
