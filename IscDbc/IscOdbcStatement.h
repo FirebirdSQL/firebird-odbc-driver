@@ -43,6 +43,7 @@ public:
 	virtual void		prepareStatement(const char * sqlString);
 	virtual bool		executeStatement() { return IscStatement::execute(); }
 	virtual bool		executeProcedure(){ return IscStatement::executeProcedure(); }
+	virtual void		commitAutoProcedure(){ IscStatement::commitAutoProcedure(); }
 	virtual StatementMetaData*	
 						getStatementMetaDataIPD();
 	virtual StatementMetaData*	

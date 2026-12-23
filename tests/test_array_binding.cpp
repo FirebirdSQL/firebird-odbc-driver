@@ -1398,3 +1398,160 @@ TEST_F(ParamBindOffsetTest, OffsetWithoutIndicator) {
     ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     EXPECT_EQ(ReadAll("SELECT V FROM ODBC_TEST_POFF"), "3;");
 }
+
+// ===== EXECUTE PROCEDURE and INSERT ... RETURNING with parameter arrays =====
+
+class ProcedureArrayTest : public ParamBindOffsetTest {
+protected:
+    static constexpr int N = 4;
+    SQLUSMALLINT status[N] = {9, 9, 9, 9};
+    SQLULEN processed = 0;
+
+    void SetUp() override {
+        ParamBindOffsetTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+        SKIP_ON_FIREBIRD6();
+        DropAll();
+        ExecDirect("CREATE TABLE ODBC_TEST_PARR (V INTEGER NOT NULL)");
+        Commit();
+        ReallocStmt();
+        ExecDirect("CREATE PROCEDURE ODBC_TEST_PARR_P (A INTEGER) RETURNS (TWICE INTEGER, TXT VARCHAR(20)) AS BEGIN "
+                   "INSERT INTO ODBC_TEST_PARR VALUES (:A); TWICE = A * 2; TXT = 'v' || A; END");
+        Commit();
+        ReallocStmt();
+    }
+
+    void TearDown() override {
+        if (hStmt != SQL_NULL_HSTMT) DropAll();
+        ParamBindOffsetTest::TearDown();
+    }
+
+    void DropAll() {
+        ReallocStmt();
+        SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+        ExecIgnoreError("DROP PROCEDURE ODBC_TEST_PARR_P");
+        SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT);
+        ExecIgnoreError("DROP TABLE ODBC_TEST_PARR");
+        SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT);
+    }
+
+    void SetArray(SQLULEN bindType = SQL_PARAM_BIND_BY_COLUMN) {
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(intptr_t)N, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_TYPE, (SQLPOINTER)bindType, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_STATUS_PTR, status, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMS_PROCESSED_PTR, &processed, 0);
+    }
+
+    std::string Stored() { return ReadAll("SELECT V FROM ODBC_TEST_PARR ORDER BY V"); }
+};
+
+TEST_F(ProcedureArrayTest, EverySetRuns) {
+    SQLINTEGER values[N] = {1, 2, 3, 4};
+    SQLUSMALLINT operation[N] = {SQL_PARAM_PROCEED, SQL_PARAM_IGNORE, SQL_PARAM_PROCEED, SQL_PARAM_PROCEED};
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, NULL);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"{CALL ODBC_TEST_PARR_P(?)}", SQL_NTS)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(processed, (SQLULEN)N);
+    for (int i = 0; i < N; ++i) EXPECT_EQ(status[i], SQL_PARAM_SUCCESS) << i;
+
+    // The unbound output values of the last set are the result set
+    SQLINTEGER twice = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &twice, 0, NULL);
+    EXPECT_EQ(twice, 8);
+    EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+
+    for (auto& v : values) v += 10;
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_OPERATION_PTR, operation, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(status[1], SQL_PARAM_UNUSED);
+    EXPECT_EQ(Stored(), "1;2;3;4;11;13;14;");
+}
+
+TEST_F(ProcedureArrayTest, OutputParametersColumnWise) {
+    SQLINTEGER values[N] = {1, 2, 3, 4}, twice[N + 1] = {-1, -1, -1, -1, -1};
+    char text[N][10] = {};
+    SQLLEN textInd[N] = {};
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_OUTPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, twice, 0, NULL);
+    SQLBindParameter(hStmt, 3, SQL_PARAM_OUTPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, text, sizeof(text[0]), textInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PARR_P(?)", SQL_NTS)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    for (int i = 0; i < N; ++i) {
+        EXPECT_EQ(twice[i], 2 * (i + 1)) << i;
+        EXPECT_EQ(std::string(text[i]), "v" + std::to_string(i + 1)) << i;
+        EXPECT_EQ(textInd[i], 2) << i;
+    }
+    EXPECT_EQ(twice[N], -1) << "written past the array";
+    EXPECT_EQ(Stored(), "1;2;3;4;");
+}
+
+TEST_F(ProcedureArrayTest, OutputParametersRowWiseWithOffset) {
+    struct Row { SQLINTEGER in, twice; char text[10]; SQLLEN textInd; } rows[N + 1] = {};
+    for (int i = 0; i <= N; ++i) rows[i].in = i;
+    SQLLEN offset = sizeof(Row);
+    SetArray(sizeof(Row));
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, &offset, 0);
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &rows[0].in, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_OUTPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &rows[0].twice, 0, NULL);
+    SQLBindParameter(hStmt, 3, SQL_PARAM_OUTPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0,
+                     rows[0].text, sizeof(rows[0].text), &rows[0].textInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PARR_P(?)", SQL_NTS)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(rows[0].twice, 0);
+    EXPECT_STREQ(rows[0].text, "");
+    for (int i = 1; i <= N; ++i) {
+        EXPECT_EQ(rows[i].twice, 2 * i) << i;
+        EXPECT_EQ(std::string(rows[i].text), "v" + std::to_string(i)) << i;
+        EXPECT_EQ(rows[i].textInd, 2) << i;
+    }
+
+    // One set honours the offset as well
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)1, 0);
+    offset = 2 * sizeof(Row);
+    rows[2].in = 7;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(rows[0].twice, 0);
+    EXPECT_EQ(rows[2].twice, 14);
+    EXPECT_STREQ(rows[2].text, "v7");
+    EXPECT_EQ(Stored(), "1;2;3;4;7;");
+}
+
+TEST_F(ProcedureArrayTest, ErrorStopsAtTheFailedSet) {
+    SQLINTEGER values[N] = {1, 2, 3, 4};
+    SQLLEN inds[N] = {0, 0, SQL_NULL_DATA, 0};
+    SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0);
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, inds);
+    EXPECT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PARR_P(?)", SQL_NTS), SQL_ERROR);
+    EXPECT_EQ(processed, 3u);
+    EXPECT_EQ(status[1], SQL_PARAM_SUCCESS);
+    EXPECT_EQ(status[2], SQL_PARAM_ERROR);
+    EXPECT_EQ(status[3], SQL_PARAM_UNUSED);
+    EXPECT_EQ(Stored(), "1;2;");
+}
+
+// Autocommit keeps the sets that ran before the failed one, as for INSERT.
+TEST_F(ProcedureArrayTest, AutocommitKeepsFinishedSets) {
+    SQLINTEGER values[N] = {1, 2, 3, 4};
+    SQLLEN inds[N] = {0, 0, SQL_NULL_DATA, 0};
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, inds);
+    EXPECT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"EXECUTE PROCEDURE ODBC_TEST_PARR_P(?)", SQL_NTS), SQL_ERROR);
+    EXPECT_EQ(status[1], SQL_PARAM_SUCCESS);
+    EXPECT_EQ(Stored(), "1;2;");
+}
+
+TEST_F(ProcedureArrayTest, InsertReturning) {
+    SQLINTEGER values[N] = {1, 2, 3, 4};
+    SetArray();
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, values, 0, NULL);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_PARR VALUES (?) RETURNING V", SQL_NTS)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(processed, (SQLULEN)N);
+    EXPECT_EQ(Stored(), "1;2;3;4;");
+}

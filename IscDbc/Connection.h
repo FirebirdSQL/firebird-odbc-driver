@@ -844,6 +844,7 @@ public:
 	virtual void		prepareStatement(const char * sqlString) = 0;
 	virtual bool		executeStatement() = 0;
 	virtual bool		executeProcedure() = 0;
+	virtual void		commitAutoProcedure() = 0;
 	virtual void		rollbackLocal() = 0;
 	virtual void		commitLocal() = 0;
 	virtual StatementMetaData*	

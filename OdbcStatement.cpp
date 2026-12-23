@@ -2846,6 +2846,17 @@ void OdbcStatement::bindInputOutputParam(int param, DescRecord * recordApp)
 			recordApp->conciseType = ipd->getDefaultFromSQLToConciseType(record->type);
 		}
 
+		switch ( recordApp->conciseType )
+		{
+		case SQL_C_CHAR:
+		case SQL_C_WCHAR:
+		case SQL_C_BINARY:
+			break;
+
+		default:	// BufferLength is ignored for fixed-length C types
+			recordApp->sizeColumnExtendedFetch = ipd->getConciseSize( recordApp->conciseType, recordApp->length );
+		}
+
 		record->fnConv = convert->getAdressFunction(record, recordApp);
 
 //		if ( convert->isIdentity() )
@@ -3085,6 +3096,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 	SQLLEN	*bindOffsetPtrSave = headBindOffsetPtr;
 	SQLLEN	bindOffsetPtrTmp = headBindOffsetPtr ? *headBindOffsetPtr : 0;
 	bool arrayColumnWiseBinding = rowSize == SQL_PARAM_BIND_BY_COLUMN;
+	bool isProcedure = statement->isActiveProcedure();
 
 	auto restoreBindOffset = [&]()
 	{
@@ -3095,6 +3107,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 	headBindOffsetPtr = &bindOffsetPtrTmp;
 	*rowCountPt = rowNumberParamArray = 0;
 	updateCountParamArray = 0;
+	bool isProcedureSetDone = false;
 
 	if ( statusPtr )
 		for ( int n = 0; n < nCountRow; ++n )
@@ -3116,6 +3129,10 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 
 		try
 		{
+			if ( isProcedureSetDone )	// an error in this set must not undo the sets before it
+				statement->commitAutoProcedure();
+			isProcedureSetDone = isProcedure;
+
 			if ( (ret = inputParam( arrayColumnWiseBinding ), ret) && ret != SQL_SUCCESS_WITH_INFO )
 			{
 				restoreBindOffset();
@@ -3124,7 +3141,15 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 				return ret;
 			}
 
-			statement->executeStatement();
+			if ( !isProcedure )
+				statement->executeStatement();
+			else if ( (ret = executeProcedureParamSet( ret, arrayColumnWiseBinding ), ret) && ret != SQL_SUCCESS_WITH_INFO )
+			{
+				restoreBindOffset();
+				if ( statusPtr )
+					statusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
+				return ret;
+			}
 		}
 		catch ( ... )
 		{
@@ -3146,7 +3171,9 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 
 	restoreBindOffset();
 
-	if ( statement->getMoreResults() )
+	if ( isProcedure )
+		setProcedureResultSet();	// the one of the last set
+	else if ( statement->getMoreResults() )
 		setResultSet (statement->getResultSet(), false);
 
 	return ret;
@@ -3154,11 +3181,41 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 
 SQLRETURN OdbcStatement::executeProcedure()
 {
+	if ( applicationParamDescriptor->headArraySize > 1 )
+		return executeStatementParamArray();
+
 	SQLRETURN ret;
 
 	if ( (ret = inputParam(), ret) && ret != SQL_SUCCESS_WITH_INFO )
 		return ret;
 
+	if ( (ret = executeProcedureParamSet( ret ), ret) && ret != SQL_SUCCESS_WITH_INFO )
+		return ret;
+
+	setProcedureResultSet();
+	return ret;
+}
+
+// The output values are a result set unless the application bound them.
+void OdbcStatement::setProcedureResultSet()
+{
+	if ( !statement->isActiveProcedure() || isRegistrationOutParameter || !numberColumns )
+		return;
+
+	releaseResultSet();
+
+	if ( statement->getMoreResults() )
+	{
+		setResultSet (statement->getResultSet(), false);
+		execute = &OdbcStatement::executeProcedure;
+		fetchNext = &ResultSet::nextFromProcedure;
+	}
+}
+
+// Runs the procedure with the input values already converted and returns the
+// values of the bound output parameters. ret is the result of inputParam().
+SQLRETURN OdbcStatement::executeProcedureParamSet( SQLRETURN ret, bool arrayColumnWiseBinding )
+{
 	if ( !registrationOutParameter )
 		if ( !registerOutParameter() )
 			return SQL_ERROR;
@@ -3172,9 +3229,21 @@ SQLRETURN OdbcStatement::executeProcedure()
 			++countFetched;
 			convert->statusReturnData = true;
 
+			// The bind offset applies to the application's buffers, not to the driver's
+			SQLLEN * bindOffsetPtr = applicationParamDescriptor->headBindOffsetPtr;
+			convert->setBindOffsetPtrFrom ( NULL, NULL );
+			convert->setBindOffsetPtrTo ( bindOffsetPtr, bindOffsetPtr );
+
 			CBindColumn * bindParam = listBindOut->GetHeadPosition();
 			while( bindParam )
 			{
+				if ( arrayColumnWiseBinding )
+				{
+					bindOffsetColumnWiseBinding = *bindOffsetPtr
+								+ (SQLLEN)rowNumberParamArray * bindParam->appRecord->sizeColumnExtendedFetch;
+					convert->setBindOffsetPtrTo ( &bindOffsetColumnWiseBinding, &bindOffsetIndColumnWiseBinding );
+				}
+
 				retCode = (convert->*bindParam->impRecord->fnConv)(bindParam->impRecord,bindParam->appRecord);
 				if ( retCode != SQL_SUCCESS )
 				{
@@ -3185,17 +3254,8 @@ SQLRETURN OdbcStatement::executeProcedure()
 				bindParam = listBindOut->GetNext();
 			}
 			convert->statusReturnData = false;
-		}
-		else
-		{
-			releaseResultSet();
-
-			if ( statement->getMoreResults() )
-			{
-				setResultSet (statement->getResultSet(), false);
-				execute = &OdbcStatement::executeProcedure;
-				fetchNext = &ResultSet::nextFromProcedure;
-			}
+			convert->setBindOffsetPtrFrom ( bindOffsetPtr, bindOffsetPtr );
+			convert->setBindOffsetPtrTo ( NULL, NULL );
 		}
 	}
 
