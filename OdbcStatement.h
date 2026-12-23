@@ -79,11 +79,13 @@ public:
 	SQLRETURN	sqlPutData (SQLPOINTER value, SQLLEN valueSize);
 	SQLRETURN sqlGetTypeInfo (int dataType);
 	bool 	registerOutParameter();
-	SQLRETURN inputParam( bool arrayColumnWiseBinding = false );
+	SQLRETURN inputParam( bool arrayColumnWiseBinding = false, bool newParamSet = false );
 	SQLRETURN executeStatement();
 	SQLRETURN executeStatementParamArray();
 	SQLRETURN executeProcedure();
 	void setProcedureResultSet();
+	void setDataAtExec( bool arrayColumnWiseBinding );
+	SQLPOINTER getParamAddress( DescRecord * record );
 	SQLRETURN executeProcedureParamSet( SQLRETURN ret, bool arrayColumnWiseBinding = false );
 	SQLRETURN executeCommit();
 	SQLRETURN executeRollback();
@@ -194,6 +196,7 @@ public:
 	bool				asyncEnable;
 	int					rowNumber;
 	int					rowNumberParamArray;
+	bool				needDataParamArray;	// an array waits for the data of row rowNumberParamArray
 	SQLLEN				updateCountParamArray;
 	SQLULEN				keysetSize;
 	int					lastRowsetSize;
