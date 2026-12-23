@@ -1451,6 +1451,13 @@ int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to
 // NUL, and a value that does not fit has to fail instead of being cut.
 int OdbcConvert::setParamText( DescRecord * to, char * pointer, const char * text, int len )
 {
+	if ( len >= 0 && to->isBlobOrArray && to->dataBlobPtr && to->dataBlobPtr->isClob() )
+	{
+		// pointer is the place of the BLOB id, the text goes into a new BLOB
+		to->dataBlobPtr->writeBlob( pointer, (char*)text, len );
+		return SQL_SUCCESS;
+	}
+
 	if ( len < 0 || (SQLULEN)len > (SQLULEN)to->length )
 	{
 		if ( parentStmt )
