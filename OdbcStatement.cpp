@@ -3119,6 +3119,10 @@ SQLRETURN OdbcStatement::executeStatement()
 		return ret;
 
 	statement->executeStatement();
+	if ( statement->isActiveModify() )
+		sqlDiagRowCount = statement->getUpdateCount();
+	else if ( statement->isActiveSelect() )
+		sqlDiagRowCount = -1;
 
 	if ( statement->isActiveSelectForUpdate() || setPreCursorName )
 		statement->setCursorName(cursorName);
@@ -3186,6 +3190,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 	{
 		*rowCountPt = rowNumberParamArray = 0;
 		updateCountParamArray = 0;
+		sqlDiagRowCount = 0;
 
 		if ( statusPtr )
 			for ( int n = 0; n < nCountRow; ++n )
@@ -3245,7 +3250,9 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 		}
 
 		isProcedureSetDone = isProcedureArray;
-		updateCountParamArray += statement->getUpdateCount();
+		const int updateCount = statement->getUpdateCount();
+		updateCountParamArray += updateCount;
+		sqlDiagRowCount += updateCount;
 
 		if ( statusPtr )
 			statusPtr[rowNumberParamArray] = ret == SQL_SUCCESS_WITH_INFO ? SQL_PARAM_SUCCESS_WITH_INFO : SQL_PARAM_SUCCESS;

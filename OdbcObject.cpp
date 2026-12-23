@@ -346,7 +346,7 @@ SQLRETURN OdbcObject::sqlGetDiagField(int recNumber, int diagId, SQLPOINTER ptr,
 		return SQL_SUCCESS;
 
 	case SQL_DIAG_ROW_COUNT:
-		*(SQLINTEGER*)ptr = sqlDiagRowCount;
+		*(SQLLEN*)ptr = sqlDiagRowCount;	// an SQLLEN field: 8 bytes on 64-bit
 		return SQL_SUCCESS;
 	}
 

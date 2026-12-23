@@ -86,7 +86,7 @@ public:
 	SQLINTEGER	sqlDiagDynamicFunctionCode;		// SQL_DIAG_DYNAMIC_FUNCTION_CODE
 	SQLINTEGER	sqlDiagNumber;					// SQL_DIAG_NUMBER 
 	SQLRETURN	sqlDiagReturnCode;				// SQL_DIAG_RETURNCODE
-	SQLINTEGER	sqlDiagRowCount;				// SQL_DIAG_ROW_COUNT
+	SQLLEN		sqlDiagRowCount;				// SQL_DIAG_ROW_COUNT
 };
 
 }; // end namespace OdbcJdbcLibrary

@@ -231,7 +231,6 @@ TEST_F(ErrorsTest, DivisionByZero) {
 class DiagRowCountTest : public OdbcConnectedTest {};
 
 TEST_F(DiagRowCountTest, RowCountAfterInsert) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     TempTable table(this, "ODBC_TEST_DIAGRC",
         "ID INTEGER NOT NULL PRIMARY KEY, NAME VARCHAR(50)");
     ReallocStmt();
@@ -252,7 +251,6 @@ TEST_F(DiagRowCountTest, RowCountAfterInsert) {
 }
 
 TEST_F(DiagRowCountTest, RowCountAfterUpdate) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     TempTable table(this, "ODBC_TEST_DIAGRC",
         "ID INTEGER NOT NULL PRIMARY KEY, NAME VARCHAR(50)");
     ReallocStmt();
@@ -278,7 +276,6 @@ TEST_F(DiagRowCountTest, RowCountAfterUpdate) {
 }
 
 TEST_F(DiagRowCountTest, RowCountAfterDelete) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     TempTable table(this, "ODBC_TEST_DIAGRC",
         "ID INTEGER NOT NULL PRIMARY KEY");
     ReallocStmt();
@@ -306,7 +303,6 @@ TEST_F(DiagRowCountTest, RowCountAfterDelete) {
 }
 
 TEST_F(DiagRowCountTest, RowCountAfterSelectIsMinusOne) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     // SELECT should set SQL_DIAG_ROW_COUNT to -1 (spec says undefined for SELECTs,
     // but -1 is the conventional value used by drivers to indicate "not applicable")
     SQLRETURN ret = SQLExecDirect(hStmt,
