@@ -117,7 +117,7 @@ SupportFunctions::SupportFunctions()
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_CURTIME, 			"CURTIME", 			" cast('now' as time)",		fullreplaceTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYNAME, 			"DAYNAME", 			"DAYNAME",				defaultTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFMONTH, 		"DAYOFMONTH", 		" extract(day from ",		bracketfromTranslator);
-    ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFWEEK, 		"DAYOFWEEK", 		" 1 + extract(weekday from ",	bracketfromTranslator);
+    ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFWEEK, 		"DAYOFWEEK", 		"(1 + EXTRACT(WEEKDAY FROM ",	wrappedArgumentTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_DAYOFYEAR, 		"DAYOFYEAR", 		"(1 + EXTRACT(YEARDAY FROM ",	wrappedArgumentTranslator);
 //  ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_EXTRACT, 			"EXTRACT", 			"EXTRACT",				defaultTranslator);
     ADD_SUPPORT_FN( TD_FN, SQL_FN_TD_HOUR, 				"HOUR", 			" extract(hour from ",		bracketfromTranslator);
@@ -167,7 +167,7 @@ void SupportFunctions::translateNativeFunction ( char *&ptIn, char *&ptOut )
 	}
 }
 
-// LENGTH and DAYOFYEAR wrap one expression in two pairs of parentheses.
+// LENGTH, DAYOFWEEK and DAYOFYEAR wrap one expression in two pairs of parentheses.
 void SupportFunctions::wrappedArgumentTranslator ( char *&ptIn, char *&ptOut )
 {
 	char *end = ptIn;
@@ -423,14 +423,18 @@ bool SupportFunctions::Tokenize(char*& ptIn, std::vector<std::string>& vtokens)
 	if (!pBegin) return false;
 
 	auto bracketCounter = 0;
-	bool inQuotes = false;
+	char quote = 0; // the open quote: ' of a string or " of an identifier
 	char* ptr = pBegin;
 
 	for (char* pToken = ptr + 1; *ptr; ++ptr)
 	{
-		if (*ptr == '\'') inQuotes = !inQuotes;
-
-		if (!inQuotes)
+		if (quote)
+		{
+			if (*ptr == quote) quote = 0;
+		}
+		else if (*ptr == '\'' || *ptr == '"')
+			quote = *ptr;
+		else
 		{
 			bracketCounter += *ptr == '(';
 			bracketCounter -= *ptr == ')';
@@ -444,7 +448,7 @@ bool SupportFunctions::Tokenize(char*& ptIn, std::vector<std::string>& vtokens)
 		}
 	}
 	if (!*ptr) return false;
-	if (bracketCounter || inQuotes) return false;
+	if (bracketCounter || quote) return false;
 
 	ptIn = ptr;
 	return true;

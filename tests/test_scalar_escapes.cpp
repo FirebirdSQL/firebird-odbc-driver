@@ -2,6 +2,8 @@
 
 #include "test_helpers.h"
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 class ScalarEscapeTest : public OdbcConnectedTest {
 protected:
@@ -60,4 +62,40 @@ TEST_F(ScalarEscapeTest, DatabaseFunction) {
     std::string val = ReadText("SELECT {fn DATABASE()} FROM RDB$DATABASE", &ind);
     EXPECT_NE(ind, SQL_NULL_DATA);
     EXPECT_FALSE(val.empty());
+}
+
+TEST_F(ScalarEscapeTest, DayFunctionsCanBeOperands) {
+    // 2024-01-03 is a Wednesday, day 4 of the week.
+    EXPECT_EQ(ReadText("SELECT 2 * {fn DAYOFWEEK(DATE '2024-01-03')} FROM RDB$DATABASE"), "8");
+    EXPECT_EQ(ReadText("SELECT 2 * {fn DAYOFYEAR(DATE '2024-01-03')} FROM RDB$DATABASE"), "6");
+}
+
+TEST_F(ScalarEscapeTest, QuotedIdentifiersAreOneArgument) {
+    const std::string from = " FROM (SELECT DATE '2024-01-01' AS \"d,1\", DATE '2024-01-02' AS \"d(1\","
+        " 'ab ' AS \"it's\" FROM RDB$DATABASE)";
+    EXPECT_EQ(ReadText(("SELECT {fn DAYOFYEAR(\"d,1\")}" + from).c_str()), "1");
+    EXPECT_EQ(ReadText(("SELECT {fn DAYOFYEAR(\"d(1\")}" + from).c_str()), "2");
+    EXPECT_EQ(ReadText(("SELECT {fn LENGTH(\"it's\")}" + from).c_str()), "2");
+}
+
+TEST_F(ScalarEscapeTest, EscapesCanBeNested) {
+    EXPECT_EQ(ReadText("SELECT {fn LENGTH({fn CONCAT('a,b)', {fn RTRIM('c''  ')})})} FROM RDB$DATABASE"), "6");
+}
+
+// The translation is longer than the escape; many of them overran the buffer.
+TEST_F(ScalarEscapeTest, ManyEscapesFitTheBuffer) {
+    std::string sql = "SELECT 0";
+    for (int i = 0; i < 400; ++i) {
+        sql += "+{fn LENGTH('a')}";
+    }
+    sql += " FROM RDB$DATABASE";
+    EXPECT_EQ(ReadText(sql.c_str()), "400");
+
+    std::vector<SQLCHAR> native(sql.size() * 4);
+    SQLINTEGER length = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLNativeSql(hDbc, (SQLCHAR*)sql.c_str(), SQL_NTS,
+        native.data(), (SQLINTEGER)native.size(), &length)));
+    const std::string text((char*)native.data());
+    EXPECT_EQ((size_t)length, text.size());
+    EXPECT_EQ(text.find('{'), std::string::npos);
 }

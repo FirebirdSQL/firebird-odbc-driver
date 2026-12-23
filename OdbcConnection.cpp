@@ -73,6 +73,8 @@
 //
 //////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
+#include <limits.h>
 #include <string>
 #include <vector>
 #include <stdio.h>
@@ -1004,6 +1006,13 @@ SQLRETURN OdbcConnection::sqlBrowseConnect(SQLCHAR * inConnectionString, SQLSMAL
 	return sqlSuccess();
 }
 
+int nativeSqlBufferSize( const char *sql, int length )
+{
+	const long long escapes = std::count( sql, sql + length, '{' );
+	const long long size = 4LL * length + 64 * escapes + 4096;
+	return (int)std::min<long long>( size, INT_MAX );
+}
+
 SQLRETURN OdbcConnection::sqlNativeSql( SQLCHAR * inStatementText, SQLINTEGER textLength1,
 										SQLCHAR * outStatementText, SQLINTEGER bufferLength,
 										SQLINTEGER * textLength2Ptr )
@@ -1019,7 +1028,7 @@ SQLRETURN OdbcConnection::sqlNativeSql( SQLCHAR * inStatementText, SQLINTEGER te
 		return sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" );
 
 	JString tempNative;
-	int textLength = textLength1 + 4096;
+	int textLength = nativeSqlBufferSize( (const char *)inStatementText, textLength1 );
 	const char * outText;
 	SQLRETURN ret = SQL_SUCCESS;
 
