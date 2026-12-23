@@ -207,13 +207,34 @@ task test build, build-test-databases, install, {
 		print Cyan "--- Test run: $($cfg.Label) ---"
 		print Cyan "    Connection: $env:FIREBIRD_ODBC_CONNECTION"
 
-		if ($cfg.Filter) {
-			# Run only charset-sensitive suites for non-default configurations
-			$testExe = if ($IsWindowsOS) {
-				Join-Path $BuildDir 'tests' $Configuration 'firebird_odbc_tests.exe'
-			} else {
-				Join-Path $BuildDir 'tests' 'firebird_odbc_tests'
+		$testExe = if ($IsWindowsOS) {
+			Join-Path $BuildDir 'tests' $Configuration 'firebird_odbc_tests.exe'
+		} else {
+			Join-Path $BuildDir 'tests' 'firebird_odbc_tests'
+		}
+
+		if ($Sanitizer -eq 'Valgrind' -and -not $IsWindowsOS) {
+			# Run the test executable once under Valgrind. CTest would start a new
+			# Valgrind process for each test, which is far slower.
+			$valgrindArgs = @(
+				'--leak-check=full'
+				'--show-leak-kinds=definite'
+				'--errors-for-leak-kinds=definite'
+				'--num-callers=25'
+				'--error-exitcode=1'
+				"--suppressions=$(Join-Path $BuildRoot 'valgrind.supp')"
+			)
+			$filter = if ($cfg.Filter) { $cfg.Filter } else { '*' }
+			print Cyan "    Valgrind, filter: $filter"
+			# Some tests look for the driver relative to the working directory.
+			Push-Location (Join-Path $BuildDir 'tests')
+			try {
+				exec { valgrind @valgrindArgs $testExe "--gtest_filter=$filter" }
+			} finally {
+				Pop-Location
 			}
+		} elseif ($cfg.Filter) {
+			# Run only charset-sensitive suites for non-default configurations
 			print Cyan "    Filter: $($cfg.Filter)"
 			exec { & $testExe --gtest_filter=$($cfg.Filter) }
 		} else {

@@ -5,6 +5,7 @@
 // execution time via SQLParamData / SQLPutData.
 
 #include "test_helpers.h"
+#include <algorithm>
 #include <cstring>
 #include <vector>
 

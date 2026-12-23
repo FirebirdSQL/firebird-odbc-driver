@@ -803,8 +803,9 @@ SQLRETURN OdbcStatement::fetchData()
 			}
 			else // if ( schemaExtendedFetchData )
 			{
-				SQLLEN	bindOffsetPtrData = 0;
-				SQLLEN	bindOffsetPtrInd = 0;
+				SQLLEN	bindOffset = bindOffsetPtrSave ? *bindOffsetPtrSave : 0;
+				SQLLEN	bindOffsetPtrData = bindOffset;
+				SQLLEN	bindOffsetPtrInd = bindOffset;
 				convert->setBindOffsetPtrTo(&bindOffsetPtrData, &bindOffsetPtrInd);
 				while ( nRow < nCountRow && (resultSet->*fetchNext)() )
 				{
@@ -812,10 +813,9 @@ SQLRETURN OdbcStatement::fetchData()
 					++rowNumber; // Should stand only here!!!
 
 					if ( fetchRetData == SQL_RD_ON )
-						returnDataFromExtendedFetch();
+						returnDataFromExtendedFetch( nRow, bindOffset );
 					
 					bindOffsetPtrInd += sizeof(SQLLEN);
-					++bindOffsetPtrTmp;
 					++nRow;
 					
 					if ( maxRows && nRow == maxRows )
@@ -914,6 +914,7 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 	SQLULEN *rowCountPt =	implementationRowDescriptor->headRowsProcessedPtr ? implementationRowDescriptor->headRowsProcessedPtr
 							: &rowCount;
 
+	*rowCountPt = 0;	// for every early return of SQL_NO_DATA below
 	rowNumber = resultSet->getPosRowInSet();
 
 	switch(orientation) 
@@ -1138,8 +1139,9 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 			}
 			else
 			{
-				SQLLEN	bindOffsetPtrData = 0;
-				SQLLEN	bindOffsetPtrInd = 0;
+				SQLLEN	bindOffset = bindOffsetPtrSave ? *bindOffsetPtrSave : 0;
+				SQLLEN	bindOffsetPtrData = bindOffset;
+				SQLLEN	bindOffsetPtrInd = bindOffset;
 				convert->setBindOffsetPtrTo(&bindOffsetPtrData, &bindOffsetPtrInd);
 				while ( nRow < rowsetSize && rowNumber < sqlDiagCursorRowCount )
 				{
@@ -1147,10 +1149,9 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 					++countFetched;
 					++rowNumber; // Should stand only here!!!
 
-					returnDataFromExtendedFetch();
+					returnDataFromExtendedFetch( nRow, bindOffset );
 
 					bindOffsetPtrInd += sizeof(SQLLEN);
-					++bindOffsetPtrTmp;
 					++nRow;
 					
 					if ( maxRows && nRow == maxRows )
@@ -1271,13 +1272,21 @@ SQLRETURN OdbcStatement::sqlExtendedFetch(int orientation, int offset, SQLULEN *
 		isFetchStaticCursor = isStaticCursor();
 	}
 
+	// These arguments are valid for this call only and are independent of
+	// SQL_ATTR_ROWS_FETCHED_PTR and SQL_ATTR_ROW_STATUS_PTR, which share the
+	// same descriptor fields and must keep the application's values.
+	SQLULEN *savedRowsProcessedPtr = implementationRowDescriptor->headRowsProcessedPtr;
+	SQLUSMALLINT *savedArrayStatusPtr = implementationRowDescriptor->headArrayStatusPtr;
+
 	implementationRowDescriptor->headRowsProcessedPtr = rowCountPointer;
 	implementationRowDescriptor->headArrayStatusPtr = rowStatusArray;
 
-	if ( isFetchStaticCursor )
-		return sqlFetchScrollCursorStatic (orientation, offset);
+	SQLRETURN ret = isFetchStaticCursor ? sqlFetchScrollCursorStatic (orientation, offset) : fetchData();
 
-	return fetchData();
+	implementationRowDescriptor->headRowsProcessedPtr = savedRowsProcessedPtr;
+	implementationRowDescriptor->headArrayStatusPtr = savedArrayStatusPtr;
+
+	return ret;
 }
 
 #ifdef DEBUG
@@ -3454,11 +3463,10 @@ SQLRETURN OdbcStatement::returnData()
 }
 
 inline
-SQLRETURN OdbcStatement::returnDataFromExtendedFetch()
+SQLRETURN OdbcStatement::returnDataFromExtendedFetch( int row, SQLLEN bindOffset )
 {
 	SQLRETURN retCode, ret = SQL_SUCCESS;
 	SQLLEN	&bindOffsetPtrTo = convert->getBindOffsetPtrTo();
-	SQLLEN	&currentRow = *applicationRowDescriptor->headBindOffsetPtr;
 	int count = listBindOut->GetCount();
 	convert->statusReturnData = true;
 
@@ -3471,7 +3479,7 @@ SQLRETURN OdbcStatement::returnDataFromExtendedFetch()
 			DescRecord *& imp = bindCol->impRecord;
 			DescRecord *& app = bindCol->appRecord;
 
-			bindOffsetPtrTo = app->sizeColumnExtendedFetch * currentRow;
+			bindOffsetPtrTo = bindOffset + app->sizeColumnExtendedFetch * row;
 			retCode = (convert->*imp->fnConv)(imp, app);
 			if ( retCode != SQL_SUCCESS )
 			{
