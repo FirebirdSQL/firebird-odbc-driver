@@ -1027,6 +1027,9 @@ SQLRETURN OdbcConnection::sqlNativeSql( SQLCHAR * inStatementText, SQLINTEGER te
 	else if ( textLength1 < 0 )
 		return sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" );
 
+	if ( outStatementText && bufferLength < 0 )
+		return sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" );
+
 	JString tempNative;
 	int textLength = nativeSqlBufferSize( (const char *)inStatementText, textLength1 );
 	const char * outText;
@@ -1067,8 +1070,11 @@ SQLRETURN OdbcConnection::sqlNativeSql( SQLCHAR * inStatementText, SQLINTEGER te
 			ret = SQL_SUCCESS_WITH_INFO;
 		}
 
-		memcpy( outStatementText, outText, textLength );
-		outStatementText[textLength] = '\0';
+		if ( bufferLength > 0 )
+		{
+			memcpy( outStatementText, outText, textLength );
+			outStatementText[textLength] = '\0';
+		}
 	}
 
 	return ret;

@@ -91,13 +91,12 @@ TEST_F(ScalarEscapeTest, ManyEscapesFitTheBuffer) {
     sql += " FROM RDB$DATABASE";
     EXPECT_EQ(ReadText(sql.c_str()), "400");
 
-    // SQLNativeSqlW can use only half of the buffer and report twice the length,
-    // so give it room and check the text itself.
-    std::vector<SQLCHAR> native(sql.size() * 8);
+    std::vector<SQLCHAR> native(sql.size() * 4);
     SQLINTEGER length = 0;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLNativeSql(hDbc, (SQLCHAR*)sql.c_str(), SQL_NTS,
         native.data(), (SQLINTEGER)native.size(), &length)));
     const std::string text((char*)native.data());
+    EXPECT_EQ((size_t)length, text.size());
     EXPECT_EQ(text.find('{'), std::string::npos);
     const std::string end = " FROM RDB$DATABASE";
     ASSERT_GT(text.size(), end.size());
