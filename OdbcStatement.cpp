@@ -2007,7 +2007,7 @@ SQLRETURN OdbcStatement::sqlExecute()
 			&& execute != &OdbcStatement::executeStatementParamArray )
 			retcode = executeStatementParamArray();
 		else
-			retcode = (this->*execute)();
+			retcode = executeParamSet();
 	}
 	catch (const SQLException &ex)
 	{
@@ -2040,7 +2040,7 @@ SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
 			&& execute != &OdbcStatement::executeStatementParamArray )
 			retcode = executeStatementParamArray();
 		else
-			retcode = (this->*execute)();
+			retcode = executeParamSet();
 	}
 	catch (const SQLException &ex)
 	{
@@ -3254,6 +3254,64 @@ SQLRETURN OdbcStatement::executeRollback()
 	return connection->sqlEndTran( SQL_ROLLBACK );
 }
 
+// Runs a statement that takes one set of parameters and reports that set in
+// SQL_ATTR_PARAMS_PROCESSED_PTR and SQL_ATTR_PARAM_STATUS_PTR.
+SQLRETURN OdbcStatement::executeParamSet()
+{
+	// an array of sets does its own reporting; a query runs with the first set only
+	if ( execute == &OdbcStatement::executeStatementParamArray
+		|| ( applicationParamDescriptor->headArraySize > 1
+			&& ( statement->isActiveModify() || statement->isActiveProcedure() ) ) )
+		return (this->*execute)();
+
+	SQLULEN *processedPtr = implementationParamDescriptor->headRowsProcessedPtr;
+	SQLUSMALLINT *statusPtr = implementationParamDescriptor->headArrayStatusPtr;
+
+	if ( processedPtr )
+		*processedPtr = 0;
+
+	if ( statusPtr )
+		for ( SQLUINTEGER n = 0; n < applicationParamDescriptor->headArraySize; ++n )
+			statusPtr[n] = SQL_PARAM_UNUSED;
+
+	auto report = [&]( SQLUSMALLINT status )
+	{
+		if ( processedPtr )
+			*processedPtr = 1;
+		if ( statusPtr )
+			*statusPtr = status;
+	};
+
+	SQLRETURN ret;
+
+	try
+	{
+		ret = (this->*execute)();
+	}
+	catch ( ... )
+	{
+		report( SQL_PARAM_ERROR );
+		throw;
+	}
+
+	switch ( ret )
+	{
+	case SQL_NEED_DATA:
+		break;	// not processed yet, SQLParamData comes back here
+	case SQL_SUCCESS:
+	case SQL_NO_DATA:
+		report( SQL_PARAM_SUCCESS );
+		break;
+	case SQL_SUCCESS_WITH_INFO:
+		report( SQL_PARAM_SUCCESS_WITH_INFO );
+		break;
+	default:
+		report( SQL_PARAM_ERROR );
+	}
+
+	return ret;
+}
+
 SQLRETURN OdbcStatement::executeNone()
 {
 	return sqlSuccess();
@@ -3346,7 +3404,7 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 	{
 		int saveParameter = parameterNeedData;
 
-		retcode = (this->*execute)();
+		retcode = executeParamSet();
 		
 		if ( retcode == SQL_NEED_DATA && saveParameter != parameterNeedData )
 		{
