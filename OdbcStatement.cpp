@@ -912,6 +912,7 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 	SQLULEN *rowCountPt =	implementationRowDescriptor->headRowsProcessedPtr ? implementationRowDescriptor->headRowsProcessedPtr
 							: &rowCount;
 
+	*rowCountPt = 0;	// for every early return of SQL_NO_DATA below
 	rowNumber = resultSet->getPosRowInSet();
 
 	switch(orientation) 

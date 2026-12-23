@@ -467,3 +467,28 @@ TEST_F(BlockCursorTest, ExtendedFetchKeepsTheStatementAttributes) {
     ExecDirect(SixRowsSql());
     FetchAndVerifySixRows();
 }
+
+// The end of a static cursor whose last rowset holds a single row is reported
+// on a separate path, which must write the counter like every other one.
+TEST_F(BlockCursorTest, StaticCursorNoDataAfterSingleRowRowset) {
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE,
+                                             (SQLPOINTER)SQL_CURSOR_STATIC, 0)));
+    SetRowsetAttrs();
+    ExecDirect("SELECT 1 FROM rdb$database UNION ALL SELECT 2 FROM rdb$database"
+               " UNION ALL SELECT 3 FROM rdb$database UNION ALL SELECT 4 FROM rdb$database"
+               " UNION ALL SELECT 5 FROM rdb$database");
+    BindColumn();
+
+    FetchScrollExpect(SQL_FETCH_NEXT, 0, 4, 1);
+    FetchScrollExpect(SQL_FETCH_NEXT, 0, 1, 5);
+
+    ResetOutputs();
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    EXPECT_EQ(rowsFetched_, 0u) << "SQL_NO_DATA must report zero rows fetched";
+
+    // Before the first row is an early return as well.
+    FetchScrollExpect(SQL_FETCH_FIRST, 0, 4, 1);
+    ResetOutputs();
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_PRIOR, 0), SQL_NO_DATA);
+    EXPECT_EQ(rowsFetched_, 0u) << "SQL_NO_DATA must report zero rows fetched";
+}
