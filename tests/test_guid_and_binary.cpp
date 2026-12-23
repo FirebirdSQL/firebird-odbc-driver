@@ -800,6 +800,44 @@ TEST_F(GuidParamBindingTest, BindGuidValueAfterNull) {
     }
 }
 
+// A string bound first is sent straight from the application's buffer. The GUID
+// bound after it must use the parameter's own buffer and full length: neither
+// fail as too long for the column nor overwrite the old string.
+TEST_F(GuidParamBindingTest, BindGuidAfterString) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "GUID_REBIND_TEST", "ID INTEGER, V VARCHAR(16) CHARACTER SET OCTETS");
+    ReallocStmt();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
+        (SQLCHAR*)"INSERT INTO GUID_REBIND_TEST (ID, V) VALUES (?, ?)", SQL_NTS)));
+
+    SQLINTEGER id = 1;
+    char text[32] = "abc";
+    SQLLEN textInd = SQL_NTS;
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 16, 0,
+                     text, sizeof(text), &textInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    id = 2;
+    SQLGUID guid = {0x01020304, 0x0506, 0x0708, {9, 10, 11, 12, 13, 14, 15, 16}};
+    SQLLEN guidInd = sizeof(guid);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_GUID, SQL_GUID, 16, 0,
+                     &guid, sizeof(guid), &guidInd);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_STREQ(text, "abc") << "the driver wrote into the previously bound buffer";
+    Commit();
+    ReallocStmt();
+
+    ExecDirect("SELECT COUNT(*) FROM GUID_REBIND_TEST WHERE (ID = 1 AND V = x'616263') "
+               "OR (ID = 2 AND V = x'0102030405060708090A0B0C0D0E0F10')");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQLINTEGER matching = 0;
+    SQLLEN ind = 0;
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &matching, sizeof(matching), &ind);
+    EXPECT_EQ(matching, 2);
+    ReallocStmt();
+}
+
 // Test: DECFLOAT column insertion and retrieval on Firebird 4+
 TEST_F(Fb4PlusTest, DecfloatInsertAndRetrieve) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";

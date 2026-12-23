@@ -1736,7 +1736,8 @@ int OdbcConvert::convGuidToString(DescRecord * from, DescRecord * to)
 	}
 	if ( copy > 0 )
 		memcpy( pointer, buf, copy );
-	pointer[copy] = 0;
+	if ( outlen > 0 )
+		pointer[copy] = 0;
 
 	if ( indicatorTo )
 		setIndicatorPtr( indicatorTo, GUID_STRING_LEN, to );
