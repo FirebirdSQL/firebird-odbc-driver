@@ -38,6 +38,8 @@
 
 using namespace Firebird;
 
+#include <string>
+
 namespace IscDbcLibrary {
 
 extern char charTable [];
@@ -421,83 +423,75 @@ void IscArray::fetchArrayToString()
 
 	fetched = true;
 
-	int i, len;
-	char * buf = (char*)malloc(65535u);
-
-	char * ptSrc = (char*)arrBufData;
-	char * ptDst = buf;
+	const char * ptSrc = (const char*)arrBufData;
+	std::string text;
+	// An apostrophe inside a quoted element is written twice.
+	auto appendQuoted = [&text](const char* value, size_t length)
+	{
+		for (size_t n = 0; n < length; ++n)
+		{
+			text += value[n];
+			if (value[n] == '\'')
+				text += '\'';
+		}
+	};
+	char number [64];
+	const bool quoted = arrTypeElement == blr_text || arrTypeElement == blr_cstring ||
+						arrTypeElement == blr_varying;
 
 	switch (arrTypeElement)
 	{
 	case blr_text :
 	case blr_cstring :
-		for(i = 0; i < arrCountElement; i++)
-		{
-			if(!i)memcpy(ptDst,"{\'",2),ptDst+=2;
-			else memcpy(ptDst,"\',\'",3),ptDst+=3;
-			memcpy(ptDst, ptSrc, arrSizeElement);
-			ptDst+=arrSizeElement;
-			ptSrc += arrSizeElement;
-		}
-		if(i)memcpy(ptDst,"\'}",2),ptDst+=2;
-		*ptDst='\0';
-		break;
-
 	case blr_varying :
-		for(i = 0; i < arrCountElement; i++)
-		{
-			if(!i)memcpy(ptDst,"{\'",2),ptDst+=2;
-			else memcpy(ptDst,"\',\'",3),ptDst+=3;
-			len = (int)strlen(ptSrc);
-			if(len > arrSizeElement-2)
-				len = arrSizeElement - 2;
-			memcpy(ptDst, ptSrc, len);
-			ptDst+=len;
-			ptSrc += arrSizeElement;
-		}
-		if(i)memcpy(ptDst,"\'}",2),ptDst+=2;
-		*ptDst='\0';
-		break;
-
 	case blr_short :
 	case blr_float :
 	case blr_long :
 	case blr_int64 :
 	case blr_double :
-		for(i = 0; i < arrCountElement; i++)
+		for (int i = 0; i < arrCountElement; i++, ptSrc += arrSizeElement)
 		{
-			if(!i)*ptDst++='{';
-			else *ptDst++=',';
-			switch(arrTypeElement)
+			if (quoted)
+				text += i ? "','" : "{'";
+			else
+				text += i ? ',' : '{';
+
+			switch (arrTypeElement)
 			{
+			case blr_text :
+			case blr_cstring :
+				appendQuoted(ptSrc, arrSizeElement);
+				break;
+			case blr_varying :
+				appendQuoted(ptSrc, strnlen(ptSrc, arrSizeElement - 2));
+				break;
 			case blr_short :
-				len=sprintf(ptDst,"%i",*(short*)ptSrc);
+				snprintf(number, sizeof(number), "%i", *(const short*)ptSrc);
+				text += number;
 				break;
 			case blr_long :
-				len=sprintf(ptDst,"%ld",*(int*)ptSrc);
+				snprintf(number, sizeof(number), "%d", *(const int*)ptSrc);
+				text += number;
 				break;
 			case blr_int64 :
-				len=sprintf(ptDst,"%lld",*(__int64*)ptSrc);
+				snprintf(number, sizeof(number), "%lld", *(const long long*)ptSrc);
+				text += number;
 				break;
 			case blr_float :
-				len=sprintf(ptDst,"%.4g",*(float*)ptSrc);
+				snprintf(number, sizeof(number), "%.4g", *(const float*)ptSrc);
+				text += number;
 				break;
 			case blr_double :
-				len=sprintf(ptDst,"%.8g",*(double*)ptSrc);
+				snprintf(number, sizeof(number), "%.8g", *(const double*)ptSrc);
+				text += number;
 				break;
-			default:
-				len=0;
 			}
-			ptDst+=len;
-			ptSrc += arrSizeElement;
 		}
-		if(i)*ptDst++='}';
-		*ptDst='\0';
+		if (!text.empty())
+			text += quoted ? "'}" : "}";
 	}
 
-	len = ptDst - buf;
-	putSegment(len, buf, true);
-	free(buf);
+	putSegment((int)text.size(), text.c_str(), true);
 }
 
 void IscArray::writeBlob(char * sqldata)
@@ -551,6 +545,11 @@ void IscArray::writeBlob(char * sqldata, char *data, ISC_LONG length)
 
 void IscArray::convStringToArray( char *data, int length )
 {
+	// Parse a terminated copy: the caller's text is neither bounded nor ours to write.
+	std::string copy(data, length > 0 ? length : 0);
+	data = &copy[0];
+	length = (int)copy.size();
+
 	char *ptCh, *ptSrc = data, *ptEnd = data + length;
 	char * ptDst = (char*)arrBufData;
 	int i=0;
@@ -613,7 +612,15 @@ void IscArray::convStringToArray( char *data, int length )
 			if ( *ptCh != ',' )
 				nextElement = true;
 
-			lenSrc = ptCh - ptSrc;
+			// Store one apostrophe for each pair.
+			char * out = ptSrc;
+			for (const char * in = ptSrc; in < ptCh; ++in)
+			{
+				*out++ = *in;
+				if (*in == delimiter && in + 1 < ptCh && in[1] == delimiter)
+					++in;
+			}
+			lenSrc = out - ptSrc;
 		}
 		else
 		{
@@ -630,8 +637,8 @@ void IscArray::convStringToArray( char *data, int length )
 			*ptCh = '\0';
 		}
 
-		if( ptCh == ptSrc )
-			ptSrc++;
+		if( ptCh == ptSrc && delimiter == ',' )
+			ptSrc++;			// nothing between separators; '' is a value
 		else
 		{
 			switch(arrTypeElement)
@@ -648,7 +655,10 @@ void IscArray::convStringToArray( char *data, int length )
 					while ( --lenSrc );
 				}
 				else 
+				{
 					*(short*)ptDst = 0;
+					break;
+				}
 				*pt = '\0';
 				break;
 
@@ -680,7 +690,7 @@ void IscArray::convStringToArray( char *data, int length )
 
 			case blr_quad :
 			case blr_int64 :
-				*(__int64*)ptDst = (__int64)atol(ptSrc);
+				*(__int64*)ptDst = (__int64)strtoll(ptSrc, NULL, 10);
 				break;
 
 			case blr_float :
@@ -739,7 +749,8 @@ void IscArray::writeArray(Value * value)
 		{
 			char * ptDst = (char*)arrBufData;
 			Blob *blob = value->data.blob;
-			for (int offset = 0, len; (len = blob->getSegmentLength(offset)); offset += len)
+			for (int offset = 0, len; (len = blob->getSegmentLength(offset)) &&
+									 offset + len <= arrBufDataSize; offset += len)
 				memcpy(&ptDst[offset],(char*) blob->getSegment (offset),len);
 		}
 		break;
