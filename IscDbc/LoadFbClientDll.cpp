@@ -130,7 +130,7 @@ bool CFbDll::LoadDll (const char * client, const char * clientDef)
 #ifdef _WINDOWS
 		// Windows never loads "C:name.dll", so say why.
 		if (client[1] == ':' && !strpbrk(client + 2, "\\/"))
-			throw SQLEXCEPTION( RUNTIME_ERROR,
+			throw SQLEXCEPTION( SQLError::Format, RUNTIME_ERROR,
 				"Unable to connect to data source: client library path '%s' has a drive letter but no folder; add the folder, or remove the drive letter",
 				client );
 #endif
@@ -240,7 +240,7 @@ bool CFbDll::LoadDll (const char * client, const char * clientDef)
 		dlclose(_Handle);
 #endif
 		_Handle = NULL;
-		throw SQLEXCEPTION( RUNTIME_ERROR,
+		throw SQLEXCEPTION( SQLError::Format, RUNTIME_ERROR,
 			"Unable to connect to data source: library '%s' does not export the required entry point 'fb_get_master_interface'",
 			client );
 	}
