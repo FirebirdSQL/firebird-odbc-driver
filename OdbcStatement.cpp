@@ -2358,8 +2358,10 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 		imprec->parameterType = type; // SQL_PARAM_INPUT, SQL_PARAM_OUTPUT, SQL_PARAM_INPUT_OUTPUT
 		imprec->type = sqlType;
 		imprec->conciseType = sqlType;
+		imprec->datetimeIntervalCode = 0;
 		imprec->isDefined = false;
 		imprec->isPrepared = false;
+		imprec->isBoundParam = true;
 
 		switch (sqlType)
 		{
@@ -2371,6 +2373,9 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 		 case SQL_CHAR:
 		 case SQL_VARCHAR:
 		 case SQL_LONGVARCHAR:
+		 case SQL_WCHAR:
+		 case SQL_WVARCHAR:
+		 case SQL_WLONGVARCHAR:
 		 case SQL_BINARY:
 		 case SQL_VARBINARY:
 		 case SQL_LONGVARBINARY:
@@ -2385,6 +2390,23 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 		 case SQL_FLOAT:
 		 case SQL_DOUBLE:
 			 imprec->precision = precision;
+			 break;
+		}
+
+		switch (sqlType)
+		{
+		 case SQL_CHAR:
+		 case SQL_VARCHAR:
+		 case SQL_LONGVARCHAR:
+		 case SQL_BINARY:
+		 case SQL_VARBINARY:
+		 case SQL_LONGVARBINARY:
+			 imprec->octetLength = precision;
+			 break;
+		 case SQL_WCHAR:
+		 case SQL_WVARCHAR:
+		 case SQL_WLONGVARCHAR:
+			 imprec->octetLength = precision * (int)sizeof( SQLWCHAR );
 			 break;
 		}
 

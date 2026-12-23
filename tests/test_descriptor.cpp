@@ -694,3 +694,126 @@ TEST_F(DescriptorTest, ColAttributeNumericAttributeIsFullWidth) {
     EXPECT_EQ(zeroed, (SQLLEN)dataType);
     EXPECT_EQ(poisoned, (SQLLEN)dataType);
 }
+
+// ===== IPD records right after SQLBindParameter =====
+class IpdBindTest : public OdbcConnectedTest {
+protected:
+    SQLHDESC Ipd() {
+        SQLHDESC desc = SQL_NULL_HDESC;
+        SQLGetStmtAttr(hStmt, SQL_ATTR_IMP_PARAM_DESC, &desc, 0, NULL);
+        return desc;
+    }
+
+    // SQLSMALLINT fields only
+    SQLSMALLINT Field(SQLSMALLINT rec, SQLSMALLINT field) {
+        SQLSMALLINT value = -999;
+        SQLHDESC desc = Ipd();
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDescField(desc, rec, field, &value, 0, NULL)))
+            << "record " << rec << " field " << field << ": " << GetOdbcError(SQL_HANDLE_DESC, desc);
+        return value;
+    }
+
+    // Binds a NUMERIC(9,2), a VARCHAR(17), a WVARCHAR(12) and a TIMESTAMP(4)
+    void Bind() {
+        SQLRETURN rc = SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_NUMERIC, 9, 2, number, sizeof(number), &nts);
+        ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        rc = SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT_OUTPUT, SQL_C_CHAR, SQL_VARCHAR, 17, 0, text, sizeof(text), &nts);
+        ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        rc = SQLBindParameter(hStmt, 3, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_WVARCHAR, 12, 0, text, sizeof(text), &nts);
+        ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        rc = SQLBindParameter(hStmt, 4, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_TYPE_TIMESTAMP, 24, 4, stamp, sizeof(stamp), &nts);
+        ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+
+    void ExpectBound() {
+        EXPECT_EQ(Field(0, SQL_DESC_COUNT), 4);
+        EXPECT_EQ(Field(1, SQL_DESC_TYPE), SQL_NUMERIC);
+        EXPECT_EQ(Field(1, SQL_DESC_PRECISION), 9);
+        EXPECT_EQ(Field(1, SQL_DESC_SCALE), 2);
+        EXPECT_EQ(Field(1, SQL_DESC_PARAMETER_TYPE), SQL_PARAM_INPUT);
+        EXPECT_EQ(Field(2, SQL_DESC_CONCISE_TYPE), SQL_VARCHAR);
+        EXPECT_EQ(Field(2, SQL_DESC_PARAMETER_TYPE), SQL_PARAM_INPUT_OUTPUT);
+        EXPECT_EQ(Field(3, SQL_DESC_CONCISE_TYPE), SQL_WVARCHAR);
+        EXPECT_EQ(Field(4, SQL_DESC_TYPE), SQL_DATETIME);
+        EXPECT_EQ(Field(4, SQL_DESC_CONCISE_TYPE), SQL_TYPE_TIMESTAMP);
+        EXPECT_EQ(Field(4, SQL_DESC_DATETIME_INTERVAL_CODE), SQL_CODE_TIMESTAMP);
+        EXPECT_EQ(Field(4, SQL_DESC_PRECISION), 4);
+        SQLHDESC desc = Ipd();
+        SQLULEN length = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDescField(desc, 2, SQL_DESC_LENGTH, &length, 0, NULL)));
+        EXPECT_EQ(length, 17u);
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDescField(desc, 3, SQL_DESC_LENGTH, &length, 0, NULL)));
+        EXPECT_EQ(length, 12u);
+
+        SQLCHAR name[64] = {};
+        SQLSMALLINT nameLen = 0, type = 0, subType = 0, precision = 0, scale = 0, nullable = 0;
+        SQLLEN octets = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDescRec(desc, 1, name, sizeof(name), &nameLen, &type, &subType,
+                                                &octets, &precision, &scale, &nullable)))
+            << GetOdbcError(SQL_HANDLE_DESC, desc);
+        EXPECT_EQ(type, SQL_NUMERIC);
+        EXPECT_EQ(precision, 9);
+        EXPECT_EQ(scale, 2);
+    }
+
+    char number[20] = "1.25";
+    char text[20] = "abc";
+    char stamp[30] = "2024-03-09 01:02:03";
+    SQLLEN nts = SQL_NTS;
+};
+
+TEST_F(IpdBindTest, BeforePrepare) {
+    Bind();
+    ExpectBound();
+}
+
+// The bound description also wins over the one of SQLPrepare, reading it does
+// not disturb the execution, and the records stay readable afterwards.
+TEST_F(IpdBindTest, AfterPrepareAndExecute) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_IPDB", "N NUMERIC(9,2), V VARCHAR(17), W VARCHAR(12), T TIMESTAMP");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_IPDB VALUES (?, ?, ?, ?)", SQL_NTS)));
+    Bind();
+    ExpectBound();
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(Field(1, SQL_DESC_TYPE), SQL_NUMERIC);
+        EXPECT_EQ(Field(4, SQL_DESC_CONCISE_TYPE), SQL_TYPE_TIMESTAMP);
+    }
+    SQLINTEGER whole = 3;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER,
+                                               0, 0, &whole, 0, NULL)));
+    EXPECT_EQ(Field(1, SQL_DESC_TYPE), SQL_INTEGER);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    ReallocStmt();
+    ExecDirect("SELECT CAST(SUM(N) AS VARCHAR(20)), COUNT(DISTINCT V || W || T) FROM ODBC_TEST_IPDB");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    char sum[21] = {};
+    SQLINTEGER distinct = 0;
+    SQLGetData(hStmt, 1, SQL_C_CHAR, sum, sizeof(sum), NULL);
+    SQLGetData(hStmt, 2, SQL_C_SLONG, &distinct, 0, NULL);
+    EXPECT_STREQ(sum, "5.50");
+    EXPECT_EQ(distinct, 1);
+}
+
+// Closing the cursor and resetting the parameters leave the IPD readable.
+TEST_F(IpdBindTest, AfterCloseAndReset) {
+    SKIP_ON_FIREBIRD6();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
+        (SQLCHAR*)"SELECT RDB$RELATION_ID FROM RDB$DATABASE WHERE RDB$RELATION_ID <> ?", SQL_NTS)));
+    SQLSMALLINT described = Field(1, SQL_DESC_CONCISE_TYPE);
+    SQLINTEGER value = -1;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER,
+                                               0, 0, &value, 0, NULL)));
+    EXPECT_EQ(Field(1, SQL_DESC_CONCISE_TYPE), SQL_INTEGER);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    EXPECT_EQ(Field(1, SQL_DESC_CONCISE_TYPE), described);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    SQLFreeStmt(hStmt, SQL_RESET_PARAMS);
+    EXPECT_EQ(Field(1, SQL_DESC_CONCISE_TYPE), described);
+}

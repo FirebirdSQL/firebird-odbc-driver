@@ -269,6 +269,7 @@ void OdbcDesc::defFromMetaDataIn(int recNumber, DescRecord * record)
 	record->MbsToWcs = metaDataIn->getAdressMbsToWcs( recNumber );
 	record->WcsToMbs = metaDataIn->getAdressWcsToMbs( recNumber );
 	record->isDefined = true;
+	record->isBoundParam = false;
 
 	record->isBlobOrArray = metaDataIn->isBlobOrArray (recNumber);
 
@@ -312,6 +313,7 @@ void OdbcDesc::defFromMetaDataOut(int recNumber, DescRecord * record)
 	record->MbsToWcs = metaDataOut->getAdressMbsToWcs( recNumber );
 	record->WcsToMbs = metaDataOut->getAdressWcsToMbs( recNumber );
 	record->isDefined = true;
+	record->isBoundParam = false;
 
 	metaDataOut->getSqlData(recNumber, record->dataBlobPtr, record->headSqlVarPtr);
 	record->dataPtr = (SQLPOINTER)record->headSqlVarPtr->getSqlData();
@@ -382,10 +384,14 @@ SQLSMALLINT OdbcDesc::datetimeIntervalCodeOf( int conciseSqlType )
 
 // SQLPrepare sizes the implementation descriptors but fills a record only
 // when its column or parameter is bound or the statement executes. The
-// descriptor API fills it the same way before reading or copying it.
+// descriptor API fills it the same way before reading or copying it. A
+// parameter record keeps what SQLBindParameter or the execution stored in it.
 void OdbcDesc::defineImplRecord( int recNumber, DescRecord * record )
 {
-	if ( !recNumber || record->isDefined )
+	if ( !recNumber || record->isDefined || record->isBoundParam )
+		return;
+
+	if ( headType == odtImplementationParameter && record->isPrepared )
 		return;
 
 	if ( headType == odtImplementationRow )
@@ -412,7 +418,7 @@ SQLRETURN OdbcDesc::sqlGetDescField(int recNumber, int fieldId, SQLPOINTER ptr, 
 	DescRecord *record = NULL;
 	const bool implRecord = headType == odtImplementationRow || headType == odtImplementationParameter;
 
-	if ( bDefined == false )
+	if ( headType == odtImplementationRow && bDefined == false )
 	{
 		switch (fieldId)
 		{
@@ -424,9 +430,7 @@ SQLRETURN OdbcDesc::sqlGetDescField(int recNumber, int fieldId, SQLPOINTER ptr, 
 		case SQL_DESC_ROWS_PROCESSED_PTR:
 			break;	// header fields do not depend on the result set
 		default:
-			if ( headType == odtImplementationRow )
-				return sqlReturn (SQL_ERROR, "HY007", "Associated statement is not prepared");
-			return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
+			return sqlReturn (SQL_ERROR, "HY007", "Associated statement is not prepared");
 		}
 	}
 
@@ -1290,12 +1294,8 @@ SQLRETURN OdbcDesc::sqlGetDescRec(	SQLSMALLINT recNumber,
     clearErrors();
 	DescRecord *record = NULL;
 
-	if ( bDefined == false )
-	{
-		if ( headType == odtImplementationRow )
-			return sqlReturn (SQL_ERROR, "HY007", "Associated statement is not prepared");
-		return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
-	}
+	if ( headType == odtImplementationRow && bDefined == false )
+		return sqlReturn (SQL_ERROR, "HY007", "Associated statement is not prepared");
 
 	if ( recNumber > headCount )
 		return sqlReturn (SQL_NO_DATA_FOUND, "HY021", "Inconsistent descriptor information");
@@ -1348,9 +1348,6 @@ SQLRETURN OdbcDesc::sqlSetDescRec(	SQLSMALLINT	recNumber,
 	DescRecord *record = NULL;
 
 	if(	headType == odtImplementationRow )
-		return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
-
-	if ( bDefined == false )
 		return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
 
 	if ( recNumber > headCount )
