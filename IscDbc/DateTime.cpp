@@ -214,7 +214,8 @@ DateTime DateTime::convert(const char *dateString, int length)
 			case '7':
 			case '8':
 			case '9':
-				*q++ = c;
+				if (q < string + sizeof (string) - 1)
+					*q++ = c;
 				break;
 
 			case '+':
@@ -222,7 +223,8 @@ DateTime DateTime::convert(const char *dateString, int length)
 				break;
 
 			default:
-				*q++ = c;
+				if (q < string + sizeof (string) - 1)
+					*q++ = c;
 				numeric = false;			
 			}
 		}
@@ -254,7 +256,7 @@ DateTime DateTime::convert(const char *dateString, int length)
 		(date.date == -1) ||
 	    (time.tm_mon != month - 1) || 
 		(time.tm_mday != day))
-		throw SQLEXCEPTION (CONVERSION_ERROR, 
+		throw SQLEXCEPTION (SQLError::Format, CONVERSION_ERROR,
 				"error converting to date from %s", dateString);
 	return date;
 }
