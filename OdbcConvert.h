@@ -90,6 +90,7 @@ public:
 	bool isIdentity(){ return bIdentity; }
 	SQLLEN &getBindOffsetPtrTo() { return *bindOffsetPtrTo; }
 	int notYetImplemented(DescRecord * from, DescRecord * to);
+	int setParamText(DescRecord * to, char * pointer, const char * text, int len);
 
 // Guid
 	int convGuidToString(DescRecord * from, DescRecord * to);
