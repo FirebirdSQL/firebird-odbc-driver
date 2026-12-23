@@ -269,15 +269,23 @@ bool CServiceTabCtrl::setExecutorForViewLogFile()
 			++pt;
 		}
 
-		executorViewLogFile.Format( "%.*s", pt - buffer, buffer );
+		*pt = '\0';
+
+		if ( bufferType == REG_EXPAND_SZ )
+		{
+			char expanded[1024];
+			DWORD length = ExpandEnvironmentStrings( (const char*)buffer, expanded, sizeof ( expanded ) );
+
+			if ( length > 0 && length <= sizeof ( expanded ) )
+				executorViewLogFile.setString( expanded );
+		}
+		else
+			executorViewLogFile.setString( (const char*)buffer );
 	}
-	else
-		executorViewLogFile.setString( NULL );
 
 	RegCloseKey( hKey );
 
-	return ERROR_SUCCESS == ret &&
-		( bufferType == REG_SZ || bufferType == REG_EXPAND_SZ );
+	return !executorViewLogFile.IsEmpty();
 }
 
 }; // end namespace OdbcJdbcSetupLibrary
