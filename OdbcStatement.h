@@ -91,6 +91,7 @@ public:
 	SQLRETURN executeRollback();
 	SQLRETURN executeNone();
 	SQLRETURN executeCreateDatabase();
+	SQLRETURN executeParamSet();
 	SQLRETURN sqlGetCursorName (SQLCHAR *name, int bufferLength, SQLSMALLINT *nameLength);
 	SQLRETURN sqlGetStmtAttr (int attribute, SQLPOINTER value, int bufferLength, SQLINTEGER *lengthPtr);
 	SQLRETURN sqlCloseCursor();
