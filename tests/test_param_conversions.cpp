@@ -1206,3 +1206,46 @@ TEST_F(ParamConversionsTest, RebindFromStringToLongerNumber) {
     EXPECT_EQ(readBack("VAL_VARCHAR", 1), "abc");
     EXPECT_EQ(readBack("VAL_VARCHAR", 2), "1234567");
 }
+
+// Unsigned C types keep their value, and small integers respect the scale of
+// the parameter, whatever the column type.
+TEST_F(ParamConversionsTest, SmallAndUnsignedIntegersKeepTheirValue) {
+    SKIP_ON_FIREBIRD6();
+    TempTable table(this, "ODBC_TEST_UINT",
+        "T VARCHAR(20), B BIGINT, I INTEGER, N NUMERIC(18,2), D DOUBLE PRECISION");
+
+    auto roundTrip = [&](SQLSMALLINT cType, SQLPOINTER value, bool fitsInteger) {
+        ReallocStmt();
+        for (SQLUSMALLINT p = 1; p <= 5; ++p) {
+            // A value that INTEGER cannot hold goes to the other columns only.
+            static SQLLEN null = SQL_NULL_DATA;
+            SQLBindParameter(hStmt, p, SQL_PARAM_INPUT, cType, SQL_BIGINT, 0, 0, value, 0,
+                             p == 3 && !fitsInteger ? &null : NULL);
+        }
+        SQLRETURN rc = SQLExecDirect(hStmt,
+            (SQLCHAR*)"INSERT INTO ODBC_TEST_UINT VALUES (?, ?, ?, ?, ?)", SQL_NTS);
+        EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ReallocStmt();
+        ExecDirect("SELECT T || '|' || B || '|' || COALESCE(I, 'null') || '|' || N || '|' ||"
+                   " CAST(D AS BIGINT) FROM ODBC_TEST_UINT");
+        char text[120] = {};
+        SQLLEN ind = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+        SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind);
+        ReallocStmt();
+        ExecDirect("DELETE FROM ODBC_TEST_UINT");
+        return std::string(text);
+    };
+
+    SQLUINTEGER ul = 4000000000u;
+    SQLUSMALLINT us = 60000;
+    unsigned char ut = 200;
+    signed char st = -5;
+    SQLSMALLINT ss = -7;
+    EXPECT_EQ(roundTrip(SQL_C_ULONG, &ul, false),
+              "4000000000|4000000000|null|4000000000.00|4000000000");
+    EXPECT_EQ(roundTrip(SQL_C_USHORT, &us, true), "60000|60000|60000|60000.00|60000");
+    EXPECT_EQ(roundTrip(SQL_C_UTINYINT, &ut, true), "200|200|200|200.00|200");
+    EXPECT_EQ(roundTrip(SQL_C_STINYINT, &st, true), "-5|-5|-5|-5.00|-5");
+    EXPECT_EQ(roundTrip(SQL_C_SSHORT, &ss, true), "-7|-7|-7|-7.00|-7");
+}
