@@ -438,3 +438,71 @@ TEST_F(BlockCursorTest, CatalogRowsetsViaSqlGetTypeInfo) {
         return SQLGetTypeInfo(s, SQL_ALL_TYPES);
     });
 }
+
+// SQLExtendedFetch takes its counter and status array as arguments that are
+// valid for that call only: a later SQLFetch must not write through them.
+TEST_F(BlockCursorTest, ExtendedFetchPointersDoNotOutliveTheCall) {
+    SQLULEN extRows = 777;
+    SQLUSMALLINT extStatus[kArraySize] = {9, 9, 9, 9};
+
+    ExecDirect(SixRowsSql());
+    BindColumn();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &extRows, extStatus)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(extRows, 1u);
+    EXPECT_EQ(extStatus[0], SQL_ROW_SUCCESS);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+
+    extRows = 777;
+    extStatus[0] = 9;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)SixRowsSql(), SQL_NTS)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(extRows, 777u) << "SQLFetch wrote the row count of an earlier SQLExtendedFetch";
+    EXPECT_EQ(extStatus[0], 9) << "SQLFetch wrote the status array of an earlier SQLExtendedFetch";
+}
+
+// The statement attributes set before SQLExtendedFetch are still in effect
+// for the SQLFetch that follows on the next execution.
+TEST_F(BlockCursorTest, ExtendedFetchKeepsTheStatementAttributes) {
+    SetRowsetAttrs();
+    SQLULEN extRows = 0;
+    // SQLExtendedFetch sizes its rowset by SQL_ROWSET_SIZE, but keep room for
+    // SQL_ATTR_ROW_ARRAY_SIZE rows as well.
+    SQLUSMALLINT extStatus[kArraySize] = {9, 9, 9, 9};
+
+    ExecDirect(SixRowsSql());
+    BindColumn();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &extRows, extStatus)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(rowsFetched_, 777u) << "SQLExtendedFetch does not use SQL_ATTR_ROWS_FETCHED_PTR";
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+
+    ExecDirect(SixRowsSql());
+    FetchAndVerifySixRows();
+}
+
+// The end of a static cursor whose last rowset holds a single row is reported
+// on a separate path, which must write the counter like every other one.
+TEST_F(BlockCursorTest, StaticCursorNoDataAfterSingleRowRowset) {
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE,
+                                             (SQLPOINTER)SQL_CURSOR_STATIC, 0)));
+    SetRowsetAttrs();
+    ExecDirect("SELECT 1 FROM rdb$database UNION ALL SELECT 2 FROM rdb$database"
+               " UNION ALL SELECT 3 FROM rdb$database UNION ALL SELECT 4 FROM rdb$database"
+               " UNION ALL SELECT 5 FROM rdb$database");
+    BindColumn();
+
+    FetchScrollExpect(SQL_FETCH_NEXT, 0, 4, 1);
+    FetchScrollExpect(SQL_FETCH_NEXT, 0, 1, 5);
+
+    ResetOutputs();
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    EXPECT_EQ(rowsFetched_, 0u) << "SQL_NO_DATA must report zero rows fetched";
+
+    // Before the first row is an early return as well.
+    FetchScrollExpect(SQL_FETCH_FIRST, 0, 4, 1);
+    ResetOutputs();
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_PRIOR, 0), SQL_NO_DATA);
+    EXPECT_EQ(rowsFetched_, 0u) << "SQL_NO_DATA must report zero rows fetched";
+}

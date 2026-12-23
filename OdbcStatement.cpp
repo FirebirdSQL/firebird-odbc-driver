@@ -912,6 +912,7 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 	SQLULEN *rowCountPt =	implementationRowDescriptor->headRowsProcessedPtr ? implementationRowDescriptor->headRowsProcessedPtr
 							: &rowCount;
 
+	*rowCountPt = 0;	// for every early return of SQL_NO_DATA below
 	rowNumber = resultSet->getPosRowInSet();
 
 	switch(orientation) 
@@ -1269,13 +1270,21 @@ SQLRETURN OdbcStatement::sqlExtendedFetch(int orientation, int offset, SQLULEN *
 		isFetchStaticCursor = isStaticCursor();
 	}
 
+	// These arguments are valid for this call only and are independent of
+	// SQL_ATTR_ROWS_FETCHED_PTR and SQL_ATTR_ROW_STATUS_PTR, which share the
+	// same descriptor fields and must keep the application's values.
+	SQLULEN *savedRowsProcessedPtr = implementationRowDescriptor->headRowsProcessedPtr;
+	SQLUSMALLINT *savedArrayStatusPtr = implementationRowDescriptor->headArrayStatusPtr;
+
 	implementationRowDescriptor->headRowsProcessedPtr = rowCountPointer;
 	implementationRowDescriptor->headArrayStatusPtr = rowStatusArray;
 
-	if ( isFetchStaticCursor )
-		return sqlFetchScrollCursorStatic (orientation, offset);
+	SQLRETURN ret = isFetchStaticCursor ? sqlFetchScrollCursorStatic (orientation, offset) : fetchData();
 
-	return fetchData();
+	implementationRowDescriptor->headRowsProcessedPtr = savedRowsProcessedPtr;
+	implementationRowDescriptor->headArrayStatusPtr = savedArrayStatusPtr;
+
+	return ret;
 }
 
 #ifdef DEBUG
