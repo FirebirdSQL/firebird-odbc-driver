@@ -180,6 +180,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	enFetch = NoneFetch;
     parameterNeedData = 0;	
 	maxRows = 0;
+	forwardRowsFetched = 0;
 	maxLength = 0;
 	applicationRowDescriptor = connection->allocDescriptor (odtApplicationRow);
 	saveApplicationRowDescriptor = applicationRowDescriptor;
@@ -571,13 +572,14 @@ void OdbcStatement::setResultSet(ResultSet * results, bool fromSystemCatalog)
 	cancel = false;
 	countFetched = 0;
 	rowNumber = 0;
+	forwardRowsFetched = 0;
 	indicatorRowNumber = 0;
 	lastRowsetSize = 0;
 	rowNumberParamArray = 0;
 
 	if ( fromSystemCatalog )
 	{
-		setCursorRowCount(resultSet->getCountRowsStaticCursor());
+		setCursorRowCount(limitRowCount(resultSet->getCountRowsStaticCursor()));
 	}
 }
 
@@ -774,6 +776,11 @@ SQLRETURN OdbcStatement::fetchData()
 
 		if ( !eof )
 		{
+			// SQL_ATTR_MAX_ROWS limits the whole result set, not one rowset
+			int nRowLimit = nCountRow;
+			if ( maxRows > 0 && nRowLimit > maxRows - forwardRowsFetched )
+				nRowLimit = maxRows - forwardRowsFetched;
+
 			int rowBindType = applicationRowDescriptor->headBindType;
 			SQLLEN	bindOffsetPtrTmp = bindOffsetPtr ? *bindOffsetPtr : 0;
 			bindOffsetPtr = &bindOffsetPtrTmp;
@@ -781,19 +788,17 @@ SQLRETURN OdbcStatement::fetchData()
 			if ( schemaFetchData )
 			{
 				convert->setBindOffsetPtrTo(bindOffsetPtr, bindOffsetPtr);
-				while ( nRow < nCountRow && (resultSet->*fetchNext)() )
+				while ( nRow < nRowLimit && (resultSet->*fetchNext)() )
 				{
 					++countFetched;
 					++rowNumber; // Should stand only here!!!
+					++forwardRowsFetched;
 
 					if ( fetchRetData == SQL_RD_ON )
 						returnData();
 					
 					bindOffsetPtrTmp += rowBindType;
 					++nRow;
-
-					if (maxRows && nRow == maxRows)
-						break;
 				}
 				if ( statusPtr && nRow )
 					memset(statusPtr, SQL_ROW_SUCCESS, sizeof(*statusPtr) * nRow);
@@ -804,19 +809,17 @@ SQLRETURN OdbcStatement::fetchData()
 				SQLLEN	bindOffsetPtrData = bindOffset;
 				SQLLEN	bindOffsetPtrInd = bindOffset;
 				convert->setBindOffsetPtrTo(&bindOffsetPtrData, &bindOffsetPtrInd);
-				while ( nRow < nCountRow && (resultSet->*fetchNext)() )
+				while ( nRow < nRowLimit && (resultSet->*fetchNext)() )
 				{
 					++countFetched;
 					++rowNumber; // Should stand only here!!!
+					++forwardRowsFetched;
 
 					if ( fetchRetData == SQL_RD_ON )
 						returnDataFromExtendedFetch( nRow, bindOffset );
 					
 					bindOffsetPtrInd += sizeof(SQLLEN);
 					++nRow;
-					
-					if ( maxRows && nRow == maxRows )
-						break;
 				}
 				if ( statusPtr && nRow )
 					memset(statusPtr, SQL_ROW_SUCCESS, sizeof(*statusPtr) * nRow);
@@ -1127,9 +1130,6 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 
 					bindOffsetPtrTmp += rowBindType;
 					++nRow;
-
-					if (maxRows && nRow == maxRows)
-						break;
 				}
 				if ( statusPtr )
 					memset(statusPtr, SQL_ROW_SUCCESS, sizeof(*statusPtr) * nRow);
@@ -1150,9 +1150,6 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 
 					bindOffsetPtrInd += sizeof(SQLLEN);
 					++nRow;
-					
-					if ( maxRows && nRow == maxRows )
-						break;
 				}
 				if ( statusPtr )
 					memset(statusPtr, SQL_ROW_SUCCESS, sizeof(*statusPtr) * nRow);
@@ -3106,7 +3103,7 @@ SQLRETURN OdbcStatement::executeStatement()
 	if ( statement->isActiveSelect() && isStaticCursor() )
 	{
 		resultSet->readStaticCursor(); 
-		setCursorRowCount(resultSet->getCountRowsStaticCursor());
+		setCursorRowCount(limitRowCount(resultSet->getCountRowsStaticCursor()));
 	}
 	else if ( statement->isActiveModify() && statement->getUpdateCount() <= 0 )
 	{

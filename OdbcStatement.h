@@ -202,6 +202,8 @@ public:
 	int					lastRowsetSize;
 	SQLLEN				indicatorRowNumber;
 	int					maxRows;
+	int					forwardRowsFetched;	// rows read from a forward-only cursor, for maxRows
+	int limitRowCount( int count ) { return maxRows > 0 && count > maxRows ? maxRows : count; }
 	int					maxLength;
 };
 

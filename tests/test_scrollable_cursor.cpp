@@ -218,3 +218,97 @@ TEST_F(ScrollableCursorTest, KeysetSizeDoesNotChangeRowArraySize) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetStmtAttr(hStmt, SQL_ATTR_KEYSET_SIZE, &v, 0, NULL)));
     EXPECT_EQ(v, 7u);
 }
+
+// ===== SQL_ATTR_MAX_ROWS =====
+class MaxRowsTest : public ScrollableCursorTest {
+protected:
+    static constexpr const char* QUERY = "SELECT ID FROM SCROLL_TEST ORDER BY ID";
+
+    void SetMaxRows(SQLULEN rows) {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_MAX_ROWS, (SQLPOINTER)rows, 0)))
+            << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+
+    int CountFetched() {
+        int rows = 0;
+        while (SQL_SUCCEEDED(SQLFetch(hStmt))) ++rows;
+        EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA) << "fetch after the end";
+        return rows;
+    }
+};
+
+TEST_F(MaxRowsTest, LimitsPlainFetch) {
+    SetMaxRows(3);
+    ExecDirect(QUERY);
+    EXPECT_EQ(CountFetched(), 3);
+
+    // It holds for the next execution, a larger limit changes nothing, 0 removes it
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    ExecDirect(QUERY);
+    EXPECT_EQ(CountFetched(), 3);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    SetMaxRows(NUM_ROWS + 5);
+    ExecDirect(QUERY);
+    EXPECT_EQ(CountFetched(), NUM_ROWS);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    SetMaxRows(0);
+    ExecDirect(QUERY);
+    EXPECT_EQ(CountFetched(), NUM_ROWS);
+}
+
+// The limit counts the rows of the result set, not those of one rowset.
+TEST_F(MaxRowsTest, LimitsRowsets) {
+    for (bool scrollable : {false, true}) {
+        SCOPED_TRACE(scrollable ? "static" : "forward-only");
+        ReallocStmt();
+        SQLINTEGER ids[4] = {};
+        SQLUSMALLINT status[4] = {};
+        SQLULEN fetched = 0;
+        SetMaxRows(6);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)4, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_STATUS_PTR, status, 0);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_ROWS_FETCHED_PTR, &fetched, 0);
+        SQLBindCol(hStmt, 1, SQL_C_SLONG, ids, 0, NULL);
+        if (scrollable)
+            OpenScrollableCursor(QUERY);
+        else
+            ExecDirect(QUERY);
+
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0)));
+        EXPECT_EQ(fetched, 4u);
+        EXPECT_EQ(ids[3], 4);
+        if (!scrollable)    // positioning inside the rowset does not count as fetching
+            SQLSetPos(hStmt, 1, SQL_POSITION, SQL_LOCK_NO_CHANGE);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0)));
+        EXPECT_EQ(fetched, 2u);
+        EXPECT_EQ(ids[0], 5);
+        EXPECT_EQ(ids[1], 6);
+        EXPECT_EQ(status[1], SQL_ROW_SUCCESS);
+        EXPECT_EQ(status[2], SQL_ROW_NOROW);
+        EXPECT_EQ(status[3], SQL_ROW_NOROW);
+        EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+        EXPECT_EQ(fetched, 0u);
+    }
+}
+
+// A static cursor ends at the limit from either direction.
+TEST_F(MaxRowsTest, LimitsStaticCursor) {
+    SetMaxRows(4);
+    OpenScrollableCursor(QUERY);
+    SQLLEN count = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLRowCount(hStmt, &count)));
+    EXPECT_EQ(count, 4);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetchScroll(hStmt, SQL_FETCH_LAST, 0)));
+    EXPECT_EQ(FetchID(), 4);
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetchScroll(hStmt, SQL_FETCH_ABSOLUTE, -1)));
+    EXPECT_EQ(FetchID(), 4);
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_ABSOLUTE, 5), SQL_NO_DATA);
+}
+
+// Catalog functions return a result set like any other.
+TEST_F(MaxRowsTest, LimitsCatalogFunctions) {
+    SetMaxRows(2);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetTypeInfo(hStmt, SQL_ALL_TYPES)));
+    EXPECT_EQ(CountFetched(), 2);
+}
