@@ -27,6 +27,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <algorithm>
 
 #include "IscDbc.h"
 #include "TypesResultSet.h"
@@ -104,7 +105,7 @@ struct Types {
 #define DATE(type,code,prec,prefix,suffix,datetimesub) 0,sizeof(type)-1,type,code,prec,sizeof(prefix)-1,prefix,sizeof(suffix)-1,suffix,0,"",NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,UNSCALED,UNSCALED,TYPE_SQL_DATETIME,datetimesub,NOT_NUMERIC,NOT_NUMERIC
 #define DATETIME(type,code,prec,prefix,suffix,datetimesub) 0,sizeof(type)-1,type,code,prec,sizeof(prefix)-1,prefix,sizeof(suffix)-1,suffix,0,"",NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,0,4,TYPE_SQL_DATETIME,datetimesub,NOT_NUMERIC,NOT_NUMERIC
 
-static Types types [] = 
+static const Types defaults[] =
 {
 	ALPHA ("CHAR", JDBC_CHAR, MAX_CHAR_LENGTH),
 	ALPHA ("VARCHAR", JDBC_VARCHAR, MAX_VARCHAR_LENGTH),
@@ -136,13 +137,14 @@ static Types types [] =
 
 TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCharacter, IscConnection* conn) :
 	IscResultSet{nullptr},
+	types(defaults, defaults + sizeof(defaults) / sizeof(defaults[0])),
 	outputSqlda {conn, Sqlda::SQLDA_OUTPUT}
 {	
 	dataTypes = dataType;
 
-	int endRow = sizeof (types) / sizeof (types [0]);
+	int endRow = (int)types.size();
 
-	if ( appOdbcVersion == 3 ) // SQL_OV_ODBC3
+	if ( appOdbcVersion != 2 ) // ODBC 3.x, including 3.8
 	{
 		switch( dataTypes )
 		{
@@ -197,7 +199,9 @@ TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCha
 	indicators.resize( numberColumns );
 	sqlda = &outputSqlda;
 	sqlda->columnsCount = numberColumns;
-	sqldataOffsetPtr = (uintptr_t)types - sizeof (*types);
+	std::stable_sort(types.begin(), types.end(), [](const Types& a, const Types& b) {
+		return a.typeType < b.typeType;
+	});
 	sqlda->sqlvar.resize( numberColumns );
 
 	SET_SQLVAR( 1, "TYPE_NAME"			, SQL_VARYING	,	52  , OFFSET(Types,lenTypeName)				)
@@ -225,25 +229,12 @@ TypesResultSet::~TypesResultSet() {}
 
 bool TypesResultSet::nextFetch()
 {
-	if (dataTypes != 0)
-	{
-		if ( recordNumber != 0 )
-			return false;
-
-		recordNumber = findType();
-		if( recordNumber == -1 )
-		{
-			recordNumber = 1;
-			return false;
-		}
-		sqldataOffsetPtr = (uintptr_t)types + (recordNumber - 1) * sizeof (*types);
-	}
-
-	if (++recordNumber > sizeof (types) / sizeof (types [0]))
+	while (recordNumber < (int)types.size() && dataTypes && types[recordNumber].typeType != dataTypes)
+		++recordNumber;
+	if (recordNumber >= (int)types.size())
 		return false;
-
+	sqldataOffsetPtr = (uintptr_t)&types[recordNumber++];
 	auto & var = sqlda->sqlvar;
-	sqldataOffsetPtr += sizeof (*types);
 
 	SET_INDICATOR_STR(0);						// TYPE_NAME
 	SET_INDICATOR_VAL(1,short,false);			// DATA_TYPE
@@ -287,15 +278,6 @@ bool TypesResultSet::next()
 		statement->setValue (value, n + 1, *sqlda);
 
 	return true;
-}
-
-int TypesResultSet::findType()
-{	
-	for(int i=0; i<sizeof (types)/sizeof (types [0]) ; i++)
-		if (types[i].typeType == dataTypes)
-			return i;		
-
-	return -1;
 }
 
 }; // end namespace IscDbcLibrary

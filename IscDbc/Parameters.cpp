@@ -115,6 +115,8 @@ void Parameters::clear()
 		parameters = parameter->next;
 		delete parameter;
 	}
+
+	count = 0;
 }
 
 void Parameters::release()

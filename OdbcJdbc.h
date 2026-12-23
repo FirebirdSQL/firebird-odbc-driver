@@ -24,6 +24,9 @@
 
 #ifdef _WINDOWS
 #include <windows.h>
+// Declare CRT functions before the legacy formatting aliases below.
+#include <cstdio>
+#include <cwchar>
 
 #if _MSC_VER >= 1400 // VC80 and later
 #define strcasecmp		_stricmp

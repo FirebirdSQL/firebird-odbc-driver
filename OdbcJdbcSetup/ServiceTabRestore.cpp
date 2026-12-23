@@ -211,8 +211,8 @@ void CServiceTabRestore::onStartRestore()
 		EnableWindow(GetDlgItem(hDlg, IDOK), TRUE);
 		EnableWindow(GetDlgItem(hDlg, IDC_BUTTON_VIEW_LOG), !logPathFile.IsEmpty());
 
-		char buffer[1024];
-		sprintf(buffer, "sqlcode %d, fbcode %d - %s", sqlcode, fbcode, text);
+		char buffer[4096 + 64];
+		sprintf(buffer, "sqlcode %d, fbcode %d - %.4095s", sqlcode, fbcode, text);
 		MessageBox(NULL, buffer, TEXT("Error!"), MB_ICONERROR | MB_OK);
 	};
 
