@@ -84,6 +84,8 @@ public:
 	SQLRETURN executeStatementParamArray();
 	SQLRETURN executeProcedure();
 	void setProcedureResultSet();
+	// closing a result set makes the statement forget its type, but not how to run it
+	bool isProcedure(){ return execute == &OdbcStatement::executeProcedure || statement->isActiveProcedure(); }
 	void setDataAtExec( bool arrayColumnWiseBinding );
 	SQLPOINTER getParamAddress( DescRecord * record );
 	SQLRETURN executeProcedureParamSet( SQLRETURN ret, bool arrayColumnWiseBinding = false );

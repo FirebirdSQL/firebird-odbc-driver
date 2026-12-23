@@ -3157,7 +3157,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 	SQLLEN	bindOffsetPtrTmp = headBindOffsetPtr ? *headBindOffsetPtr : 0;
 	bool arrayColumnWiseBinding = rowSize == SQL_PARAM_BIND_BY_COLUMN;
 	bool resume = needDataParamArray && parameterNeedData;	// the data of the current set has arrived
-	bool isProcedure = statement->isActiveProcedure();
+	bool isProcedureArray = isProcedure();
 
 	// Every way out: the array is finished, unless it waits for data
 	auto restoreBindOffset = [&]( bool needData = false )
@@ -3208,9 +3208,9 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 			if ( newParamSet )
 				++*rowCountPt;
 
-			if ( isProcedureSetDone )	// an error in this set must not undo the sets before it
+			if ( isProcedureSetDone )	// its output values are given up, commit it now
 				statement->commitAutoProcedure();
-			isProcedureSetDone = isProcedure;
+			isProcedureSetDone = false;
 
 			if ( (ret = inputParam( arrayColumnWiseBinding, newParamSet ), ret) && ret != SQL_SUCCESS_WITH_INFO )
 			{
@@ -3222,7 +3222,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 				return ret;
 			}
 
-			if ( !isProcedure )
+			if ( !isProcedureArray )
 				statement->executeStatement();
 			else if ( (ret = executeProcedureParamSet( ret, arrayColumnWiseBinding ), ret) && ret != SQL_SUCCESS_WITH_INFO )
 			{
@@ -3240,6 +3240,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 			throw;
 		}
 
+		isProcedureSetDone = isProcedureArray;
 		updateCountParamArray += statement->getUpdateCount();
 
 		if ( statusPtr )
@@ -3252,7 +3253,7 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 
 	restoreBindOffset();
 
-	if ( isProcedure )
+	if ( isProcedureArray )
 		setProcedureResultSet();	// the one of the last set
 	else if ( statement->getMoreResults() )
 		setResultSet (statement->getResultSet(), false);
@@ -3280,7 +3281,7 @@ SQLRETURN OdbcStatement::executeProcedure()
 // The output values are a result set unless the application bound them.
 void OdbcStatement::setProcedureResultSet()
 {
-	if ( !statement->isActiveProcedure() || isRegistrationOutParameter || !numberColumns )
+	if ( isRegistrationOutParameter || !numberColumns )
 		return;
 
 	releaseResultSet();
@@ -3301,7 +3302,9 @@ SQLRETURN OdbcStatement::executeProcedureParamSet( SQLRETURN ret, bool arrayColu
 		if ( !registerOutParameter() )
 			return SQL_ERROR;
 
-	if ( statement->executeProcedure() )
+	bool hasOutput = statement->executeProcedure();
+
+	if ( hasOutput )
 	{
 		if ( isRegistrationOutParameter )
 		{
@@ -3325,6 +3328,7 @@ SQLRETURN OdbcStatement::executeProcedureParamSet( SQLRETURN ret, bool arrayColu
 					convert->setBindOffsetPtrTo ( &bindOffsetColumnWiseBinding, &bindOffsetIndColumnWiseBinding );
 				}
 
+				bindParam->impRecord->currentFetched = 0;	// a new value, not the rest of the last BLOB
 				retCode = (convert->*bindParam->impRecord->fnConv)(bindParam->impRecord,bindParam->appRecord);
 				if ( retCode != SQL_SUCCESS )
 				{
@@ -3339,6 +3343,12 @@ SQLRETURN OdbcStatement::executeProcedureParamSet( SQLRETURN ret, bool arrayColu
 			convert->setBindOffsetPtrTo ( NULL, NULL );
 		}
 	}
+
+	// Autocommit: the call is complete, unless a result set follows
+	if ( ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO )
+		statement->rollbackAutoProcedure();
+	else if ( !hasOutput || isRegistrationOutParameter )
+		statement->commitAutoProcedure();
 
 	return ret;
 }
@@ -3402,7 +3412,7 @@ SQLRETURN OdbcStatement::executeParamSet()
 	// an array of sets does its own reporting; a query runs with the first set only
 	if ( execute == &OdbcStatement::executeStatementParamArray
 		|| ( applicationParamDescriptor->headArraySize > 1
-			&& ( statement->isActiveModify() || statement->isActiveProcedure() ) ) )
+			&& ( statement->isActiveModify() || isProcedure() ) ) )
 		return (this->*execute)();
 
 	SQLULEN *processedPtr = implementationParamDescriptor->headRowsProcessedPtr;
