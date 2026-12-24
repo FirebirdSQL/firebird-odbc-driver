@@ -172,6 +172,15 @@ TEST(WideCodecTest, NoRoomInOtherCharacterSets) {
     const int charset = findCharsetsCode("SJIS_0208");
     EXPECT_EQ(FromWide(charset, {0x3042, 0x3042}, nullptr, 3), "\x82\xA0");
     EXPECT_EQ(FromWide(charset, {0x3042, 0x3042}, nullptr, 1), "");
+    // Every size, with characters of one and two bytes, and one that does not exist
+    const std::string all = "\x82\xA0" "a?\x82\xA0" "b\x82\xA0";
+    const size_t ends[] = {0, 0, 2, 3, 4, 4, 6, 7, 7, 9, 9};
+    for (size_t size = 0; size < 11; ++size) {
+        SCOPED_TRACE(size);
+        bool lossy = false;
+        EXPECT_EQ(FromWide(charset, {0x3042, 'a', 0xd83d, 0xde00, 0x3042, 'b', 0x3042}, &lossy, size), all.substr(0, ends[size]));
+        EXPECT_EQ(lossy, size >= 4);
+    }
 }
 
 TEST(WideCodecTest, ManyThreads) {
