@@ -174,6 +174,17 @@ Invoke-Build test -Configuration Release
 
 This will build the driver, download Firebird 5.0, create test databases, register the ODBC driver, and run the full test suite with multiple charset configurations.
 
+### Benchmark
+
+`odbc_benchmark` is built with the tests and measures reading and writing. It uses the connection string in `FIREBIRD_ODBC_CONNECTION` and checks every result.
+
+```
+build/tests/odbc_benchmark                       # everything
+build/tests/odbc_benchmark --rows 100000 insert  # only the ones with "insert" in their name
+```
+
+Use a release build, compare on the same machine, and note whether the database is local or on a server.
+
 ### Available tasks
 
 | Task | Description |

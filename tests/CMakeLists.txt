@@ -141,3 +141,11 @@ gtest_discover_tests(firebird_odbc_tests
     DISCOVERY_TIMEOUT 30
     DISCOVERY_MODE PRE_TEST
 )
+
+# ---------------------------------------------------------------------------
+# Benchmark. CTest only checks that it works and that its results are right.
+# ---------------------------------------------------------------------------
+add_executable(odbc_benchmark benchmark.cpp)
+target_link_libraries(odbc_benchmark PRIVATE ODBC::ODBC)
+add_test(NAME benchmark_check COMMAND odbc_benchmark --check)
+set_tests_properties(benchmark_check PROPERTIES SKIP_RETURN_CODE 77)
