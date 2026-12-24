@@ -76,6 +76,7 @@ public:
 	SQLRETURN sqlRowCount (SQLLEN *rowCount);
 	SQLRETURN sqlSetStmtAttr (int attribute, SQLPOINTER ptr, int length);
 	SQLRETURN sqlParamData(SQLPOINTER *ptr);	// Carlos Guzmán Álvarez
+	SQLRETURN abandonNeedData( DescRecord * binding, SQLRETURN ret );
 	SQLRETURN	sqlPutData (SQLPOINTER value, SQLLEN valueSize);
 	SQLRETURN sqlGetTypeInfo (int dataType);
 	bool 	registerOutParameter();

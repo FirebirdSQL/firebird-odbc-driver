@@ -128,8 +128,6 @@ public:
 	virtual void sqlExecuteCreateDatabase(const char * sqlString);
 	virtual bool ping();
 	virtual int getConnectionCharsetCode();
-	virtual WCSTOMBS getConnectionWcsToMbs();
-	virtual MBSTOWCS getConnectionMbsToWcs();
 	virtual int hasRole (const char *schemaName, const char *roleName);
 	virtual PropertiesEvents* allocPropertiesEvents();
 	virtual UserEvents* prepareUserEvents( PropertiesEvents *context, callbackEvent astRoutine, void *userAppData = 0 );

@@ -75,7 +75,7 @@ elseif(NOT MSVC)
         message(STATUS "Valgrind memcheck: ENABLED (${VALGRIND_COMMAND})")
         set(MEMORYCHECK_COMMAND ${VALGRIND_COMMAND})
         set(MEMORYCHECK_COMMAND_OPTIONS
-            "--leak-check=full --error-exitcode=1 --suppressions=${CMAKE_SOURCE_DIR}/valgrind.supp")
+            "--leak-check=full --keep-debuginfo=yes --error-exitcode=1 --suppressions=${CMAKE_SOURCE_DIR}/valgrind.supp")
     endif()
 endif()
 
@@ -202,7 +202,6 @@ set(ODBCJDBC_SOURCES
     DescRecord.cpp
     Main.cpp
     MainUnicode.cpp
-    MbsAndWcs.cpp
     OdbcConnection.cpp
     OdbcConvert.cpp
     OdbcDateTime.cpp
@@ -289,7 +288,10 @@ if(WIN32)
         LINK_FLAGS "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/OdbcJdbc.def /MANIFEST:NO /EXPORT:ConfigDSN /EXPORT:ConfigDriver,PRIVATE /EXPORT:DllRegisterServer,PRIVATE /EXPORT:DllUnregisterServer,PRIVATE /EXPORT:DllInstall,PRIVATE"
     )
 else()
+    # Part of the C library on Linux, a library of its own on macOS
+    find_package(Iconv REQUIRED)
     target_link_libraries(OdbcFb PRIVATE
+        Iconv::Iconv
         ODBC::ODBC
         ${ODBCINST_LIBRARY}
         ${CMAKE_DL_LIBS}

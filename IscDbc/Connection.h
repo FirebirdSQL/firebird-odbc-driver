@@ -39,6 +39,7 @@
 #if !defined(_CONNECTION_H_)
 #define _CONNECTION_H_
 
+#include "WideCodec.h"
 #include "BinaryBlob.h"
 #include "Properties.h"
 #include "SQLException.h"
@@ -72,9 +73,6 @@ typedef unsigned __int64			UQUAD;
 #define OPEN_SHARE_LIBLARY(sharedLibrary)           LoadLibrary( sharedLibrary )
 #define GET_ENTRY_POINT(libraryHandle,nameProc)     GetProcAddress( libraryHandle, nameProc )
 #define CLOSE_SHARE_LIBLARY(libraryHandle)          FreeLibrary( libraryHandle )
-
-size_t _MbsToWcs( wchar_t *wcstr, const char *mbstr, size_t count );
-size_t _WcsToMbs( char *mbstr,  const wchar_t *wcstr, size_t count );
 
 #elif defined (__APPLE__)
 
@@ -128,8 +126,6 @@ enum tra_flags_vals {
 };
 
 typedef void (*callbackEvent)( void *interfaseUserEvents, short length, char *updated );
-typedef size_t (*WCSTOMBS)( char *mbstr,  const wchar_t *wcstr, size_t count );
-typedef size_t (*MBSTOWCS)( wchar_t *wcstr, const char *mbstr, size_t count );
 
 namespace IscDbcLibrary {
 
@@ -250,8 +246,6 @@ public:
 	virtual int			getUseAppOdbcVersion () = 0;
 	virtual void		setUseAppOdbcVersion ( int appOdbcVersion ) = 0;
 	virtual int			getConnectionCharsetCode() = 0;
-	virtual WCSTOMBS	getConnectionWcsToMbs() = 0;
-	virtual MBSTOWCS	getConnectionMbsToWcs() = 0;
 
 	virtual void		addRef() = 0;
 	virtual int			release() = 0;
@@ -577,8 +571,7 @@ public:
 public:
 	virtual void		getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar *& ptHeadSqlVar) = 0;
 	virtual void		createBlobDataTransfer(int index, Blob *& ptDataBlob) = 0;
-	virtual WCSTOMBS	getAdressWcsToMbs( int index ) = 0;
-	virtual MBSTOWCS	getAdressMbsToWcs( int index ) = 0;
+	virtual WideCodec	getCodec( int index ) = 0;
 
 	virtual int			objectVersion() = 0;
 };

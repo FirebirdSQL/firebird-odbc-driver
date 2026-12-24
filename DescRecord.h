@@ -27,6 +27,7 @@
 #define _DESCRECORD_H_
 
 #include "OdbcConvert.h"
+#include <vector>
 
 namespace OdbcJdbcLibrary {
 
@@ -46,6 +47,8 @@ public:
     void beginBlobDataTransfer();
     void putBlobSegmentData (int length, const void *bytes);
     void endBlobDataTransfer();	
+	// One piece of SQLPutData. A character split between two pieces goes to the second.
+	void joinPiece(const WideChar *text, size_t length, std::vector<WideChar> &piece);
 
 	int getBufferLength()
 	{ 
@@ -105,8 +108,8 @@ public:
 	SQLLEN			*indicatorPtr;
 	SQLSMALLINT		unNamed;
 	SQLPOINTER		dataPtr;
-	WCSTOMBS		WcsToMbs;
-	MBSTOWCS		MbsToWcs;
+	WideCodec		codec;			// for the character set of the column or parameter
+	WideChar		highSurrogate;	// the last piece of SQLPutData ended within a character
 
 public:
 

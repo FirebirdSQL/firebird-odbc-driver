@@ -30,7 +30,6 @@
 #include "IscStatementMetaData.h"
 #include "IscColumnKeyInfo.h"
 #include "Sqlda.h"
-#include "MultibyteConvert.h"
 
 namespace IscDbcLibrary {
 
@@ -210,16 +209,10 @@ void IscStatementMetaData::getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar 
 	createBlobDataTransfer(index, ptDataBlob);
 }
 
-WCSTOMBS IscStatementMetaData::getAdressWcsToMbs( int index )
+WideCodec IscStatementMetaData::getCodec( int index )
 {
 	int charsetCode = isBlobOrArray( index ) ? statement->connection->getConnectionCharsetCode() : sqlda->getSubType( index ) & 0xff;
-	return adressWcsToMbs( charsetCode );
-}
-
-MBSTOWCS IscStatementMetaData::getAdressMbsToWcs( int index )
-{
-	int charsetCode = isBlobOrArray( index ) ? statement->connection->getConnectionCharsetCode() : sqlda->getSubType( index ) & 0xff;
-	return adressMbsToWcs( charsetCode );
+	return WideCodec( charsetCode );
 }
 
 int IscStatementMetaData::objectVersion()

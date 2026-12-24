@@ -227,6 +227,7 @@ task test build, build-test-databases, install, {
 			# Valgrind process for each test, which is far slower.
 			$valgrindArgs = @(
 				'--leak-check=full'
+				'--keep-debuginfo=yes'	# or valgrind.supp cannot tell unloaded libraries
 				'--show-leak-kinds=definite'
 				'--errors-for-leak-kinds=definite'
 				'--num-callers=25'

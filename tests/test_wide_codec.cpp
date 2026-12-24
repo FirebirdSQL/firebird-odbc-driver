@@ -1,0 +1,201 @@
+// tests/test_wide_codec.cpp - conversion between Firebird's character sets and UTF-16
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <gtest/gtest.h>
+#include <string>
+#include <thread>
+#include <vector>
+#include "IscDbc.h"
+#include "WideCodec.h"
+
+using namespace IscDbcLibrary;
+
+namespace {
+
+typedef std::vector<unsigned> Units;
+enum { FSS = 3, UTF8 = 4 };
+
+Units ToWide(int charset, const std::string& bytes) {
+    std::vector<WideChar> out(bytes.size() + 2, 0x5a5a);
+    const size_t length = WideCodec(charset).toWide(bytes.data(), bytes.size(), out.data());
+    EXPECT_LE(length, bytes.size());
+    EXPECT_EQ(out[bytes.size()], 0x5a5a) << "written after the end";
+    return Units(out.begin(), out.begin() + length);
+}
+
+std::string FromWide(int charset, const Units& units, bool* lossy = nullptr, size_t size = (size_t)-1) {
+    const std::vector<WideChar> in(units.begin(), units.end());
+    if (size == (size_t)-1) size = units.size() * WideCodec::MAX_BYTES_PER_UNIT;
+    std::string out(size + 1, '\x5a');
+    const size_t length = WideCodec(charset).fromWide(in.data(), in.size(), &out[0], size, lossy);
+    EXPECT_LE(length, size);
+    EXPECT_EQ(out[size], '\x5a') << "written after the end";
+    return out.substr(0, length);
+}
+
+Units Encode(unsigned c) {
+    if (c < 0x10000) return Units(1, c);
+    return {0xd800 + ((c - 0x10000) >> 10), 0xdc00 + ((c - 0x10000) & 0x3ff)};
+}
+
+}  // namespace
+
+TEST(WideCodecTest, KnownUtf8) {
+    EXPECT_EQ(ToWide(UTF8, "aZ"), (Units{'a', 'Z'}));
+    EXPECT_EQ(ToWide(UTF8, "\xC3\xA9"), (Units{0xe9}));
+    EXPECT_EQ(ToWide(UTF8, "\xE2\x82\xAC"), (Units{0x20ac}));
+    EXPECT_EQ(ToWide(UTF8, "\xF0\x9F\x98\x80"), (Units{0xd83d, 0xde00}));
+    EXPECT_EQ(ToWide(UTF8, "\xF4\x8F\xBF\xBF"), (Units{0xdbff, 0xdfff}));
+    EXPECT_EQ(ToWide(UTF8, ""), Units{});
+}
+
+TEST(WideCodecTest, EveryCharacterThereAndBack) {
+    std::vector<WideChar> all;
+    size_t expected = 0;
+    for (unsigned c = 1; c <= 0x10ffff; ++c) {
+        if (c >= 0xd800 && c <= 0xdfff) continue;
+        for (unsigned unit : Encode(c)) all.push_back((WideChar)unit);
+        expected += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    }
+    std::vector<char> bytes(expected);
+    bool lossy = false;
+    ASSERT_EQ(WideCodec(UTF8).fromWide(all.data(), all.size(), bytes.data(), bytes.size(), &lossy), expected);
+    EXPECT_FALSE(lossy);
+    std::vector<WideChar> back(bytes.size());
+    ASSERT_EQ(WideCodec(UTF8).toWide(bytes.data(), bytes.size(), back.data()), all.size());
+    back.resize(all.size());
+    EXPECT_TRUE(back == all);
+}
+
+TEST(WideCodecTest, UnicodeFssKeepsSurrogates) {
+    const Units emoji = {0xd83d, 0xde00};
+    const std::string bytes = FromWide(FSS, emoji);
+    EXPECT_EQ(bytes.size(), 6u);
+    EXPECT_EQ(ToWide(FSS, bytes), emoji);
+    EXPECT_EQ(ToWide(FSS, "\xE2\x82\xAC"), (Units{0x20ac}));
+}
+
+// Text after a bad byte used to be lost
+TEST(WideCodecTest, BadBytesAreReplaced) {
+    const struct { const char* bytes; Units units; } cases[] = {
+        {"a\xFF""b", {'a', 0xfffd, 'b'}},
+        {"\x80z", {0xfffd, 'z'}},
+        {"\xC3", {0xfffd}},                                 // cut off
+        {"\xE2\x82", {0xfffd, 0xfffd}},
+        {"\xF0\x9F\x98", {0xfffd, 0xfffd, 0xfffd}},
+        {"\xC3(", {0xfffd, '('}},
+        {"\xC0\xAF", {0xfffd, 0xfffd}},                     // longer than necessary
+        {"\xE0\x80\xAF", {0xfffd, 0xfffd, 0xfffd}},
+        {"\xED\xA0\x80", {0xfffd, 0xfffd, 0xfffd}},         // surrogate
+        {"\xF4\x90\x80\x80", {0xfffd, 0xfffd, 0xfffd, 0xfffd}},  // above U+10FFFF
+        {"\xF8\x88\x80\x80\x80", {0xfffd, 0xfffd, 0xfffd, 0xfffd, 0xfffd}},
+    };
+    for (const auto& c : cases) EXPECT_EQ(ToWide(UTF8, c.bytes), c.units) << testing::PrintToString(c.bytes);
+}
+
+TEST(WideCodecTest, HalfCharactersAreLossy) {
+    for (const Units& units : {Units{0xd83d}, Units{0xde00}, Units{0xde00, 0xd83d}, Units{0xd83d, 'a'}, Units{'a', 0xd83d}}) {
+        bool lossy = false;
+        const std::string bytes = FromWide(UTF8, units, &lossy);
+        EXPECT_TRUE(lossy);
+        EXPECT_EQ(bytes.size(), units.size());
+    }
+}
+
+TEST(WideCodecTest, OnlyWholeCharactersAreWritten) {
+    const Units text = {'a', 0xe9, 0x20ac, 0xd83d, 0xde00, 'z'};    // 1 + 2 + 3 + 4 + 1 bytes
+    const size_t expected[] = {0, 1, 1, 3, 3, 3, 6, 6, 6, 6, 10, 11, 11};
+    for (size_t size = 0; size < 13; ++size) EXPECT_EQ(FromWide(UTF8, text, nullptr, size).size(), expected[size]) << size;
+}
+
+TEST(WideCodecTest, NulIsACharacter) {
+    EXPECT_EQ(ToWide(UTF8, std::string("a\0\xC3\xA9", 4)), (Units{'a', 0, 0xe9}));
+    EXPECT_EQ(FromWide(UTF8, {'a', 0, 0xe9}), std::string("a\0\xC3\xA9", 4));
+}
+
+TEST(WideCodecTest, WideLength) {
+    const WideChar text[] = {'a', 'b', 0, 'c'};
+    EXPECT_EQ(wideLength(text), 2u);
+    EXPECT_EQ(wideLength(text, 1), 1u);
+    EXPECT_EQ(wideLength(text, 0), 0u);
+}
+
+#ifndef _WIN32
+// On Windows these use the code page of the system
+TEST(WideCodecTest, OtherCharacterSets) {
+    const struct { const char* name; const char* bytes; Units units; } cases[] = {
+        {"WIN1252", "\x80\xE9", {0x20ac, 0xe9}},
+        {"WIN1250", "\xE8\x9E", {0x10d, 0x17e}},
+        {"WIN1251", "\xC6\xFF", {0x416, 0x44f}},
+        {"ISO8859_1", "\xE9", {0xe9}},
+        {"ISO8859_2", "\xB9", {0x161}},
+        {"DOS850", "\x82", {0xe9}},
+        {"KOI8R", "\xD0", {0x43f}},
+        {"SJIS_0208", "\x82\xA0", {0x3042}},
+        {"EUCJ_0208", "\xA4\xA2", {0x3042}},
+        {"GB_2312", "\xB0\xA1", {0x554a}},
+        {"BIG_5", "\xA4\x40", {0x4e00}},
+        {"GB18030", "\x81\x30\x81\x30", {0x80}},
+    };
+    for (const auto& c : cases) {
+        const int charset = findCharsetsCode(c.name);
+        bool lossy = false;
+        EXPECT_EQ(ToWide(charset, c.bytes), c.units) << c.name;
+        EXPECT_EQ(FromWide(charset, c.units, &lossy), c.bytes) << c.name;
+        EXPECT_FALSE(lossy) << c.name;
+    }
+}
+
+TEST(WideCodecTest, CharactersThatDoNotExist) {
+    const int charset = findCharsetsCode("WIN1252");
+    bool lossy = false;
+    EXPECT_EQ(FromWide(charset, {'a', 0x416, 0xe9, 0xd83d, 0xde00, 'z'}, &lossy), "a?\xE9?z");
+    EXPECT_TRUE(lossy);
+    EXPECT_EQ(ToWide(charset, "a\x81z").front(), 'a');
+    EXPECT_EQ(ToWide(charset, "a\x81z").back(), 'z');
+}
+
+TEST(WideCodecTest, NoRoomInOtherCharacterSets) {
+    const int charset = findCharsetsCode("SJIS_0208");
+    EXPECT_EQ(FromWide(charset, {0x3042, 0x3042}, nullptr, 3), "\x82\xA0");
+    EXPECT_EQ(FromWide(charset, {0x3042, 0x3042}, nullptr, 1), "");
+}
+
+TEST(WideCodecTest, ManyThreads) {
+    std::vector<std::thread> threads;
+    std::vector<int> wrong(8);
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([t, &wrong] {
+            const WideCodec codec(findCharsetsCode(t % 2 ? "WIN1251" : "WIN1252"));
+            const char bytes[] = "\xC6\xFF";
+            for (int i = 0; i < 2000; ++i) {
+                WideChar wide[2];
+                char back[8];
+                const size_t length = codec.toWide(bytes, 2, wide);
+                if (length != 2 || wide[0] != (t % 2 ? 0x416 : 0xc6) || codec.fromWide(wide, 2, back, 8) != 2 ||
+                    back[0] != bytes[0] || back[1] != bytes[1]) ++wrong[t];
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    for (int count : wrong) EXPECT_EQ(count, 0);
+}
+#endif
+
+// The numbers are those of RDB$CHARACTER_SETS
+TEST(CharacterSetTest, Names) {
+    const struct { const char* name; int code, size; } cases[] = {
+        {"NONE", 0, 1}, {"UTF8", 4, 4}, {"UNICODE_FSS", 3, 3}, {"SJIS_0208", 5, 2}, {"EUCJ_0208", 6, 2},
+        {"ISO8859_1", 21, 1}, {"ISO8859_13", 40, 1}, {"GB_2312", 57, 2}, {"WIN1257", 60, 1},
+        {"KOI8R", 63, 1}, {"KOI8U", 64, 1}, {"WIN1258", 65, 1}, {"TIS620", 66, 1}, {"GBK", 67, 2},
+        {"CP943C", 68, 2}, {"GB18030", 69, 4}, {"utf8", 4, 4},
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(findCharsetsCode(c.name), c.code) << c.name;
+        EXPECT_EQ(getCharsetSize(c.code), c.size) << c.name;
+    }
+    EXPECT_EQ(findCharsetsCode("UTF8X"), 0);
+    EXPECT_EQ(getCharsetSize(70), 1);
+}

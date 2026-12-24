@@ -334,11 +334,6 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 #if _MSC_VER > 1000
 	enlistConnect = false;
 #endif // _MSC_VER > 1000
-	WcsToMbs			= _WcsToMbs;
-	MbsToWcs			= _MbsToWcs;
-#else
-	WcsToMbs			= wcstombs;
-	MbsToWcs			= mbstowcs;
 #endif // _WINDOWS
 
 }
@@ -1758,8 +1753,7 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 		connection->setExtInitTransaction( optTpb );
 		connection->setUseAppOdbcVersion( env->useAppOdbcVersion );
 		charsetCode = connection->getConnectionCharsetCode();
-		WcsToMbs = connection->getConnectionWcsToMbs();
-		MbsToWcs = connection->getConnectionMbsToWcs();
+		codec = WideCodec( charsetCode );
 	}
 	catch (const SQLException &ex)
 	{

@@ -108,6 +108,8 @@ Sets the character encoding for the connection. Common values:
 - `ISO8859_1` - Latin-1
 - `NONE` - No character set translation
 
+`SQL_C_WCHAR` and the `...W` functions use UTF-16 on every platform and convert it to and from this character set. For columns and connections with `NONE`, that is the code page of the system on Windows, and elsewhere the character set of the locale, or UTF-8 if the program has set none. On Linux and macOS, and with `UTF8` also on Windows, text with characters that the character set doesn't have is refused with SQLSTATE `22018`.
+
 #### DIALECT
 SQL dialect controls parsing behavior:
 - `3` - Modern Firebird/InterBase 6+ mode (recommended)

@@ -266,8 +266,7 @@ void OdbcDesc::defFromMetaDataIn(int recNumber, DescRecord * record)
 	record->unNamed = !record->name.IsEmpty() ? SQL_NAMED : SQL_UNNAMED;
 	record->unSigned = SQL_FALSE;
 	record->updaTable = SQL_ATTR_WRITE;
-	record->MbsToWcs = metaDataIn->getAdressMbsToWcs( recNumber );
-	record->WcsToMbs = metaDataIn->getAdressWcsToMbs( recNumber );
+	record->codec = metaDataIn->getCodec( recNumber );
 	record->isDefined = true;
 	record->isBoundParam = false;
 
@@ -310,8 +309,7 @@ void OdbcDesc::defFromMetaDataOut(int recNumber, DescRecord * record)
 	record->unNamed = !record->name.IsEmpty() ? SQL_NAMED : SQL_UNNAMED;
 	record->unSigned = SQL_FALSE;
 	record->updaTable = SQL_ATTR_WRITE;
-	record->MbsToWcs = metaDataOut->getAdressMbsToWcs( recNumber );
-	record->WcsToMbs = metaDataOut->getAdressWcsToMbs( recNumber );
+	record->codec = metaDataOut->getCodec( recNumber );
 	record->isDefined = true;
 	record->isBoundParam = false;
 
