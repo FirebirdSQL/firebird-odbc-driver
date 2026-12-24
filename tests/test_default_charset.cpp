@@ -18,11 +18,7 @@ protected:
         if (hStmt) SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
         hStmt = SQL_NULL_HSTMT;
         SQLDisconnect(hDbc);
-        // A new handle: the driver manager of Windows keeps the driver's connection object,
-        // which still has the settings of the last connection string
-        SQLFreeHandle(SQL_HANDLE_DBC, hDbc);
-        hDbc = SQL_NULL_HDBC;
-        ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hDbc), SQL_SUCCESS);
+        // The same handle: the settings of the last connection string must be gone
         std::string connection = GetConnectionString(), upper = connection;
         std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return (char)toupper(c); });
         const size_t start = upper.find("CHARSET=");
