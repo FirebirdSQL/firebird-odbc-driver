@@ -574,7 +574,6 @@ TEST_F(DescriptorTest, IrdLengthFieldsAreFullWidth) {
 
 // ===== IPD records right after SQLPrepare (#316) =====
 TEST_F(DescriptorTest, IpdRecordsDescribeParametersAfterPrepare) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_IPD", "I INTEGER NOT NULL, V VARCHAR(5), D DATE, N NUMERIC(9,2)");
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_IPD (I, V, D, N) VALUES (?, ?, ?, ?)", SQL_NTS);
@@ -770,7 +769,6 @@ TEST_F(IpdBindTest, BeforePrepare) {
 // The bound description also wins over the one of SQLPrepare, reading it does
 // not disturb the execution, and the records stay readable afterwards.
 TEST_F(IpdBindTest, AfterPrepareAndExecute) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_IPDB", "N NUMERIC(9,2), V VARCHAR(17), W VARCHAR(12), T TIMESTAMP");
     ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_IPDB VALUES (?, ?, ?, ?)", SQL_NTS)));
@@ -800,7 +798,6 @@ TEST_F(IpdBindTest, AfterPrepareAndExecute) {
 
 // Closing the cursor and resetting the parameters leave the IPD readable.
 TEST_F(IpdBindTest, AfterCloseAndReset) {
-    SKIP_ON_FIREBIRD6();
     ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
         (SQLCHAR*)"SELECT RDB$RELATION_ID FROM RDB$DATABASE WHERE RDB$RELATION_ID <> ?", SQL_NTS)));
     SQLSMALLINT described = Field(1, SQL_DESC_CONCISE_TYPE);

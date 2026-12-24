@@ -15,8 +15,7 @@
 //   - CAST(val AS <original-type>) round-trips for the boundary values.
 //
 // The column declares CHARACTER SET UTF8 explicitly so the tests take the
-// wide-mapped path on any test database.  They skip on the FB6 snapshot,
-// which aborts parameterized statements server-side (SKIP_ON_FIREBIRD6).
+// wide-mapped path on any test database.
 
 #include "test_helpers.h"
 #include <cstring>
@@ -77,10 +76,6 @@ protected:
 // ===== SQL_C_SSHORT (→ convShortToString) =====
 
 TEST_F(NumericToVarcharTest, SShortToVarcharLoopDml) {
-    // FB 6 master crashes with "Stack overflow" / SEGFAULT on loop-prepared
-    // parameterized INSERT — see SKIP_ON_FIREBIRD6 note in test_helpers.h.
-    SKIP_ON_FIREBIRD6();
-
     const std::vector<SQLSMALLINT> vals = {1, 10, 100, 999, -1, -999};
 
     SQLRETURN ret = SQLPrepare(hStmt,
@@ -119,7 +114,6 @@ TEST_F(NumericToVarcharTest, SShortToVarcharLoopDml) {
 // ===== SQL_C_SBIGINT (→ convBigintToString) =====
 
 TEST_F(NumericToVarcharTest, SBigintToVarcharLoopDml) {
-    SKIP_ON_FIREBIRD6();
 
     const std::vector<SQLBIGINT> vals = {
         1LL, 9LL, 10LL, 99LL, 100LL, 999999LL,
@@ -162,7 +156,6 @@ TEST_F(NumericToVarcharTest, SBigintToVarcharLoopDml) {
 // ===== SQL_C_FLOAT (→ convFloatToString) =====
 
 TEST_F(NumericToVarcharTest, FloatToVarcharLoopDml) {
-    SKIP_ON_FIREBIRD6();
 
     const std::vector<SQLREAL> vals = {
         1.5f, 10.25f, 100.125f, 0.5f, -1.5f, -100.0f,
@@ -203,7 +196,6 @@ TEST_F(NumericToVarcharTest, FloatToVarcharLoopDml) {
 // ===== SQL_C_DOUBLE (→ convDoubleToString) =====
 
 TEST_F(NumericToVarcharTest, DoubleToVarcharLoopDml) {
-    SKIP_ON_FIREBIRD6();
 
     const std::vector<SQLDOUBLE> vals = {
         1.5, 10.25, 100.125, 0.5, 123456789.0, -1.5, -100.0,

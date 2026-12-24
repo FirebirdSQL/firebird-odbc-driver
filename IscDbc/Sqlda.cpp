@@ -413,7 +413,9 @@ bool Sqlda::checkAndRebuild()
 			for (const auto& var : sqlvar)
 			{
 				const auto i = var.index - 1;
-				metaBuilder->setType(&status, i, var.sqltype | (short)(var.isNullable ? 1 : 0));
+				// Without the "can be NULL" bit of the old API: every value of a message can
+				// be NULL anyway, and Firebird 6 refuses the type with it ("internal error")
+				metaBuilder->setType(&status, i, var.sqltype);
 
 				//ooapi provides charset in separated field, so we should set subtype=0 for text types
 				const auto subtype = (var.sqltype == SQL_TEXT || var.sqltype == SQL_VARYING) ? 0 : var.sqlsubtype;

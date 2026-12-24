@@ -68,8 +68,7 @@ TEST_F(ServerVersionTest, EngineVersionFromSQL) {
 // isc_info_firebird_version (the actual product version, e.g. "5.0.3").  On
 // Firebird 5.0.3 SQLGetInfo(SQL_DBMS_VER) returned "06.03.1683 WI-V Firebird 5.0"
 // — misidentifying every server as Firebird 6.x to any downstream ODBC tool
-// or version-gated test (see SKIP_ON_FIREBIRD6 in test_helpers.h, which was
-// silently firing on FB 3 / 4 / 5 too).
+// or version-gated test.
 //
 // These tests cross-reference SQL_DBMS_VER against rdb$get_context(ENGINE_VERSION)
 // and against SQL_DBMS_NAME.  The pre-fix behaviour fails all three of them.

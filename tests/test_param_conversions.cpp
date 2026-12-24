@@ -327,7 +327,6 @@ protected:
 // ===== String → Integer =====
 
 TEST_F(ParamConversionsTest, CharToInteger) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "42";
     std::string result = insertAndReadBack("VAL_INT",
@@ -336,7 +335,6 @@ TEST_F(ParamConversionsTest, CharToInteger) {
 }
 
 TEST_F(ParamConversionsTest, CharToSmallint) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "-123";
     std::string result = insertAndReadBack("VAL_SMALLINT",
@@ -345,7 +343,6 @@ TEST_F(ParamConversionsTest, CharToSmallint) {
 }
 
 TEST_F(ParamConversionsTest, CharToFloat) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "3.14";
     std::string result = insertAndReadBack("VAL_FLOAT",
@@ -354,7 +351,6 @@ TEST_F(ParamConversionsTest, CharToFloat) {
 }
 
 TEST_F(ParamConversionsTest, CharToDouble) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "2.718281828";
     std::string result = insertAndReadBack("VAL_DOUBLE",
@@ -363,7 +359,6 @@ TEST_F(ParamConversionsTest, CharToDouble) {
 }
 
 TEST_F(ParamConversionsTest, CharToChar) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "hello world";
     std::string result = insertAndReadBack("VAL_VARCHAR",
@@ -400,7 +395,6 @@ TEST_F(ParamConversionsTest, SLongToSmallint) {
 // ===== Boundary values =====
 
 TEST_F(ParamConversionsTest, SmallintMaxValue) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "32767";
     std::string result = insertAndReadBack("VAL_SMALLINT",
@@ -425,7 +419,6 @@ TEST_F(ParamConversionsTest, SmallintMinValue) {
 // ===== Strings with special characters =====
 
 TEST_F(ParamConversionsTest, CharWithQuotes) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "hello 'world'";
     std::string result = insertAndReadBack("VAL_VARCHAR",
@@ -504,7 +497,6 @@ TEST_F(ParamConversionsTest, TimestampParam) {
 // ===== Numeric parameter =====
 
 TEST_F(ParamConversionsTest, NumericAsCharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLLEN ind = SQL_NTS;
     char val[] = "1234.5678";
     std::string result = insertAndReadBack("VAL_NUMERIC",
@@ -525,14 +517,6 @@ TEST_F(ParamConversionsTest, NumericAsCharParam) {
 // explicitly so the tests take that path on any test database, whatever
 // its default charset.
 TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaStoredProcedure) {
-    // CI's Firebird-6 master snapshot aborts parameterized EXECUTE PROCEDURE
-    // with "Stack overflow" (Windows) or SEGFAULT (Linux) on the very first
-    // SQLExecute — the same parameterized-query regression already documented
-    // by SKIP_ON_FIREBIRD6().  The underlying driver fix is exercised on FB 3
-    // / 4 / 5 anyway, so punt this particular harness until the FB6
-    // parameterized-query path is rewritten.
-    SKIP_ON_FIREBIRD6();
-
     // Provision the sandbox: a VARCHAR-keyed table and an UPDATE-OR-INSERT SP.
     ExecIgnoreError("EXECUTE BLOCK AS BEGIN "
                     "IF (EXISTS(SELECT 1 FROM RDB$PROCEDURES WHERE RDB$PROCEDURE_NAME = 'ODBC_ISSUE161_SP')) THEN "
@@ -639,7 +623,6 @@ TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaStoredProcedure) {
 // snapshot and crash.  The driver fix is exercised on the FB 3 / 4 / 5
 // matrix jobs.
 TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDml) {
-    SKIP_ON_FIREBIRD6();
 
     ExecIgnoreError("DROP TABLE ODBC_ISSUE161_T");
     Commit();
@@ -726,7 +709,6 @@ TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDml) {
 // defFromMetaDataIn, so a regression that reintroduced
 // `record->length = getPrecision(mutated_sqlvar)` would slip past them.
 TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDmlRebind) {
-    SKIP_ON_FIREBIRD6();
 
     ExecIgnoreError("DROP TABLE ODBC_ISSUE161_T");
     Commit();
@@ -815,7 +797,6 @@ TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDmlRebind) {
 // iterations, guarding against any state-leak regression where per-execute
 // reset paths diverge from per-prepare paths.
 TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDmlDirect) {
-    SKIP_ON_FIREBIRD6();
 
     ExecIgnoreError("DROP TABLE ODBC_ISSUE161_T");
     Commit();
@@ -902,21 +883,18 @@ TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDmlDirect) {
 // SQL_C_WCHAR), so each corner of the matrix is locked in here.
 
 TEST_F(ParamConversionsTest, Issue161_SLongToCharViaDmlRebind) {
-    SKIP_ON_FIREBIRD6();
     RunIssue161RebindVariant(
         "CHAR(20) CHARACTER SET UTF8",
         "CHAR(100) CHARACTER SET UTF8");
 }
 
 TEST_F(ParamConversionsTest, Issue161_SLongToVarcharViaDmlRebindCharsetNone) {
-    SKIP_ON_FIREBIRD6();
     RunIssue161RebindVariant(
         "VARCHAR(20) CHARACTER SET NONE",
         "VARCHAR(100) CHARACTER SET NONE");
 }
 
 TEST_F(ParamConversionsTest, Issue161_SLongToCharViaDmlRebindCharsetNone) {
-    SKIP_ON_FIREBIRD6();
     RunIssue161RebindVariant(
         "CHAR(20) CHARACTER SET NONE",
         "CHAR(100) CHARACTER SET NONE");
@@ -931,42 +909,36 @@ TEST_F(ParamConversionsTest, Issue161_SLongToCharViaDmlRebindCharsetNone) {
 // no rebind at all.
 
 TEST_F(ParamConversionsTest, NullThenSlongValueOnVarcharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLINTEGER value = 60;
     EXPECT_EQ(atoi(nullThenValueSameBind("VAL_VARCHAR", SQL_VARCHAR,
         SQL_C_SLONG, &value, sizeof(value)).c_str()), 60);
 }
 
 TEST_F(ParamConversionsTest, NullThenSshortValueOnVarcharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLSMALLINT value = 60;
     EXPECT_EQ(atoi(nullThenValueSameBind("VAL_VARCHAR", SQL_VARCHAR,
         SQL_C_SSHORT, &value, sizeof(value)).c_str()), 60);
 }
 
 TEST_F(ParamConversionsTest, NullThenSbigintValueOnVarcharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLBIGINT value = INT64_C(4294967296);
     EXPECT_EQ(atof(nullThenValueSameBind("VAL_VARCHAR", SQL_VARCHAR,
         SQL_C_SBIGINT, &value, sizeof(value)).c_str()), 4294967296.0);
 }
 
 TEST_F(ParamConversionsTest, NullThenDoubleValueOnVarcharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLDOUBLE value = 60.5;
     EXPECT_NEAR(atof(nullThenValueSameBind("VAL_VARCHAR", SQL_VARCHAR,
         SQL_C_DOUBLE, &value, sizeof(value)).c_str()), 60.5, 0.001);
 }
 
 TEST_F(ParamConversionsTest, NullThenSlongValueOnCharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLINTEGER value = 60;
     EXPECT_EQ(atoi(nullThenValueSameBind("VAL_CHAR", SQL_CHAR,
         SQL_C_SLONG, &value, sizeof(value)).c_str()), 60);
 }
 
 TEST_F(ParamConversionsTest, NullThenSbigintValueOnCharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLBIGINT value = INT64_C(4294967296);
     EXPECT_EQ(atof(nullThenValueSameBind("VAL_CHAR", SQL_CHAR,
         SQL_C_SBIGINT, &value, sizeof(value)).c_str()), 4294967296.0);
@@ -983,31 +955,26 @@ TEST_F(ParamConversionsTest, NullThenSbigintValueOnCharParam) {
 // SQL_C_DEFAULT never resolves to a character C type.
 
 TEST_F(ParamConversionsTest, NullAsDefaultThenBigintRebind) {
-    SKIP_ON_FIREBIRD6();
     EXPECT_EQ(atoi(nullThenValueRebind("VAL_BIGINT", false).c_str()), 60);
 }
 
 TEST_F(ParamConversionsTest, NullAsDefaultThenNumericRebind) {
-    SKIP_ON_FIREBIRD6();
     EXPECT_NEAR(atof(nullThenValueRebind("VAL_NUMERIC", false).c_str()), 60.0, 0.001);
 }
 
 TEST_F(ParamConversionsTest, NullAsDefaultThenIntegerRebind) {
-    SKIP_ON_FIREBIRD6();
     EXPECT_EQ(atoi(nullThenValueRebind("VAL_INT", false).c_str()), 60);
 }
 
 // SQLFreeStmt(SQL_RESET_PARAMS) does not help: the state that was lost lived in the
 // parameter itself, not in the descriptors the reset clears.
 TEST_F(ParamConversionsTest, NullAsDefaultThenBigintRebindAfterResetParams) {
-    SKIP_ON_FIREBIRD6();
     EXPECT_EQ(atoi(nullThenValueRebind("VAL_BIGINT", true).c_str()), 60);
 }
 
 // The same retyping was visible directly: SQLDescribeParam reported CHAR for a
 // BIGINT parameter once a character transfer had gone through it.
 TEST_F(ParamConversionsTest, DescribeParamStableAfterCharBind) {
-    SKIP_ON_FIREBIRD6();
 
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"UPDATE OR INSERT INTO ODBC_TEST_PCONV (ID, VAL_BIGINT) VALUES (?, ?)",
@@ -1061,7 +1028,6 @@ TEST_F(ParamConversionsTest, DescribeParamStableAfterCharBind) {
 // driver must neither write into that buffer nor size the parameter by the
 // length of the value it held.
 TEST_F(ParamConversionsTest, RebindFromStringLeavesTheOldBufferAlone) {
-    SKIP_ON_FIREBIRD6();
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_PCONV (ID, VAL_VARCHAR) VALUES (?, ?)", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -1097,7 +1063,6 @@ TEST_F(ParamConversionsTest, RebindFromStringLeavesTheOldBufferAlone) {
 
 // A number that does not fit the column is an error, never a shorter number.
 TEST_F(ParamConversionsTest, NumberTooLongForVarcharIsAnError) {
-    SKIP_ON_FIREBIRD6();
     ExecIgnoreError("DROP TABLE ODBC_TEST_PCONV_SHORT");
     Commit();
     ReallocStmt();
@@ -1145,7 +1110,6 @@ TEST_F(ParamConversionsTest, NumberTooLongForVarcharIsAnError) {
 }
 
 TEST_F(ParamConversionsTest, DateTimeStructsToVarchar) {
-    SKIP_ON_FIREBIRD6();
     SQL_DATE_STRUCT date = {2000, 1, 1};
     SQL_TIME_STRUCT time = {12, 34, 56};
     SQL_TIMESTAMP_STRUCT stamp = {1999, 12, 31, 23, 59, 58, 0};
@@ -1162,7 +1126,6 @@ TEST_F(ParamConversionsTest, DateTimeStructsToVarchar) {
 
 // The lowest value of a type cannot be negated within that type.
 TEST_F(ParamConversionsTest, LowestIntegersToVarchar) {
-    SKIP_ON_FIREBIRD6();
     SQLSMALLINT s = -32767 - 1;
     SQLINTEGER l = -2147483647 - 1;
     SQLBIGINT b = -INT64_C(9223372036854775807) - 1;
@@ -1187,7 +1150,6 @@ TEST_F(ParamConversionsTest, LowestIntegersFetchedAsText) {
 // After a string, a longer number must neither be limited to the string's length
 // nor be written into the application's buffer.
 TEST_F(ParamConversionsTest, RebindFromStringToLongerNumber) {
-    SKIP_ON_FIREBIRD6();
     ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_PCONV (ID, VAL_VARCHAR) VALUES (?, ?)", SQL_NTS)));
     SQLINTEGER id = 1, value = 1234567;
@@ -1210,7 +1172,6 @@ TEST_F(ParamConversionsTest, RebindFromStringToLongerNumber) {
 // Unsigned C types keep their value, and small integers respect the scale of
 // the parameter, whatever the column type.
 TEST_F(ParamConversionsTest, SmallAndUnsignedIntegersKeepTheirValue) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_UINT",
         "T VARCHAR(20), B BIGINT, I INTEGER, N NUMERIC(18,2), D DOUBLE PRECISION");
 

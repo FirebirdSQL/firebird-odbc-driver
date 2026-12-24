@@ -142,7 +142,6 @@ protected:
 };
 
 TEST_F(ValueToTextBlobTest, Numbers) {
-    SKIP_ON_FIREBIRD6();
     EXPECT_EQ(Store(SQL_C_SLONG, SQL_INTEGER, (SQLINTEGER)-12345), "-12345");
     EXPECT_EQ(Store(SQL_C_SSHORT, SQL_SMALLINT, (SQLSMALLINT)-7), "-7");
     EXPECT_EQ(Store(SQL_C_STINYINT, SQL_TINYINT, (SQLSCHAR)-5), "-5");
@@ -154,7 +153,6 @@ TEST_F(ValueToTextBlobTest, Numbers) {
 }
 
 TEST_F(ValueToTextBlobTest, DateAndTime) {
-    SKIP_ON_FIREBIRD6();
     SQL_DATE_STRUCT date = {2024, 3, 9};
     SQL_TIME_STRUCT time = {13, 5, 7};
     EXPECT_EQ(Store(SQL_C_TYPE_DATE, SQL_TYPE_DATE, date), "2024-03-09");
@@ -162,13 +160,11 @@ TEST_F(ValueToTextBlobTest, DateAndTime) {
 }
 
 TEST_F(ValueToTextBlobTest, DataAtExecution) {
-    SKIP_ON_FIREBIRD6();
     EXPECT_EQ(Store(SQL_C_SLONG, SQL_INTEGER, (SQLINTEGER)77, 0, SQL_DATA_AT_EXEC), "77");
 }
 
 // The same parameter takes text, a number and text again.
 TEST_F(ValueToTextBlobTest, Rebind) {
-    SKIP_ON_FIREBIRD6();
     ReallocStmt();
     ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_BLOB (ID, TEXT_BLOB) VALUES (?, ?)", SQL_NTS)));
