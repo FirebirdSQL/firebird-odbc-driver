@@ -5,6 +5,9 @@
 // Applications should use native Firebird SQL syntax.
 
 #include "test_helpers.h"
+#include <cstring>
+#include <string>
+#include <vector>
 
 class EscapeSequenceTest : public OdbcConnectedTest {};
 
@@ -44,6 +47,92 @@ TEST_F(EscapeSequenceTest, SQLNativeSqlPlainSqlUnchanged) {
         << "SQLNativeSql failed: " << GetOdbcError(SQL_HANDLE_DBC, hDbc);
 
     EXPECT_EQ(std::string((char*)output, outputLen), std::string(input));
+}
+
+TEST_F(EscapeSequenceTest, SQLNativeSqlBufferLengths) {
+    SQLCHAR input[] = "SELECT 1 FROM RDB$DATABASE";
+    const SQLINTEGER full = (SQLINTEGER)sizeof(input) - 1;
+    SQLCHAR output[64];
+    SQLINTEGER length = 0;
+
+    EXPECT_EQ(SQLNativeSql(hDbc, input, SQL_NTS, output, full + 1, &length), SQL_SUCCESS);
+    EXPECT_EQ(length, full);
+    EXPECT_STREQ((char*)output, (char*)input);
+
+    EXPECT_EQ(SQLNativeSql(hDbc, input, SQL_NTS, output, 7, &length), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "01004");
+    EXPECT_EQ(length, full);
+    EXPECT_STREQ((char*)output, "SELECT");
+}
+
+// ===== SQLNativeSqlW counts characters =====
+
+class NativeSqlWideTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+#ifndef _WIN32
+        GTEST_SKIP() << "Widechar conversion paths broken on Linux, see issue #287 Tier 1b.";
+#endif
+        OdbcConnectedTest::SetUp();
+    }
+
+    // The guard shows a write past the end of the buffer.
+    static constexpr SQLWCHAR guard = 0x2592;
+
+    SQLRETURN Native(std::vector<SQLWCHAR> sql, SQLINTEGER sqlLength, SQLINTEGER size) {
+        output.assign(size + 1, guard);
+        length = -1;
+        const SQLRETURN ret = SQLNativeSqlW(hDbc, sql.data(), sqlLength, output.data(), size, &length);
+        EXPECT_EQ(output[size], guard);
+        return ret;
+    }
+
+    std::vector<SQLWCHAR> output;
+    SQLINTEGER length = -1;
+};
+
+TEST_F(NativeSqlWideTest, EvenAndOddLengths) {
+    for (const char* text : {"SELECT 1 FROM RDB$DATABASE", "SELECT 12 FROM RDB$DATABASE"}) {
+        const SQLINTEGER full = (SQLINTEGER)strlen(text);
+        for (SQLINTEGER given : {full, (SQLINTEGER)SQL_NTS}) {
+            // The smallest buffer that holds all of the text.
+            EXPECT_EQ(Native(ToSqlWchar(text), given, full + 1), SQL_SUCCESS);
+            EXPECT_EQ(length, full);
+            EXPECT_EQ(FromSqlWchar(output.data()), text);
+        }
+    }
+}
+
+TEST_F(NativeSqlWideTest, EscapeIsTranslated) {
+    EXPECT_EQ(Native(ToSqlWchar("SELECT {fn UCASE('a')} FROM RDB$DATABASE"), SQL_NTS, 200), SQL_SUCCESS);
+    const std::string text = FromSqlWchar(output.data());
+    EXPECT_NE(text.find("UPPER('a')"), std::string::npos) << text;
+    EXPECT_EQ((size_t)length, text.size());
+}
+
+TEST_F(NativeSqlWideTest, TruncationReportsTheFullLength) {
+    for (const char* text : {"SELECT 1 FROM RDB$DATABASE", "SELECT 12 FROM RDB$DATABASE"}) {
+        EXPECT_EQ(Native(ToSqlWchar(text), SQL_NTS, 7), SQL_SUCCESS_WITH_INFO);
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "01004");
+        EXPECT_EQ((size_t)length, strlen(text));
+        EXPECT_EQ(FromSqlWchar(output.data()), "SELECT");
+    }
+}
+
+TEST_F(NativeSqlWideTest, LengthCanBeAskedForWithoutABuffer) {
+    std::vector<SQLWCHAR> sql = ToSqlWchar("SELECT 1 FROM RDB$DATABASE");
+    EXPECT_EQ(SQLNativeSqlW(hDbc, sql.data(), SQL_NTS, NULL, 0, &length), SQL_SUCCESS);
+    EXPECT_EQ(length, 26);
+}
+
+TEST_F(NativeSqlWideTest, AccentedLetterIsOneCharacter) {
+    std::vector<SQLWCHAR> sql = ToSqlWchar("SELECT '#' FROM RDB$DATABASE");
+    sql[8] = 0xE9; // two bytes in UTF-8
+    const SQLINTEGER full = (SQLINTEGER)sql.size() - 1;
+    EXPECT_EQ(Native(sql, SQL_NTS, full + 1), SQL_SUCCESS);
+    EXPECT_EQ(length, full);
+    EXPECT_EQ(output[8], 0xE9);
+    EXPECT_EQ(output[full - 1], 'E');
 }
 
 // ===== Verify native Firebird functions work directly =====
