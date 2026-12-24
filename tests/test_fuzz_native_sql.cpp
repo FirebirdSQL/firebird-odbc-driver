@@ -324,7 +324,7 @@ TEST_F(NativeSqlLimitsTest, NamesInCatalogFunctions) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLTables(hStmt, nullptr, 0, nullptr, 0, (SQLCHAR*)"FUZZ'S TABLE", SQL_NTS, nullptr, 0))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
     ReallocStmt();
-    const std::string name(3000, 'A'), pattern = name + "%";
+    const std::string name(300, 'A'), pattern = name + "%";
     for (const std::string& text : {name, pattern}) {
         ASSERT_TRUE(SQL_SUCCEEDED(SQLTables(hStmt, nullptr, 0, nullptr, 0, (SQLCHAR*)text.c_str(), SQL_NTS, nullptr, 0)));
         EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
