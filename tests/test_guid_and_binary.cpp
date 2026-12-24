@@ -621,14 +621,8 @@ TEST_F(GuidParamBindingTest, BindGuidToUuidToCharRoundtrip) {
 // the varying wire to SQL_TEXT before writing 16 raw bytes; without that the
 // first GUID bytes are read as a VARYING length prefix and the buffer is
 // over-read (SEGFAULT on the FB6 snapshot, silent on FB5).
-//
-// Skipped on FB6: even with the fix, the current FB6 master snapshot aborts
-// this parameterized OCTETS-VARYING insert with a server-side "Stack
-// overflow" — the same parameterized-query incompatibility already guarded
-// across the suite (see SKIP_ON_FIREBIRD6 usages). Exercised on FB 3/4/5.
 TEST_F(GuidParamBindingTest, BindGuidToVarcharOctets16) {
     REQUIRE_FIREBIRD_CONNECTION();
-    SKIP_ON_FIREBIRD6();
 
     TempTable table(this, "TEST_PB_GUID_VOCT",
         "ID INTEGER NOT NULL PRIMARY KEY, "
@@ -717,7 +711,6 @@ TEST_F(GuidParamBindingTest, BindGuidToUndersizedOctetsIsRejected) {
 // BindGuidToVarcharOctets16.
 TEST_F(GuidParamBindingTest, BindGuidToOversizedOctetsStoresRawBytes) {
     REQUIRE_FIREBIRD_CONNECTION();
-    SKIP_ON_FIREBIRD6();
 
     SQLGUID guid = makeKnownGuid();
     SQLLEN guidInd = sizeof(guid);
@@ -804,7 +797,6 @@ TEST_F(GuidParamBindingTest, BindGuidValueAfterNull) {
 // bound after it must use the parameter's own buffer and full length: neither
 // fail as too long for the column nor overwrite the old string.
 TEST_F(GuidParamBindingTest, BindGuidAfterString) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "GUID_REBIND_TEST", "ID INTEGER, V VARCHAR(16) CHARACTER SET OCTETS");
     ReallocStmt();
     ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,

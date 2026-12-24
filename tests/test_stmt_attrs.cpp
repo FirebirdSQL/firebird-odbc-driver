@@ -125,7 +125,6 @@ protected:
 };
 
 TEST_F(SingleParamSetTest, Insert) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_ONESET", "V INTEGER NOT NULL");
     Bind();
     ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt,
@@ -148,7 +147,6 @@ TEST_F(SingleParamSetTest, Insert) {
 }
 
 TEST_F(SingleParamSetTest, SelectAndNoRowsAffected) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_ONESET", "V INTEGER NOT NULL");
     Bind();
     ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt,
@@ -163,7 +161,6 @@ TEST_F(SingleParamSetTest, SelectAndNoRowsAffected) {
 
 // A query takes only the first set of an array, and says so.
 TEST_F(SingleParamSetTest, SelectWithAnArray) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_ONESET", "V INTEGER NOT NULL");
     ReallocStmt();
     SQLINTEGER values[3] = {1, 2, 3};

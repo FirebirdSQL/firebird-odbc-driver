@@ -784,11 +784,15 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 				return &OdbcConvert::convLongToLong;
 			return &OdbcConvert::convBlobToBlob;
 		case SQL_C_CHAR:
-			if ( to->isIndicatorSqlDa && to->isBlobOrArray )
-				return &OdbcConvert::convBinaryToBlob;
-			return &OdbcConvert::convBlobToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convBlobToStringW;
+			if ( to->isIndicatorSqlDa )
+			{
+				if ( to->isBlobOrArray )
+					return &OdbcConvert::convBinaryToBlob;
+				to->headSqlVarPtr->setTypeText();
+				return &OdbcConvert::transferBinaryToText;
+			}
+			return to->conciseType == SQL_C_CHAR ? &OdbcConvert::convBlobToString : &OdbcConvert::convBlobToStringW;
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -3424,8 +3428,21 @@ int OdbcConvert::convBinaryToBlob(DescRecord * from, DescRecord * to)
 // String
 ////////////////////////////////////////////////////////////////////////
 
+// The text of a CHAR column, which has no terminating NUL, or of a VARCHAR column.
+// Columns with a character set are read here as they are stored, not as UTF-16.
 #define OFFSET_STRING  0
-#define CALC_LEN_STRING  (int)strlen((char*)p)
+#define CALC_LEN_STRING  getTextLength( p, (int)from->length * getTextMultiple( from ) )
+
+static inline int getTextMultiple( DescRecord * record )
+{
+	return record->headSqlVarPtr ? record->headSqlVarPtr->getSqlMultiple() : 1;
+}
+
+static inline int getTextLength( const char * text, int maxLength )
+{
+	const void * end = maxLength > 0 ? memchr( text, 0, maxLength ) : NULL;
+	return end ? (int)( (const char*)end - text ) : maxLength;
+}
 
 #define ODBCCONVERT_CONV_STRING_TO(TYPE_FROM,TYPE_TO,C_TYPE_TO)									\
 int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to)				\
@@ -3483,74 +3500,18 @@ int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to
 	return SQL_SUCCESS;																			\
 }																								\
 
-#define ODBCCONVERT_CONV_STRINGW_TO(TYPE_FROM,TYPE_TO,C_TYPE_TO)								\
-int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to)				\
-{																								\
-	SQLPOINTER pointer = getAdressBindDataTo((char*)to->dataPtr);								\
-	SQLLEN *indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);						\
-	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);				\
-																								\
-	ODBCCONVERT_CHECKNULL_COMMON(C_TYPE_TO);													\
-																								\
-	/* Original source from IscDbc/Value.cpp */													\
-	QUAD number = 0;																			\
-	double divisor = 1;																			\
-	bool decimal = false;																		\
-	bool negative = false;																		\
-	char	*p = (char*)getAdressBindDataFrom((char*)from->dataPtr + OFFSET_STRING),			\
-			*end = p + CALC_LEN_STRING;															\
-	for (;p < end; ++p )																		\
-	{																							\
-		char c = *p++;																			\
-		if (c >= '0' && c <= '9')																\
-		{																						\
-			number = number * 10 + c - '0';														\
-			if (decimal)																		\
-				divisor *= 10;																	\
-		}																						\
-		else if (c == '-')																		\
-			negative = true;																	\
-																								\
-		else if (c == '.')																		\
-			decimal = true;																		\
-		else if (c == '+' || c == ',' || c == '\'' || c == '`')									\
-			;																					\
-		else if (c != ' ' && c != '\t' && c != '\n')											\
-			break;																				\
-	}																							\
-																								\
-	if( negative )number = -number;																\
-																								\
-	int scale = to->scale;																		\
-																								\
-	if ( scale )																				\
-	{																							\
-		if (scale < 0)																			\
-			divisor /= (QUAD)listScale[-scale];													\
-		else /* if (scale > 0)	*/																\
-			divisor *= (QUAD)listScale[scale];													\
-	}																							\
-																								\
-	if (divisor == 1)																			\
-		*(C_TYPE_TO*)pointer = (C_TYPE_TO)number;												\
-	else																						\
-		*(C_TYPE_TO*)pointer = (C_TYPE_TO)(number / divisor);									\
-																								\
-	return SQL_SUCCESS;																			\
-}																								\
-
 ODBCCONVERT_CONV_STRING_TO(String,TinyInt,char);
 ODBCCONVERT_CONV_STRING_TO(String,Short,short);
 ODBCCONVERT_CONV_STRING_TO(String,Long,int);
 ODBCCONVERT_CONV_STRING_TO(String,Float,float);
 ODBCCONVERT_CONV_STRING_TO(String,Double,double);
 ODBCCONVERT_CONV_STRING_TO(String,Bigint,QUAD);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,TinyInt,char);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Short,short);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Long,int);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Float,float);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Double,double);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Bigint,QUAD);
+ODBCCONVERT_CONV_STRING_TO(StringW,TinyInt,char);
+ODBCCONVERT_CONV_STRING_TO(StringW,Short,short);
+ODBCCONVERT_CONV_STRING_TO(StringW,Long,int);
+ODBCCONVERT_CONV_STRING_TO(StringW,Float,float);
+ODBCCONVERT_CONV_STRING_TO(StringW,Double,double);
+ODBCCONVERT_CONV_STRING_TO(StringW,Bigint,QUAD);
 
 int OdbcConvert::convStringToString(DescRecord * from, DescRecord * to)
 {
@@ -4077,6 +4038,47 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 	return ret;
 }
 
+// The bytes of the application for a CHAR or VARCHAR parameter, unchanged. Too many
+// are refused, not cut. The server refuses what is not valid in the character set.
+int OdbcConvert::transferBinaryToText(DescRecord * from, DescRecord * to)
+{
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+
+	ODBCCONVERT_CHECKNULL_SQLDA;
+
+	SQLLEN * octetLengthPtr = getAdressBindIndFrom((char*)from->octetLengthPtr);
+	char * pointerFrom = (char*)getAdressBindDataFrom((char*)from->dataPtr);
+	int len;
+
+	GET_LEN_FROM_OCTETLENGTHPTR;
+
+	const int dataOffset = from->data_at_exec ? (int)from->dataOffset : 0;	// pieces from SQLPutData
+
+	if ( len < 0 || len > (int)to->octetLength - dataOffset )
+	{
+		parentStmt->postError( new OdbcError( 0, "22001", "String data, right truncation" ) );
+		return SQL_ERROR;
+	}
+
+	if ( !from->data_at_exec )
+	{
+		to->headSqlVarPtr->setSqlLen( (short)len );
+		to->headSqlVarPtr->setSqlData( pointerFrom );
+		return SQL_SUCCESS;
+	}
+
+	if ( !to->isLocalDataPtr )
+		to->allocateLocalDataPtr( MAX( 1, (int)to->octetLength ) );
+	to->headSqlVarPtr->setSqlData( to->localDataPtr );
+
+	memcpy( to->localDataPtr + dataOffset, pointerFrom, len );
+	from->dataOffset = dataOffset + len;
+	to->headSqlVarPtr->setSqlLen( (short)from->dataOffset );
+
+	return SQL_SUCCESS;
+}
+
 // for use App to SqlDa
 int OdbcConvert::transferStringWToAllowedType(DescRecord * from, DescRecord * to)
 {
@@ -4218,7 +4220,7 @@ int OdbcConvert::transferBinaryStringToAllowedType(DescRecord * from, DescRecord
 #undef OFFSET_STRING
 #undef CALC_LEN_STRING
 #define OFFSET_STRING  sizeof(short)
-#define CALC_LEN_STRING  *(short*)p
+#define CALC_LEN_STRING  *(unsigned short*)( p - OFFSET_STRING )
 
 ODBCCONVERT_CONV_STRING_TO(VarString,TinyInt,char);
 ODBCCONVERT_CONV_STRING_TO(VarString,Short,short);
@@ -4226,12 +4228,12 @@ ODBCCONVERT_CONV_STRING_TO(VarString,Long,int);
 ODBCCONVERT_CONV_STRING_TO(VarString,Float,float);
 ODBCCONVERT_CONV_STRING_TO(VarString,Double,double);
 ODBCCONVERT_CONV_STRING_TO(VarString,Bigint,QUAD);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,TinyInt,char);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Short,short);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Long,int);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Float,float);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Double,double);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Bigint,QUAD);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,TinyInt,char);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Short,short);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Long,int);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Float,float);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Double,double);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Bigint,QUAD);
 
 int OdbcConvert::convVarStringToBinary(DescRecord * from, DescRecord * to)
 {

@@ -292,6 +292,7 @@ public:
 	int transferStringWToDateTime(DescRecord * from, DescRecord * to);
 	int transferStringToAllowedType(DescRecord * from, DescRecord * to);
 	int transferStringWToAllowedType(DescRecord * from, DescRecord * to);
+	int transferBinaryToText(DescRecord * from, DescRecord * to);
 	int transferArrayStringToAllowedType(DescRecord * from, DescRecord * to);
 	int transferBinaryStringToAllowedType(DescRecord * from, DescRecord * to);
 	int convStreamHexStringToBlob(DescRecord * from, DescRecord * to);

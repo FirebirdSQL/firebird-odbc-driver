@@ -333,7 +333,6 @@ TEST_F(ProcedureCommitTest, ResultSet) {
 
 // Closing the result set does not make the statement forget what it is.
 TEST_F(ProcedureCommitTest, ArrayAfterResultSet) {
-    SKIP_ON_FIREBIRD6();
     SQLINTEGER values[3] = {1, 2, 3};
     SQLUSMALLINT status[3] = {9, 9, 9};
     SQLULEN processed = 0;

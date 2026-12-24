@@ -39,7 +39,6 @@ protected:
 // ===== Basic data-at-execution with VARCHAR =====
 
 TEST_F(DataAtExecutionTest, SingleVarcharParam) {
-    SKIP_ON_FIREBIRD6();
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"SELECT ID FROM ODBC_TEST_DAE WHERE VAL_TEXT = ?", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -83,7 +82,6 @@ TEST_F(DataAtExecutionTest, SingleVarcharParam) {
 // ===== Multiple data-at-execution parameters =====
 
 TEST_F(DataAtExecutionTest, TwoVarcharParams) {
-    SKIP_ON_FIREBIRD6();
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"SELECT ID FROM ODBC_TEST_DAE WHERE VAL_TEXT = ? OR VAL_TEXT = ?", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -143,7 +141,6 @@ TEST_F(DataAtExecutionTest, TwoVarcharParams) {
 // ===== Data-at-execution for INSERT =====
 
 TEST_F(DataAtExecutionTest, InsertWithDAE) {
-    SKIP_ON_FIREBIRD6();
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_DAE (ID, VAL_TEXT) VALUES (?, ?)", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -187,7 +184,6 @@ TEST_F(DataAtExecutionTest, InsertWithDAE) {
 // ===== SQLPutData in multiple chunks =====
 
 TEST_F(DataAtExecutionTest, PutDataMultipleChunks) {
-    SKIP_ON_FIREBIRD6();
     SQLRETURN ret = SQLPrepare(hStmt,
         (SQLCHAR*)"INSERT INTO ODBC_TEST_DAE (ID, VAL_TEXT) VALUES (?, ?)", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -342,7 +338,6 @@ protected:
 // SQL_DATA_AT_EXEC set once serves every execution, and an execution with a
 // bound value in between does not disturb the next one.
 TEST_F(PutDataBuffersTest, IndicatorSurvivesExecutions) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "V VARCHAR(20)");
     ReallocStmt();
     char bound[20] = "bound";
@@ -378,7 +373,6 @@ TEST_F(PutDataBuffersTest, IndicatorSurvivesExecutions) {
 
 // The bind offset applies to the bound address, not to the buffer of SQLPutData.
 TEST_F(PutDataBuffersTest, BindOffset) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "V VARCHAR(20)");
     ReallocStmt();
     struct Row { char data[8]; SQLLEN ind; } rows[2] = {};
@@ -402,7 +396,6 @@ TEST_F(PutDataBuffersTest, BindOffset) {
 // A value the parameter cannot take is an error of SQLPutData, and the
 // statement can be executed again.
 TEST_F(PutDataBuffersTest, ConversionErrorIsReported) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "V VARCHAR(3)");
     ReallocStmt();
     SQLINTEGER value = 1234567;
@@ -460,7 +453,6 @@ protected:
 };
 
 TEST_F(DataAtExecArrayTest, ColumnWise) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "ID INTEGER, A VARCHAR(20), B VARCHAR(20)");
     SQLINTEGER ids[N] = {0, 1, 2, 3};
     char a[N][8] = {"a0", "a1", "a2", "a3"}, b[N][8] = {"b0", "b1", "b2", "b3"};
@@ -505,7 +497,6 @@ TEST_F(DataAtExecArrayTest, ColumnWise) {
 }
 
 TEST_F(DataAtExecArrayTest, RowWiseWithOffsetAndIgnoredRow) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "ID INTEGER, A VARCHAR(20)");
     struct Row { SQLINTEGER id; char a[8]; SQLLEN aInd; } rows[N + 1] = {};
     for (int i = 0; i <= N; ++i) rows[i] = {i, "x", i ? (SQLLEN)SQL_DATA_AT_EXEC : (SQLLEN)SQL_NTS};
@@ -529,7 +520,6 @@ TEST_F(DataAtExecArrayTest, RowWiseWithOffsetAndIgnoredRow) {
 
 // Each set has its own BLOB, sent in pieces, and NULL does not repeat the one before.
 TEST_F(DataAtExecArrayTest, Blobs) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "ID INTEGER, A BLOB SUB_TYPE TEXT");
     SQLINTEGER ids[N] = {0, 1, 2, 3};
     char a[N][4] = {};
@@ -559,7 +549,6 @@ TEST_F(DataAtExecArrayTest, Blobs) {
 // A failed set ends the array, whether SQLPutData or the server refuses it,
 // and the statement can be executed again.
 TEST_F(DataAtExecArrayTest, Errors) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "A VARCHAR(3) NOT NULL");
     SQLINTEGER a[N] = {1, 2, 3, 4};
     SQLLEN aInd[N] = {0, SQL_DATA_AT_EXEC, 0, 0};
@@ -595,7 +584,6 @@ TEST_F(DataAtExecArrayTest, Errors) {
 }
 
 TEST_F(DataAtExecArrayTest, ProcedureWithOutput) {
-    SKIP_ON_FIREBIRD6();
     ReallocStmt();
     ExecDirect("CREATE OR ALTER PROCEDURE ODBC_TEST_PUTD_P (A VARCHAR(20)) RETURNS (R VARCHAR(20)) "
                "AS BEGIN R = A || '!'; END");
@@ -620,7 +608,6 @@ TEST_F(DataAtExecArrayTest, ProcedureWithOutput) {
 
 // NULL for a BLOB without an array
 TEST_F(DataAtExecArrayTest, SingleNullBlob) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_PUTD", "A BLOB SUB_TYPE TEXT");
     char a[4] = {};
     SQLLEN ind = SQL_DATA_AT_EXEC;
