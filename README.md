@@ -28,7 +28,7 @@ odbcinst -i -d -f odbcinst.ini.sample
 
 The client library of the official Firebird installer is found automatically. For any other, set `CLIENT` to its full path.
 
-Use Firebird 5.0.5 or later. The libraries of 5.0.4 for macOS do not find each other when a program other than Firebird loads them, so the driver cannot connect. If you have to use 5.0.4, repair them first (this needs Apple's command line tools, `xcode-select --install`):
+**Firebird 5.0.4 has to be repaired first.** Its libraries for macOS do not find each other when a program other than Firebird loads them, so the driver cannot connect. The next release, 5.0.5, corrects this. Until then, run these commands after installing Firebird (they need Apple's command line tools, `xcode-select --install`):
 
 ```bash
 cd /Library/Frameworks/Firebird.framework/Resources
