@@ -563,7 +563,11 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 	property = properties->findValue ("useLockTimeout", NULL);
 
 	if (property && *property)
-		useLockTimeoutWaitTransactions = atoi(property);
+	{
+		// The server refuses anything else. 0 is no limit, and so is a negative value.
+		const long seconds = strtol( property, NULL, 10 );
+		useLockTimeoutWaitTransactions = seconds < 0 ? 0 : seconds > 32767 ? 32767 : (int)seconds;
+	}
 
 	property = properties->findValue ("dsn", NULL);
 
