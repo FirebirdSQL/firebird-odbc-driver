@@ -12,6 +12,32 @@ Download the latest release from the [GitHub Releases](https://github.com/Firebi
 |----------|-------|
 | Windows x64 | `.msi` installer, `.zip` archive |
 | Linux x64 | `.tar.gz` archive |
+| macOS 12 and later, Apple silicon (arm64) and Intel (x64) | `.tar.gz` archive |
+
+### Installing on macOS
+
+The driver needs [unixODBC](https://www.unixodbc.org/) from [Homebrew](https://brew.sh/) and the [Firebird](https://firebirdsql.org/en/downloads/) client library:
+
+```bash
+brew install unixodbc
+sudo mkdir -p /usr/local/lib/odbc
+sudo cp libOdbcFb.dylib /usr/local/lib/odbc/
+sudo xattr -c /usr/local/lib/odbc/libOdbcFb.dylib   # it is not notarized by Apple
+odbcinst -i -d -f odbcinst.ini.sample
+```
+
+The client library of the official Firebird installer is found automatically. For any other, set `CLIENT` to its full path.
+
+Use Firebird 5.0.5 or later. The libraries of 5.0.4 for macOS do not find each other when a program other than Firebird loads them, so the driver cannot connect. If you have to use 5.0.4, repair them first (this needs Apple's command line tools, `xcode-select --install`):
+
+```bash
+cd /Library/Frameworks/Firebird.framework/Resources
+sudo install_name_tool -change @rpath/lib/libtommath.dylib @loader_path/libtommath.dylib lib/libfbclient.dylib
+for f in plugins/*.dylib intl/*.dylib; do
+  sudo install_name_tool -add_rpath @loader_path/.. "$f"
+done
+sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dylib
+```
 
 
 
@@ -123,6 +149,12 @@ On Linux, you also need the unixODBC development package:
 sudo apt-get install unixodbc unixodbc-dev
 ```
 
+On macOS, install it with Homebrew:
+
+```bash
+brew install unixodbc
+```
+
 ### Building
 
 ```powershell
@@ -132,6 +164,7 @@ Invoke-Build build -Configuration Release
 This runs CMake to configure and build the driver. The output is:
 - **Windows**: `build/Release/FirebirdODBC.dll`
 - **Linux**: `build/libOdbcFb.so`
+- **macOS**: `build/libOdbcFb.dylib`
 
 ### Testing
 
