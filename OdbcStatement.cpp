@@ -182,6 +182,13 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	maxRows = 0;
 	forwardRowsFetched = 0;
 	maxLength = 0;
+	callDepth = 0;
+	callNumber = 0;
+	callTimedOut = false;
+	queryTimeout = 0;
+	callHasDeadline = false;
+	watchdogIdle = false;
+	watchdogStop = false;
 	applicationRowDescriptor = connection->allocDescriptor (odtApplicationRow);
 	saveApplicationRowDescriptor = applicationRowDescriptor;
 	applicationParamDescriptor = connection->allocDescriptor (odtApplicationParameter);
@@ -220,6 +227,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 
 OdbcStatement::~OdbcStatement()
 {
+	stopWatchdog();
 	releaseBindings();
 	releaseParameters();
 	try
@@ -239,6 +247,119 @@ OdbcStatement::~OdbcStatement()
 	delete listBindGetData;
 	connection->statementDeleted (this);
 	delete bulkInsert;
+}
+
+void OdbcStatement::beginServerCall()
+{
+	std::lock_guard<std::mutex> lock( callMutex );
+
+	if ( callDepth++ )
+		return;
+
+	++callNumber;
+	callTimedOut = false;
+	callHasDeadline = queryTimeout > 0;
+
+	if ( !callHasDeadline )
+		return;
+
+	callDeadline = Clock::now() + std::chrono::seconds( queryTimeout );
+
+	// The thread stays for the next calls. It is woken up only if it would come
+	// too late by itself, so that a loop of fetches costs no thread switches.
+	if ( !watchdog.joinable() )
+	{
+		watchdogWakesAt = callDeadline;
+		watchdog = std::thread( &OdbcStatement::watchQueryTimeout, this );
+	}
+	else if ( watchdogIdle || watchdogWakesAt > callDeadline )
+		watchdogWakeUp.notify_one();
+}
+
+void OdbcStatement::endServerCall()
+{
+	{
+		std::lock_guard<std::mutex> lock( callMutex );
+
+		if ( --callDepth )
+			return;
+		callHasDeadline = false;
+	}
+
+	connection->connection->absorbCancel();
+}
+
+// Stops the current call. A step that must not be interrupted, such as ending a
+// transaction, is waited for, but not for long. callMutex is locked.
+bool OdbcStatement::interruptCall( std::unique_lock<std::mutex>& lock )
+{
+	unsigned number = callNumber;
+
+	for ( int n = 0; n < 1000 && callDepth && callNumber == number; ++n )
+	{
+		if ( connection->connection->cancelOperation() )
+			return true;
+
+		lock.unlock();
+		std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+		lock.lock();
+	}
+
+	return false;
+}
+
+void OdbcStatement::watchQueryTimeout()
+{
+	std::unique_lock<std::mutex> lock( callMutex );
+
+	while ( !watchdogStop )
+	{
+		if ( !callHasDeadline )
+		{
+			watchdogIdle = true;
+			watchdogWakeUp.wait( lock );
+			watchdogIdle = false;
+		}
+		else if ( Clock::now() < callDeadline )
+		{
+			watchdogWakesAt = callDeadline;
+			watchdogWakeUp.wait_until( lock, watchdogWakesAt );
+		}
+		else
+		{
+			callTimedOut = true;
+			callHasDeadline = false;
+			interruptCall( lock );
+		}
+	}
+}
+
+void OdbcStatement::stopWatchdog()
+{
+	if ( !watchdog.joinable() )
+		return;
+
+	{
+		std::lock_guard<std::mutex> lock( callMutex );
+		watchdogStop = true;
+	}
+	watchdogWakeUp.notify_one();
+	watchdog.join();
+}
+
+// The server reports a timeout as a cancelled operation
+OdbcError* OdbcStatement::postError( const char *sqlState, const SQLException &exception )
+{
+	const int cancelled = 335544794;	// isc_cancelled, HY008
+
+	if ( exception.getFbcode() == cancelled )
+	{
+		std::lock_guard<std::mutex> lock( callMutex );
+		if ( callTimedOut )
+			return OdbcObject::postError( "HYT00", JString( "Query timeout expired" ) );
+	}
+
+	return OdbcObject::postError( sqlState, exception );
 }
 
 OdbcConnection* OdbcStatement::getConnection()
@@ -267,6 +388,7 @@ SQLRETURN OdbcStatement::sqlTables(SQLCHAR * catalog, int catLength,
 								 SQLCHAR * table, int tableLength, 
 								 SQLCHAR * type, int typeLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -321,6 +443,7 @@ SQLRETURN OdbcStatement::sqlTablePrivileges(SQLCHAR * catalog, int catLength,
 								 SQLCHAR * schema, int schemaLength, 
 								 SQLCHAR * table, int tableLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -353,6 +476,7 @@ SQLRETURN OdbcStatement::sqlColumnPrivileges(SQLCHAR * catalog, int catLength,
 								 SQLCHAR * table, int tableLength,
 								 SQLCHAR * column, int columnLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -383,6 +507,7 @@ SQLRETURN OdbcStatement::sqlColumnPrivileges(SQLCHAR * catalog, int catLength,
 
 SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	int retNativeSQL = 0;
@@ -863,6 +988,7 @@ SQLRETURN OdbcStatement::fetchData()
 
 SQLRETURN OdbcStatement::sqlFetch()
 {
+	ServerCall call( this );
 	clearErrors();
 
 	if (!resultSet)
@@ -871,7 +997,7 @@ SQLRETURN OdbcStatement::sqlFetch()
 	if (cancel)
 	{
 		releaseResultSet();
-		return sqlReturn (SQL_ERROR, "S1008", "Operation canceled");
+		return sqlReturn (SQL_ERROR, "HY008", "Operation canceled");
 	}
 
 	if( enFetch == NoneFetch )
@@ -1208,6 +1334,7 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 
 SQLRETURN OdbcStatement::sqlFetchScroll(int orientation, int offset)
 {
+	ServerCall call( this );
 #ifdef DEBUG
 	char strTmp[128];
 	sprintf(strTmp,"\t%s : bookmark %i : offset %i\n",strDebOrientFetch[orientation],
@@ -1233,7 +1360,7 @@ SQLRETURN OdbcStatement::sqlFetchScroll(int orientation, int offset)
 	if (cancel)
 	{
 		releaseResultSet();
-		return sqlReturn (SQL_ERROR, "S1008", "Operation canceled");
+		return sqlReturn (SQL_ERROR, "HY008", "Operation canceled");
 	}
 
 	if ( isFetchStaticCursor )
@@ -1244,6 +1371,7 @@ SQLRETURN OdbcStatement::sqlFetchScroll(int orientation, int offset)
 
 SQLRETURN OdbcStatement::sqlExtendedFetch(int orientation, int offset, SQLULEN *rowCountPointer, SQLUSMALLINT *rowStatusArray)
 {
+	ServerCall call( this );
 	clearErrors();
 
 	if (!resultSet)
@@ -1252,7 +1380,7 @@ SQLRETURN OdbcStatement::sqlExtendedFetch(int orientation, int offset, SQLULEN *
 	if (cancel)
 	{
 		releaseResultSet();
-		return sqlReturn (SQL_ERROR, "S1008", "Operation canceled");
+		return sqlReturn (SQL_ERROR, "HY008", "Operation canceled");
 	}
 
 	if( cursorType == SQL_CURSOR_FORWARD_ONLY && orientation != SQL_FETCH_NEXT )
@@ -1330,6 +1458,7 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 
 SQLRETURN OdbcStatement::sqlBulkOperations( int operation )
 {
+	ServerCall call( this );
 	SQLRETURN ret = SQL_SUCCESS;
 	clearErrors();
 
@@ -1555,6 +1684,7 @@ SQLRETURN OdbcStatement::sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN 
 
 SQLRETURN OdbcStatement::sqlColumns(SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * table, int tableLength, SQLCHAR * column, int columnLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -1667,6 +1797,7 @@ SQLRETURN OdbcStatement::sqlStatistics(SQLCHAR * catalog, int catLength,
 									 SQLCHAR * table, int tableLength, 
 									 int unique, int reservedSic)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -1698,6 +1829,7 @@ SQLRETURN OdbcStatement::sqlStatistics(SQLCHAR * catalog, int catLength,
 
 SQLRETURN OdbcStatement::sqlPrimaryKeys(SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * table, int tableLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -1732,6 +1864,7 @@ SQLRETURN OdbcStatement::sqlForeignKeys (SQLCHAR * pkCatalog, int pkCatLength,
 									   SQLCHAR * fkSchema, int fkSchemaLength, 
 									   SQLCHAR * fkTable, int fkTableLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -1908,6 +2041,7 @@ SQLRETURN OdbcStatement::prepareGetData(int column, DescRecord *recordARD)
 
 SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN bufferLength, SQLLEN * indicatorPointer) try
 {
+	ServerCall call( this );
 	clearErrors();
 
 	if( !implementationGetDataDescriptor )
@@ -1996,6 +2130,7 @@ catch (const std::bad_alloc&)
 
 SQLRETURN OdbcStatement::sqlExecute()
 {
+	ServerCall call( this );
 	clearErrors();
 	int retcode;
 
@@ -2030,6 +2165,7 @@ SQLRETURN OdbcStatement::sqlExecute()
 
 SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
 {
+	ServerCall call( this );
 	int retcode = sqlPrepare (sql, sqlLength);
 	if (retcode && retcode != SQL_SUCCESS_WITH_INFO)
 		return retcode;
@@ -2436,21 +2572,22 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 	return sqlSuccess();
 }
 
+// Called without the connection's lock, usually from another thread
 SQLRETURN OdbcStatement::sqlCancel()
 {
-	try
+	std::unique_lock<std::mutex> lock( callMutex );
+
+	// The rest of an open cursor is given up, also if this call comes between two
+	// fetches. The next execution clears it.
+	cancel = true;
+
+	if ( callDepth )
+		interruptCall( lock );
+	else if ( parameterNeedData )
 	{
-		cancel = true;
-	}
-	catch (const SQLException &ex)
-	{
-		postError ("HY000", ex);
-		return SQL_ERROR;
-	}
-	catch (const std::exception &ex)
-	{
-		postError ("HY000", ex);
-		return SQL_ERROR;
+		// SQL_NEED_DATA was returned: give up this execution
+		parameterNeedData = 0;
+		needDataParamArray = false;
 	}
 
 	return SQL_SUCCESS;
@@ -2458,6 +2595,7 @@ SQLRETURN OdbcStatement::sqlCancel()
 
 SQLRETURN OdbcStatement::sqlProcedures(SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * proc, int procLength)
 {
+	ServerCall call( this );
 	try
 	{
 		clearErrors();
@@ -2487,6 +2625,7 @@ SQLRETURN OdbcStatement::sqlProcedures(SQLCHAR * catalog, int catLength, SQLCHAR
 
 SQLRETURN OdbcStatement::sqlProcedureColumns(SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * proc, int procLength, SQLCHAR * col, int colLength)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;
@@ -2644,7 +2783,7 @@ SQLRETURN OdbcStatement::sqlGetStmtAttr(int attribute, SQLPOINTER ptr, int buffe
 			break;
 
 		case SQL_ATTR_QUERY_TIMEOUT:
-			value = 0;							// driver doesn't timeout
+			value = queryTimeout;
 			TRACE02(SQL_ATTR_QUERY_TIMEOUT,value);
 			break;
 
@@ -3507,6 +3646,7 @@ SQLRETURN OdbcStatement::sqlGetTypeInfo(int dataType)
 
 SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 {	
+	ServerCall call( this );
 	SQLRETURN retcode = sqlSuccess();
 
 	clearErrors();
@@ -3591,6 +3731,7 @@ static bool isStreamedType( int conciseType )
 
 SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 {
+	ServerCall call( this );
 	if (parameterNeedData == 0)
 		return sqlReturn (SQL_ERROR, "HY010", "Function sequence error :: OdbcStatement::sqlPutData");
 
@@ -3759,8 +3900,16 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 	{
 		switch (attribute)
 		{
-		case SQL_QUERY_TIMEOUT:				// 0
-			TRACE(SQL_QUERY_TIMEOUT);
+		case SQL_ATTR_QUERY_TIMEOUT:
+			{
+				const SQLULEN maxTimeout = 100000000;	// three years
+				SQLULEN seconds = (SQLULEN) ptr;
+				std::lock_guard<std::mutex> lock( callMutex );
+				queryTimeout = seconds > maxTimeout ? maxTimeout : seconds;
+				TRACE02(SQL_ATTR_QUERY_TIMEOUT,queryTimeout);
+				if ( seconds > maxTimeout )
+					postError( "01S02", "Option value changed" );
+			}
 			break;
 
 		case SQL_ATTR_RETRIEVE_DATA:
@@ -4203,6 +4352,7 @@ SQLRETURN OdbcStatement::sqlMoreResults()
 
 SQLRETURN OdbcStatement::sqlSpecialColumns(unsigned short rowId, SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * table, int tableLength, unsigned short scope, unsigned short nullable)
 {
+	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	char temp [1024], *p = temp;

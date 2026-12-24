@@ -1,0 +1,416 @@
+// tests/test_cancel_timeout.cpp - SQLCancel and SQL_ATTR_QUERY_TIMEOUT
+//
+// Both interrupt the server through the connection, so the tests check above
+// all what is interrupted and what is not: a fetch as well as an execution,
+// the statement that was meant and no other, and nothing after the call ended.
+
+#include "test_helpers.h"
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <thread>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+
+using Clock = std::chrono::steady_clock;
+
+class CancelTimeoutTest : public OdbcConnectedTest {
+protected:
+    // Work without end, all of it done by the execution ...
+    static constexpr const char* ENDLESS_BLOCK =
+        "EXECUTE BLOCK AS DECLARE I BIGINT = 0; BEGIN WHILE (1 = 1) DO I = I + 1; END";
+    // ... and by the first fetch
+    static constexpr const char* ENDLESS_SELECT =
+        "SELECT COUNT(*) FROM RDB$FIELDS A CROSS JOIN RDB$FIELDS B CROSS JOIN RDB$FIELDS C "
+        "CROSS JOIN RDB$FIELDS D CROSS JOIN RDB$FIELDS E";
+
+    std::vector<std::thread> threads;
+    std::atomic<bool> returned{false};  // the threads must stop calling SQLCancel
+    SQLHSTMT other = SQL_NULL_HSTMT;
+
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (hDbc) SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &other);
+    }
+    void TearDown() override {
+        JoinAll();
+        if (other) SQLFreeHandle(SQL_HANDLE_STMT, other);
+        OdbcConnectedTest::TearDown();
+    }
+
+    static double Since(Clock::time_point start) {
+        return std::chrono::duration<double>(Clock::now() - start).count();
+    }
+    static SQLRETURN Exec(SQLHSTMT stmt, const char* sql) {
+        return SQLExecDirect(stmt, (SQLCHAR*)sql, SQL_NTS);
+    }
+    static void SetTimeout(SQLHSTMT stmt, SQLULEN seconds) {
+        ASSERT_EQ(SQLSetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)seconds, 0), SQL_SUCCESS);
+    }
+    static SQLULEN GetTimeout(SQLHSTMT stmt) {
+        SQLULEN seconds = 999;
+        EXPECT_EQ(SQLGetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, &seconds, 0, nullptr), SQL_SUCCESS);
+        return seconds;
+    }
+    // Calls SQLCancel later, and again for as long as the statement has not
+    // returned: the first call can come before the statement has started
+    void CancelLater(SQLHSTMT stmt, int ms) {
+        returned = false;
+        threads.emplace_back([=] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            for (int i = 0; i < 100 && !returned; ++i) {
+                SQLCancel(stmt);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        });
+    }
+    void JoinAll() {
+        returned = true;
+        for (auto& t : threads) t.join();
+        threads.clear();
+    }
+    typedef SQLRETURN (SQL_API *CancelFunction)(SQLHSTMT);
+
+    // The driver's own SQLCancel, and in stmt the driver's own handle
+    CancelFunction DriverCancel(SQLHSTMT& stmt) {
+        if (!SQL_SUCCEEDED(SQLGetInfo(hDbc, SQL_DRIVER_HSTMT, &stmt, sizeof(stmt), nullptr)) || !stmt)
+            return nullptr;
+        // The handle is an object of the driver with virtual functions, so its
+        // first pointer leads into the driver's library
+        void* inDriver = *(void**)stmt;
+#ifdef _WIN32
+        HMODULE library = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCSTR)inDriver, &library))
+            return nullptr;
+        return (CancelFunction)GetProcAddress(library, "SQLCancel");
+#else
+        Dl_info info;
+        if (!dladdr(inDriver, &info)) return nullptr;
+        void* library = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+        return library ? (CancelFunction)dlsym(library, "SQLCancel") : nullptr;
+#endif
+    }
+
+    // Between two calls SQLCancel can also move the driver manager to a state in
+    // which it refuses the next fetch itself
+    static bool IsCancelled(const std::string& state) {
+        return state == "HY008" || state == "HY010" || state == "24000";
+    }
+    int QueryInt(SQLHSTMT stmt, const char* sql) {
+        SQLINTEGER value = -1;
+        SQLLEN ind = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(Exec(stmt, sql))) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLFetch(stmt))) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        SQLGetData(stmt, 1, SQL_C_SLONG, &value, 0, &ind);
+        SQLFreeStmt(stmt, SQL_CLOSE);
+        return value;
+    }
+};
+
+// ===== The attribute =====
+
+TEST_F(CancelTimeoutTest, AttributeRoundTrip) {
+    EXPECT_EQ(GetTimeout(hStmt), 0u);
+    for (SQLULEN seconds : {(SQLULEN)5, (SQLULEN)3600, (SQLULEN)0}) {
+        SetTimeout(hStmt, seconds);
+        EXPECT_EQ(GetTimeout(hStmt), seconds);
+    }
+    EXPECT_EQ(GetTimeout(other), 0u) << "the attribute belongs to one statement";
+}
+
+TEST_F(CancelTimeoutTest, HugeTimeoutIsReducedAndWorks) {
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)~(SQLULEN)0, 0), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "01S02");
+    EXPECT_GT(GetTimeout(hStmt), 1000000u);
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 7 FROM RDB$DATABASE"), 7);
+}
+
+// ===== The timeout =====
+
+TEST_F(CancelTimeoutTest, TimeoutStopsAnExecution) {
+    SetTimeout(hStmt, 1);
+    auto start = Clock::now();
+    ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    double seconds = Since(start);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_GE(seconds, 0.95);
+    EXPECT_LT(seconds, 8);
+}
+
+TEST_F(CancelTimeoutTest, TimeoutStopsAFetch) {
+    SetTimeout(hStmt, 1);
+    ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, ENDLESS_SELECT))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    auto start = Clock::now();
+    ASSERT_EQ(SQLFetch(hStmt), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_LT(Since(start), 8);
+}
+
+TEST_F(CancelTimeoutTest, TimeoutStopsFetchScrollAndExtendedFetch) {
+    SQLINTEGER value = 0;
+    SQLLEN ind = 0;
+    SQLULEN rows = 0;
+    SQLUSMALLINT status = 0;
+    for (bool extended : {false, true}) {
+        SCOPED_TRACE(extended ? "SQLExtendedFetch" : "SQLFetchScroll");
+        ReallocStmt();
+        SetTimeout(hStmt, 1);
+        ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, ENDLESS_SELECT)));
+        SQLBindCol(hStmt, 1, SQL_C_SLONG, &value, 0, &ind);
+        ASSERT_EQ(extended ? SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &rows, &status)
+                           : SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_ERROR);
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00");
+    }
+}
+
+// A static cursor reads all rows while it is executed
+TEST_F(CancelTimeoutTest, TimeoutStopsAStaticCursor) {
+    SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_STATIC, 0);
+    SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_SCROLLABLE, (SQLPOINTER)SQL_SCROLLABLE, 0);
+    SetTimeout(hStmt, 1);
+    ASSERT_EQ(Exec(hStmt, ENDLESS_SELECT), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00");
+}
+
+TEST_F(CancelTimeoutTest, TimeoutStopsAPreparedStatementWithParameters) {
+    SetTimeout(hStmt, 1);
+    SQLINTEGER start = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)
+        "EXECUTE BLOCK (S INTEGER = ?) AS DECLARE I BIGINT = 0; BEGIN WHILE (S = 0) DO I = I + 1; END", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &start, 0, nullptr);
+    // The same prepared statement: too long, fine, too long
+    for (int s : {0, 1, 0}) {
+        start = s;
+        SQLRETURN rc = SQLExecute(hStmt);
+        if (s) {
+            EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        } else {
+            ASSERT_EQ(rc, SQL_ERROR);
+            EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00");
+        }
+    }
+}
+
+TEST_F(CancelTimeoutTest, StatementAndConnectionWorkAfterATimeout) {
+    SetTimeout(hStmt, 1);
+    ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_EQ(QueryInt(hStmt, "SELECT 1 FROM RDB$DATABASE"), 1);
+        EXPECT_EQ(QueryInt(other, "SELECT 2 FROM RDB$DATABASE"), 2);
+    }
+}
+
+// The limit is for one call. The time an application takes between two calls
+// does not count, and a finished call leaves nothing behind that fires later.
+TEST_F(CancelTimeoutTest, PausesBetweenCallsDoNotCount) {
+    SetTimeout(hStmt, 1);
+    ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, "SELECT FIRST 4 RDB$FIELD_NAME FROM RDB$FIELDS")));
+    int rows = 0;
+    while (SQLFetch(hStmt) == SQL_SUCCESS) {
+        ++rows;
+        if (rows < 3) std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    }
+    EXPECT_EQ(rows, 4) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+}
+
+// The limit has passed while nothing ran. A call of a statement without a limit
+// that runs then must not be stopped.
+TEST_F(CancelTimeoutTest, ExpiredLimitDoesNotStopAnotherStatement) {
+    SetTimeout(hStmt, 1);
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 1 FROM RDB$DATABASE"), 1);
+    auto start = Clock::now();
+    while (Since(start) < 1.6)
+        ASSERT_TRUE(SQL_SUCCEEDED(Exec(other,
+            "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < 200000) DO I = I + 1; END")))
+            << GetOdbcError(SQL_HANDLE_STMT, other);
+}
+
+TEST_F(CancelTimeoutTest, ChangedLimitIsUsed) {
+    SetTimeout(hStmt, 60);
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 1 FROM RDB$DATABASE"), 1);
+    SetTimeout(hStmt, 1);       // sooner than the thread would have looked
+    auto start = Clock::now();
+    ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00");
+    EXPECT_LT(Since(start), 10);
+    SetTimeout(hStmt, 0);       // no limit any more
+    EXPECT_TRUE(SQL_SUCCEEDED(Exec(hStmt,
+        "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < 3000000) DO I = I + 1; END")))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+}
+
+TEST_F(CancelTimeoutTest, CatalogFunctionsWorkWithALimit) {
+    SetTimeout(hStmt, 30);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLTables(hStmt, nullptr, 0, nullptr, 0, (SQLCHAR*)"RDB$DATABASE", SQL_NTS, nullptr, 0)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+}
+
+// ===== SQLCancel =====
+
+TEST_F(CancelTimeoutTest, CancelStopsAnExecution) {
+    CancelLater(hStmt, 300);
+    SQLRETURN rc = Exec(hStmt, ENDLESS_BLOCK);
+    returned = true;
+    ASSERT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    JoinAll();
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 3 FROM RDB$DATABASE"), 3);
+}
+
+TEST_F(CancelTimeoutTest, CancelStopsAFetch) {
+    ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, ENDLESS_SELECT)));
+    CancelLater(hStmt, 300);
+    SQLRETURN rc = SQLFetch(hStmt);
+    returned = true;
+    ASSERT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    JoinAll();
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 3 FROM RDB$DATABASE"), 3);
+}
+
+// SQLCancel comes first although there is a limit: not a timeout
+TEST_F(CancelTimeoutTest, CancelBeforeTheLimitIsNotATimeout) {
+    SetTimeout(hStmt, 30);
+    CancelLater(hStmt, 300);
+    SQLRETURN rc = Exec(hStmt, ENDLESS_BLOCK);
+    returned = true;
+    ASSERT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008");
+}
+
+// Cancelling a statement that does nothing must not stop another one that
+// works on the same connection
+TEST_F(CancelTimeoutTest, CancelLeavesOtherStatementsAlone) {
+    EXPECT_EQ(QueryInt(other, "SELECT 1 FROM RDB$DATABASE"), 1);
+    int cancels = 0;
+    threads.emplace_back([&] {
+        while (!returned) {
+            SQLCancel(other);
+            ++cancels;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    SQLRETURN rc = Exec(hStmt,
+        "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < 5000000) DO I = I + 1; END");
+    returned = true;
+    JoinAll();
+    EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_GT(cancels, 1);
+}
+
+TEST_F(CancelTimeoutTest, CancelOnAnIdleStatementHasNoLaterEffect) {
+    for (int i = 0; i < 20; ++i) {
+        ASSERT_EQ(SQLCancel(hStmt), SQL_SUCCESS);
+        ASSERT_EQ(QueryInt(hStmt, "SELECT 5 FROM RDB$DATABASE"), 5);
+        ASSERT_EQ(SQLCancel(hStmt), SQL_SUCCESS);
+        ASSERT_EQ(QueryInt(other, "SELECT 6 FROM RDB$DATABASE"), 6);
+    }
+}
+
+// Between two fetches: the application asked to stop, so no more rows come
+TEST_F(CancelTimeoutTest, CancelEndsAnOpenCursor) {
+    ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, "SELECT FIRST 10 RDB$FIELD_NAME FROM RDB$FIELDS")));
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    ASSERT_EQ(SQLCancel(hStmt), SQL_SUCCESS);
+    ASSERT_EQ(SQLFetch(hStmt), SQL_ERROR);
+    EXPECT_TRUE(IsCancelled(GetSqlState(SQL_HANDLE_STMT, hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 4 FROM RDB$DATABASE"), 4);
+}
+
+TEST_F(CancelTimeoutTest, CancelledWorkIsUndoneInAutocommitMode) {
+    TempTable table(this, "ODBC_TEST_CANCEL", "ID INTEGER");
+    CancelLater(hStmt, 300);
+    SQLRETURN rc = Exec(hStmt,
+        "EXECUTE BLOCK AS BEGIN INSERT INTO ODBC_TEST_CANCEL VALUES (1); WHILE (1 = 1) DO BEGIN END END");
+    returned = true;
+    ASSERT_EQ(rc, SQL_ERROR);
+    JoinAll();
+    EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CANCEL"), 0);
+}
+
+TEST_F(CancelTimeoutTest, EarlierWorkOfTheTransactionIsKept) {
+    TempTable table(this, "ODBC_TEST_CANCEL", "ID INTEGER");
+    SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, "INSERT INTO ODBC_TEST_CANCEL VALUES (1)")));
+    SetTimeout(hStmt, 1);
+    ASSERT_EQ(Exec(hStmt,
+        "EXECUTE BLOCK AS BEGIN INSERT INTO ODBC_TEST_CANCEL VALUES (2); WHILE (1 = 1) DO BEGIN END END"), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT)));
+    SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0);
+    EXPECT_EQ(QueryInt(other, "SELECT SUM(ID) FROM ODBC_TEST_CANCEL"), 1);
+}
+
+// After SQL_NEED_DATA nothing runs: SQLCancel gives up the execution
+TEST_F(CancelTimeoutTest, CancelGivesUpDataAtExecution) {
+    TempTable table(this, "ODBC_TEST_CANCEL", "ID INTEGER");
+    ReallocStmt();
+    SQLINTEGER id = 0;
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_CANCEL VALUES (?)", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, &ind);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    ASSERT_EQ(SQLCancel(hStmt), SQL_SUCCESS);
+    EXPECT_EQ(SQLParamData(hStmt, &token), SQL_ERROR);
+
+    SQLINTEGER value = 42;
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, &value, 0)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLParamData(hStmt, &token))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(QueryInt(other, "SELECT SUM(ID) FROM ODBC_TEST_CANCEL"), 42);
+    EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CANCEL"), 1);
+}
+
+// SQLCancel at any moment of many short calls: each call succeeds or reports
+// HY008, the timer thread is in use too, and the connection stays usable
+TEST_F(CancelTimeoutTest, CancelAtAnyMoment) {
+    // unixODBC's own SQLCancel clears the statement's messages without a lock, which
+    // is not safe while another thread uses them. So call the driver's function.
+    SQLHSTMT driverStmt = hStmt;
+    CancelFunction driverCancel = DriverCancel(driverStmt);
+    if (!driverCancel) GTEST_SKIP() << "the driver's SQLCancel cannot be reached";
+
+    SetTimeout(hStmt, 30);
+    threads.emplace_back([&] {
+        for (int i = 0; !returned; ++i) {
+            driverCancel(driverStmt);
+            std::this_thread::sleep_for(std::chrono::microseconds(i * 37 % 1500));
+        }
+    });
+    int cancelled = 0, fine = 0;
+    auto start = Clock::now();
+    while (Since(start) < 2) {
+        SQLRETURN rc = Exec(hStmt, "SELECT RDB$FIELD_NAME FROM RDB$FIELDS");
+        while (rc == SQL_SUCCESS) rc = SQLFetch(hStmt);
+        if (rc == SQL_ERROR) {
+            ASSERT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            ++cancelled;
+        } else {
+            ++fine;
+        }
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+    }
+    JoinAll();
+    EXPECT_GT(cancelled, 0);
+    EXPECT_GT(cancelled + fine, 10);
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 8 FROM RDB$DATABASE"), 8);
+    EXPECT_EQ(QueryInt(other, "SELECT 9 FROM RDB$DATABASE"), 9);
+}
+
+// The timer thread ends with its statement
+TEST_F(CancelTimeoutTest, ManyStatementsWithALimit) {
+    for (int i = 0; i < 50; ++i) {
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &stmt)));
+        SetTimeout(stmt, 20);
+        ASSERT_EQ(QueryInt(stmt, "SELECT 1 FROM RDB$DATABASE"), 1);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFreeHandle(SQL_HANDLE_STMT, stmt)));
+    }
+}
