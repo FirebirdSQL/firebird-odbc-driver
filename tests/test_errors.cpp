@@ -231,7 +231,6 @@ TEST_F(ErrorsTest, DivisionByZero) {
 class DiagRowCountTest : public OdbcConnectedTest {};
 
 TEST_F(DiagRowCountTest, RowCountAfterInsert) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     TempTable table(this, "ODBC_TEST_DIAGRC",
         "ID INTEGER NOT NULL PRIMARY KEY, NAME VARCHAR(50)");
     ReallocStmt();
@@ -252,7 +251,6 @@ TEST_F(DiagRowCountTest, RowCountAfterInsert) {
 }
 
 TEST_F(DiagRowCountTest, RowCountAfterUpdate) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     TempTable table(this, "ODBC_TEST_DIAGRC",
         "ID INTEGER NOT NULL PRIMARY KEY, NAME VARCHAR(50)");
     ReallocStmt();
@@ -278,7 +276,6 @@ TEST_F(DiagRowCountTest, RowCountAfterUpdate) {
 }
 
 TEST_F(DiagRowCountTest, RowCountAfterDelete) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     TempTable table(this, "ODBC_TEST_DIAGRC",
         "ID INTEGER NOT NULL PRIMARY KEY");
     ReallocStmt();
@@ -306,7 +303,6 @@ TEST_F(DiagRowCountTest, RowCountAfterDelete) {
 }
 
 TEST_F(DiagRowCountTest, RowCountAfterSelectIsMinusOne) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-2): SQL_DIAG_ROW_COUNT fix";
     // SELECT should set SQL_DIAG_ROW_COUNT to -1 (spec says undefined for SELECTs,
     // but -1 is the conventional value used by drivers to indicate "not applicable")
     SQLRETURN ret = SQLExecDirect(hStmt,
@@ -319,6 +315,128 @@ TEST_F(DiagRowCountTest, RowCountAfterSelectIsMinusOne) {
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
     // For SELECTs, row count is driver-defined; we set it to -1
     EXPECT_EQ(rowCount, -1) << "Expected -1 for SELECT statement";
+}
+
+// SQL_DIAG_ROW_COUNT of the last execution, and what SQLRowCount says
+class DiagRowCountCallsTest : public OdbcConnectedTest {
+protected:
+    static constexpr SQLLEN UNSET = (SQLLEN)0x7777777777777777ULL;
+
+    SQLLEN Diag(SQLSMALLINT field = SQL_DIAG_ROW_COUNT) {
+        SQLLEN value = UNSET;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDiagField(SQL_HANDLE_STMT, hStmt, 0, field, &value, 0, NULL)));
+        return value;
+    }
+    SQLLEN RowCount() {
+        SQLLEN value = UNSET;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLRowCount(hStmt, &value))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        return value;
+    }
+    SQLRETURN Exec(const char* sql) {
+        ReallocStmt();
+        return SQLExecDirect(hStmt, (SQLCHAR*)sql, SQL_NTS);
+    }
+};
+
+TEST_F(DiagRowCountCallsTest, NoRowsAndFailure) {
+    TempTable table(this, "ODBC_TEST_DIAGRC", "ID INTEGER NOT NULL PRIMARY KEY");
+    ASSERT_TRUE(SQL_SUCCEEDED(Exec("INSERT INTO ODBC_TEST_DIAGRC VALUES (1)")));
+    EXPECT_EQ(Diag(), 1);
+    // The same statement again, without a new handle: the count must not stay
+    EXPECT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_DIAGRC VALUES (1)", SQL_NTS), SQL_ERROR);
+    EXPECT_EQ(Diag(), 0);
+    EXPECT_EQ(Exec("DELETE FROM ODBC_TEST_DIAGRC WHERE ID = 99"), SQL_NO_DATA);
+    EXPECT_EQ(Diag(), 0);
+}
+
+TEST_F(DiagRowCountCallsTest, ParameterArray) {
+    TempTable table(this, "ODBC_TEST_DIAGRC", "ID INTEGER NOT NULL PRIMARY KEY");
+    ReallocStmt();
+    SQLINTEGER ids[4] = {1, 2, 3, 2};
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)3, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_DIAGRC VALUES (?)", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids, 0, NULL);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(Diag(), 3);
+    EXPECT_EQ(RowCount(), 3);
+}
+
+// The sets that ran before the driver asked for data count, too
+TEST_F(DiagRowCountCallsTest, ParameterArrayWithDataAtExecution) {
+    TempTable table(this, "ODBC_TEST_DIAGRC", "A VARCHAR(20)");
+    ReallocStmt();
+    char a[4][8] = {"a0", "a1", "a2", "a3"};
+    SQLLEN ind[4] = {SQL_NTS, SQL_NTS, SQL_DATA_AT_EXEC, SQL_NTS};
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)4, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_DIAGRC VALUES (?)", SQL_NTS)));
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, a, sizeof(a[0]), ind);
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPutData(hStmt, (SQLPOINTER)"sent", 4)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLParamData(hStmt, &token))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(Diag(), 4);
+    EXPECT_EQ(RowCount(), 4);
+}
+
+// The count of a procedure with output values is not known: -1, not -1 per set
+TEST_F(DiagRowCountCallsTest, Procedures) {
+    TempTable table(this, "ODBC_TEST_DIAGRC", "ID INTEGER");
+    ExecIgnoreError("DROP PROCEDURE ODBC_TEST_DIAGRC_P");
+    ExecIgnoreError("DROP PROCEDURE ODBC_TEST_DIAGRC_Q");
+    Commit();
+    ExecDirect("CREATE PROCEDURE ODBC_TEST_DIAGRC_P (I INTEGER) AS BEGIN INSERT INTO ODBC_TEST_DIAGRC VALUES (:I); END");
+    ExecDirect("CREATE PROCEDURE ODBC_TEST_DIAGRC_Q (I INTEGER) RETURNS (O INTEGER) AS BEGIN O = I; END");
+    Commit();
+
+    for (const char* sql : {"EXECUTE PROCEDURE ODBC_TEST_DIAGRC_P(?)", "EXECUTE PROCEDURE ODBC_TEST_DIAGRC_Q(?)"}) {
+        for (SQLULEN size : {(SQLULEN)1, (SQLULEN)3}) {
+            SCOPED_TRACE(std::string(sql) + " with sets: " + std::to_string(size));
+            SQLINTEGER ids[3] = {1, 2, 3};
+            ReallocStmt();
+            SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)size, 0);
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)sql, SQL_NTS)));
+            SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids, 0, NULL);
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            SQLLEN diag = Diag();
+            EXPECT_EQ(diag, RowCount());
+            if (strstr(sql, "_Q")) {
+                EXPECT_EQ(diag, -1);
+            }
+        }
+    }
+    ReallocStmt();
+    Commit();
+    ExecIgnoreError("DROP PROCEDURE ODBC_TEST_DIAGRC_P");
+    ExecIgnoreError("DROP PROCEDURE ODBC_TEST_DIAGRC_Q");
+    Commit();
+}
+
+TEST_F(DiagRowCountCallsTest, BulkInsert) {
+    TempTable table(this, "ODBC_TEST_DIAGRC", "ID INTEGER NOT NULL PRIMARY KEY");
+    ReallocStmt();
+    SQLINTEGER ids[3] = {1, 2, 3};
+    SQLLEN ind[3] = {0, 0, 0};
+    SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)3, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT ID FROM ODBC_TEST_DIAGRC", SQL_NTS)));
+    SQLBindCol(hStmt, 1, SQL_C_SLONG, ids, 0, ind);
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBulkOperations(hStmt, SQL_ADD))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(Diag(), 3);
+
+    // The third row is there already: all are taken back
+    ids[0] = 4; ids[1] = 5; ids[2] = 1;
+    EXPECT_EQ(SQLBulkOperations(hStmt, SQL_ADD), SQL_ERROR);
+    EXPECT_EQ(Diag(), 0);
+}
+
+// SQL_DIAG_CURSOR_ROW_COUNT is an SQLLEN field as well
+TEST_F(DiagRowCountCallsTest, CursorRowCountFillsTheWholeField) {
+    ReallocStmt();
+    SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_STATIC, 0);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt,
+        (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE UNION ALL SELECT 2 FROM RDB$DATABASE", SQL_NTS)));
+    EXPECT_EQ(Diag(SQL_DIAG_CURSOR_ROW_COUNT), 2);
 }
 
 // ===== OC-5: returnStringInfo truncation reports full length =====
