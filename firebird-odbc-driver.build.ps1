@@ -103,6 +103,8 @@ task build-test-databases {
 	$envPath = if ($FirebirdBranch) { "$TestRoot/snapshot-$FirebirdBranch" } else { "$TestRoot/fb$($fbVersion -replace '\.','')" }
 	$dbPathUtf8 = "$TestRoot/TEST.FB50.FDB"
 	$dbPathIso = "$TestRoot/TEST-ISO.FB50.FDB"
+	$dbPathWin = "$TestRoot/TEST-WIN1252.FB50.FDB"
+	$dbPathNone = "$TestRoot/TEST-NONE.FB50.FDB"
 
 	if ($IsLinuxOS) {
 		exec { sudo mkdir -p '/fbodbc-tests' }
@@ -160,6 +162,12 @@ task build-test-databases {
 	New-FirebirdDatabase -Database $dbPathIso -Environment $fb -Charset ISO8859_1 -Force
 	print Green "ISO8859_1 database created: $dbPathIso"
 
+	New-FirebirdDatabase -Database $dbPathWin -Environment $fb -Charset WIN1252 -Force
+	print Green "WIN1252 database created: $dbPathWin"
+
+	New-FirebirdDatabase -Database $dbPathNone -Environment $fb -Charset NONE -Force
+	print Green "NONE database created: $dbPathNone"
+
 	# Determine client library path
 	if ($IsWindowsOS) {
 		$script:ClientPath = (Resolve-Path (Join-Path $fb.Path 'fbclient.dll')).Path
@@ -204,10 +212,16 @@ task test build, build-test-databases, install, {
 	)
 	$charsetFilter = ($charsetSensitiveSuites | ForEach-Object { "$_.*" }) -join ':'
 
+	# Without a filter, a configuration runs the full suite. Valgrind is about 20 times
+	# slower, there the other character sets only run the suites that depend on them.
+	$otherFilter = if ($Sanitizer -eq 'Valgrind') { $charsetFilter } else { '*' }
+
 	$testConfigs = @(
 		@{ Database = "$TestRoot/TEST.FB50.FDB";     Charset = 'UTF8';      Label = 'UTF8 database, UTF8 charset';          Filter = $null }
-		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'ISO8859_1'; Label = 'ISO8859_1 database, ISO8859_1 charset'; Filter = $charsetFilter }
+		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'ISO8859_1'; Label = 'ISO8859_1 database, ISO8859_1 charset'; Filter = $otherFilter }
 		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'UTF8';      Label = 'ISO8859_1 database, UTF8 charset';      Filter = $charsetFilter }
+		@{ Database = "$TestRoot/TEST-WIN1252.FB50.FDB"; Charset = 'WIN1252'; Label = 'WIN1252 database, WIN1252 charset'; Filter = $otherFilter }
+		@{ Database = "$TestRoot/TEST-NONE.FB50.FDB"; Charset = 'NONE';     Label = 'NONE database, NONE charset';          Filter = $otherFilter }
 	)
 
 	$passed = 0
@@ -246,7 +260,7 @@ task test build, build-test-databases, install, {
 				Pop-Location
 			}
 		} elseif ($cfg.Filter) {
-			# Run only charset-sensitive suites for non-default configurations
+			# In one process, which is much faster than CTest with a process for each test
 			print Cyan "    Filter: $($cfg.Filter)"
 			exec { & $testExe --gtest_filter=$($cfg.Filter) }
 		} else {
