@@ -97,6 +97,7 @@ public:
 
 	void Lock();
 	void UnLock();
+	void resetConnectParameters();
 
 #ifdef _WINDOWS
 #if _MSC_VER > 1000
@@ -118,7 +119,8 @@ public:
 	UserEvents	*userEvents;
 	bool		connected;
 	bool		safeThread;
-	int			connectionTimeout;
+	int			connectionTimeout;	// for this connection, from TIMEOUT or loginTimeout
+	int			loginTimeout;		// SQL_ATTR_LOGIN_TIMEOUT
 	JString		dsn;
 	JString		description;
 	JString		filedsn;

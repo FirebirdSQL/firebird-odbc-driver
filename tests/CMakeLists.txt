@@ -80,6 +80,7 @@ add_executable(firebird_odbc_tests
     test_silent_data_loss.cpp
     test_cancel_timeout.cpp
     test_lock_timeout.cpp
+    test_reconnect.cpp
     test_octet_length.cpp
     test_bindcol.cpp
     test_descrec.cpp
