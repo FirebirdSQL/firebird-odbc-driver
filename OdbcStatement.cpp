@@ -379,6 +379,7 @@ inline StatementMetaData* OdbcStatement::getStatementMetaDataIRD()
 
 inline void OdbcStatement::clearErrors()
 {
+	sqlDiagRowCount = 0;	// also without messages: a call that affects no rows
 	if ( infoPosted )
 		OdbcObject::clearErrors();
 }
@@ -1473,6 +1474,7 @@ SQLRETURN OdbcStatement::sqlBulkOperations( int operation )
 				*this << bulkInsert;
 
 			bulkInsert->statement->rollbackLocal();
+			sqlDiagRowCount = 0;	// no row is left
 		}
 
 		postError(state, ex);
@@ -1572,6 +1574,8 @@ SQLRETURN OdbcStatement::sqlBulkOperations( int operation )
 
 			if ( connection->autoCommit )
 				bulkInsert->statement->commitLocal();
+
+			sqlDiagRowCount = bulkInsert->sqlDiagRowCount;
 
 			if ( bulkInsert->infoPosted )
 				*this << bulkInsert;
@@ -3261,6 +3265,7 @@ SQLRETURN OdbcStatement::executeStatement()
 		return ret;
 
 	statement->executeStatement();
+	sqlDiagRowCount = statement->getUpdateCount();	// -1 for a query
 
 	if ( statement->isActiveSelectForUpdate() || setPreCursorName )
 		statement->setCursorName(cursorName);
@@ -3334,6 +3339,9 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 				statusPtr[n] = SQL_PARAM_UNUSED;
 	}
 
+	// SQLParamData has cleared the field: count the sets done before it, too
+	sqlDiagRowCount = updateCountParamArray;
+
 	while ( rowNumberParamArray < nCountRow )
 	{
 		if ( !resume && operationPtr && operationPtr[rowNumberParamArray] == SQL_PARAM_IGNORE )
@@ -3387,7 +3395,9 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 		}
 
 		isProcedureSetDone = isProcedureArray;
-		updateCountParamArray += statement->getUpdateCount();
+		const int updateCount = statement->getUpdateCount();
+		updateCountParamArray += updateCount;
+		sqlDiagRowCount = updateCount >= 0 ? updateCountParamArray : -1;	// -1: not known, as in SQLRowCount
 
 		if ( statusPtr )
 			statusPtr[rowNumberParamArray] = ret == SQL_SUCCESS_WITH_INFO ? SQL_PARAM_SUCCESS_WITH_INFO : SQL_PARAM_SUCCESS;
@@ -3420,6 +3430,7 @@ SQLRETURN OdbcStatement::executeProcedure()
 	if ( (ret = executeProcedureParamSet( ret ), ret) && ret != SQL_SUCCESS_WITH_INFO )
 		return ret;
 
+	sqlDiagRowCount = statement->getUpdateCount();
 	setProcedureResultSet();
 	return ret;
 }
