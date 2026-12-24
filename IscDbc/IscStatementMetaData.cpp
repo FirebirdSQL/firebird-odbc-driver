@@ -215,6 +215,11 @@ WideCodec IscStatementMetaData::getCodec( int index )
 	return WideCodec( charsetCode );
 }
 
+int IscStatementMetaData::getOctetLength( int index )
+{
+	return sqlda->getOctetLength( index );
+}
+
 int IscStatementMetaData::objectVersion()
 {
 	return STATEMENTMETADATA_VERSION;

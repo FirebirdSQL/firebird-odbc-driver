@@ -63,6 +63,7 @@ public:
 	virtual void getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar *& ptHeadSqlVar);
 	virtual void createBlobDataTransfer(int index, Blob *& ptDataBlob);
 	virtual WideCodec getCodec( int index );
+	virtual int getOctetLength( int index );
 
 	IscStatementMetaData(IscStatement *stmt, Sqlda *ptSqlda);
 

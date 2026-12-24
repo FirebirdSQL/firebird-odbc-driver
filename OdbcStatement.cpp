@@ -4395,14 +4395,17 @@ SQLRETURN OdbcStatement::sqlColAttribute( int column, int fieldId, SQLPOINTER at
 			value = OdbcDesc::datetimeIntervalCodeOf( metaData->getColumnType (column, realSqlType) );
 			break;
 
-		case SQL_COLUMN_LENGTH:
+		case SQL_COLUMN_LENGTH:		// bytes, SQL_DESC_LENGTH is characters
+		case SQL_DESC_OCTET_LENGTH:
+			value = metaData->getOctetLength (column);
+			break;
+
 		case SQL_DESC_LENGTH:
 			value = metaData->getColumnDisplaySize (column);
 			break;
 
 		case SQL_COLUMN_PRECISION:
 		case SQL_DESC_PRECISION:
-		case SQL_DESC_OCTET_LENGTH:
 			value = metaData->getPrecision (column);
 			break;
 

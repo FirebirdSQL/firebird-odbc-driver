@@ -4,6 +4,7 @@
 #include <windows.h>
 #endif
 #include <gtest/gtest.h>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -124,6 +125,32 @@ TEST(WideCodecTest, CountCharacters) {
 #ifndef _WIN32      // there, the code page of the system decides
     EXPECT_EQ(WideCodec(findCharsetsCode("GBK")).countCharacters("\xD6\xD0\xCE\xC4 a", 6), 4u);
 #endif
+}
+
+TEST(WideCodecTest, BytesOfCharacters) {
+    const WideCodec utf8(UTF8);
+    const std::string text = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80z";
+    const size_t ends[] = {0, 1, 3, 6, 10, 11, 11, 11};
+    for (size_t n = 0; n < 8; ++n) EXPECT_EQ(utf8.bytesOfCharacters(text.data(), text.size(), n), ends[n]) << n;
+    EXPECT_EQ(utf8.bytesOfCharacters(text.data(), 5, 3), 5u);              // ends within the third
+    EXPECT_EQ(utf8.bytesOfCharacters("a\x82\xAC", 3, 1), 1u);              // the rest of a character that was cut
+    EXPECT_EQ(utf8.bytesOfCharacters("", 0, 0), 0u);
+    EXPECT_EQ(WideCodec(findCharsetsCode("WIN1252")).bytesOfCharacters("\xE9\x80 ", 3, 2), 2u);
+    // Characters of one, two and four bytes, on Windows with any code page of the system
+    const struct { const char* name; const char* text; std::vector<size_t> ends; } others[] = {
+        {"GBK", "\xD6\xD0\xCE\xC4 a", {0, 2, 4, 5, 6, 6}},
+        {"GB_2312", "\xB0\xA1z", {0, 2, 3, 3}},
+        {"BIG_5", "\xA4\x40\xA4\x40", {0, 2, 4, 4}},           // the second byte can be ASCII
+        {"KSC_5601", "a\xB0\xA1", {0, 1, 3, 3}},
+        {"EUCJ_0208", "\xA4\xA2\x8E\xB1", {0, 2, 4}},
+        {"SJIS_0208", "\x82\xA0\xB1\x83\x5C", {0, 2, 3, 5}},   // B1 is a character of one byte
+        {"CP943C", "\xB1\xFA\x40", {0, 1, 3}},
+        {"GB18030", "\x81\x30\x81\x30\xD6\xD0z", {0, 4, 6, 7}},
+        {"ISO8859_1", "\xE9\xE9", {0, 1, 2}},
+    };
+    for (const auto& c : others)
+        for (size_t n = 0; n < c.ends.size(); ++n)
+            EXPECT_EQ(WideCodec(findCharsetsCode(c.name)).bytesOfCharacters(c.text, strlen(c.text), n), c.ends[n]) << c.name << " " << n;
 }
 
 TEST(WideCodecTest, WideLength) {
