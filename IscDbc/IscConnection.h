@@ -25,6 +25,7 @@
 #if !defined(_ISCCONNECTION_H_)
 #define _ISCCONNECTION_H_
 
+#include <mutex>
 #include "Connection.h"
 #include "LinkedList.h"
 #include "JString.h"	// Added by ClassView
@@ -136,6 +137,24 @@ public:
 	//virtual void freeHTML (const char *html);
 	virtual Blob* genHTML (Properties *context, int genHeaders);
 	virtual bool isConnected();
+	virtual bool cancelOperation();
+	virtual void absorbCancel();
+
+	// Ending a transaction and closing a cursor must not be interrupted
+	class Uninterruptible
+	{
+	public:
+		explicit Uninterruptible( IscConnection * connect );
+		~Uninterruptible();
+		Uninterruptible( const Uninterruptible& ) = delete;
+		Uninterruptible& operator=( const Uninterruptible& ) = delete;
+	private:
+		IscConnection * connection;
+	};
+
+	std::mutex	cancelMutex;		// guards the two members below
+	int			uninterruptible = 0;
+	bool		cancelSent = false;	// and perhaps not noticed by the server yet
 	InternalStatement* createInternalStatement();
 	bool getCountInputParamFromProcedure ( const char* procedureName, int &numIn, int &numOut, bool &canSelect );
 	int buildParamProcedure ( char *& string, int numInputParam );

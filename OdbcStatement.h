@@ -32,6 +32,11 @@
 #define _ODBCSTATEMENT_H_
 
 #include "OdbcObject.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 namespace OdbcJdbcLibrary {
 
@@ -174,7 +179,7 @@ public:
 	bool				isRegistrationOutParameter;
     int                 parameterNeedData;
 	bool				eof;
-	bool				cancel;
+	std::atomic<bool>	cancel;				// SQLCancel was called: no more rows
 	int					countFetched;
 	enFetchType			enFetch;
 	JString				cursorName;
@@ -208,6 +213,45 @@ public:
 	int					forwardRowsFetched;	// rows read from a forward-only cursor, for maxRows
 	int limitRowCount( int count ) { return maxRows > 0 && count > maxRows ? maxRows : count; }
 	int					maxLength;
+
+	// A call that can wait for the server. SQLCancel and SQL_ATTR_QUERY_TIMEOUT
+	// interrupt the connection only while such a call of this statement runs, so
+	// they never stop what another statement does on the same connection.
+	class ServerCall
+	{
+	public:
+		explicit ServerCall( OdbcStatement * stmt ) : statement( stmt ) { statement->beginServerCall(); }
+		~ServerCall() { statement->endServerCall(); }
+		ServerCall( const ServerCall& ) = delete;
+		ServerCall& operator=( const ServerCall& ) = delete;
+	private:
+		OdbcStatement * statement;
+	};
+
+	using OdbcObject::postError;
+	OdbcError* postError( const char *sqlState, const SQLException &exception );
+
+private:
+	typedef std::chrono::steady_clock Clock;
+
+	void beginServerCall();
+	void endServerCall();
+	bool interruptCall( std::unique_lock<std::mutex>& lock );
+	void watchQueryTimeout();
+	void stopWatchdog();
+
+	std::mutex				callMutex;		// guards the members below
+	int						callDepth;		// calls can be nested, as in SQLExecDirect
+	unsigned				callNumber;
+	bool					callTimedOut;
+	SQLULEN					queryTimeout;	// seconds, 0 is no limit
+	Clock::time_point		callDeadline;	// of the current call if there is a limit
+	bool					callHasDeadline;
+	std::thread				watchdog;		// started with the first call that has a limit
+	std::condition_variable	watchdogWakeUp;
+	bool					watchdogIdle;	// waits for a call, not for a deadline
+	Clock::time_point		watchdogWakesAt;
+	bool					watchdogStop;
 };
 
 }; // end namespace OdbcJdbcLibrary
