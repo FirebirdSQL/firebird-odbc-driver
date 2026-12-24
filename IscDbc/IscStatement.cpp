@@ -325,6 +325,9 @@ ITransaction* IscStatement::startTransaction()
 			return tr->transactionHandle;
 	}
 
+	if ( !connection->databaseHandle )
+		throw SQLEXCEPTION( CONNECTION_ERROR, "There is no database, the connection dropped it" );
+
 	IUtil* utl    = connection->GDS->_master->getUtilInterface();
 	IXpbBuilder* tpb = nullptr;
 	ThrowStatusWrapper status( connection->GDS->_status );

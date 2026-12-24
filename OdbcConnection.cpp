@@ -304,10 +304,8 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 {
 	env					= parent;
 	connected			= false;
-	safeThread			= true;
 	levelBrowseConnect	= 0;
-	databaseAccess		= OPEN_DB;
-	connectionTimeout	= 0;
+	loginTimeout		= 0;
 	connection			= NULL;
 	statements			= NULL;
 	descriptors			= NULL;
@@ -318,17 +316,9 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 	statementNumber		= 0;
 	accessMode			= SQL_MODE_READ_WRITE;
 	transactionIsolation = SQL_TXN_READ_COMMITTED; //suggested by CGA.
-	optTpb				= 0;
-	defOptions			= 0;
-	dialect3			= true;
-	quotedIdentifier	= true;
-	sensitiveIdentifier  = false;
-	autoQuotedIdentifier = false;
 	userEventsInterfase	= NULL;
 	charsetCode			= 0; // NONE
-	enableCompatBind    = true;
-	setCompatBindStr    = NULL;
-	enableWireCompression = false;
+	resetConnectParameters();
 
 #ifdef _WINDOWS
 #if _MSC_VER > 1000
@@ -338,6 +328,40 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 
 }
 
+// Everything that a connection string or a data source can set. The handle can be used for
+// another connection after SQLDisconnect, and the driver manager of Windows does that when
+// the application does. Attributes set with SQLSetConnectAttr stay.
+void OdbcConnection::resetConnectParameters()
+{
+	dsn						= "";
+	description				= "";
+	filedsn					= "";
+	savedsn					= "";
+	databaseName			= "";
+	databaseServerName		= "";
+	databaseAccess			= OPEN_DB;
+	client					= "";
+	account					= "";
+	password				= "";
+	role					= "";
+	charset					= "";
+	jdbcDriver				= "";
+	pageSize				= "";
+	setCompatBindStr		= "";
+	useSchemaIdentifier		= "";
+	useLockTimeoutWaitTransactions = "";
+	connectionTimeout		= loginTimeout;
+	optTpb					= 0;
+	defOptions				= 0;
+	safeThread				= true;
+	dialect3				= true;
+	quotedIdentifier		= true;
+	sensitiveIdentifier		= false;
+	autoQuotedIdentifier	= false;
+	enableCompatBind		= true;
+	enableWireCompression	= false;
+}
+
 OdbcConnection::~OdbcConnection()
 {
 	releaseObjects();	
@@ -345,11 +369,14 @@ OdbcConnection::~OdbcConnection()
 
 void OdbcConnection::releaseObjects()
 {
+	// SQLDisconnect and the destructor both come here
 	if ( userEvents )
 		userEvents->release();
+	userEvents = NULL;
 
 	if ( userEventsInterfase )
 		delete userEventsInterfase;
+	userEventsInterfase = NULL;
 
 	while ( statements )
 	{
@@ -425,7 +452,7 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 		break;
 
 	case SQL_ATTR_LOGIN_TIMEOUT:
-		connectionTimeout = (intptr_t) value;
+		loginTimeout = (intptr_t) value;
 		break;
 
 	case SQL_ATTR_AUTOCOMMIT:
@@ -507,6 +534,8 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 			return sqlReturn (SQL_ERROR, "HY092", "Invalid attribute/option identifier");
 		break;
 	}
+
+	resetConnectParameters();
 
 	int length = stringLength (connectString, connectStringLength);
 	const char *end = (const char*) connectString + length;
@@ -809,6 +838,9 @@ SQLRETURN OdbcConnection::sqlBrowseConnect(SQLCHAR * inConnectionString, SQLSMAL
 	if (stringLength1 < 0 && stringLength1 != SQL_NTS)
 		return sqlReturn (SQL_ERROR, "HY090", "Invalid string or buffer length");
 
+	if ( !levelBrowseConnect )		// not the answer to an earlier call
+		resetConnectParameters();
+
 	int length = stringLength (inConnectionString, stringLength1);
 	const char *end = (const char*) inConnectionString + length;
 	JString driver = DRIVER_FULL_NAME;
@@ -992,6 +1024,7 @@ SQLRETURN OdbcConnection::sqlBrowseConnect(SQLCHAR * inConnectionString, SQLSMAL
 		return SQL_NEED_DATA;
 	else
 	{
+		levelBrowseConnect = 0;		// whether it succeeds or not
 		SQLRETURN ret = connect (jdbcDriver, databaseName, account, password, role, charset);
 
 		if (ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO)
@@ -1151,6 +1184,10 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 
 	if (connection->getTransactionPending())
 		return sqlReturn (SQL_ERROR, "25000", "Invalid transaction state");
+
+	// The next connection string is not in the character set of this connection
+	charsetCode = 0;
+	codec = WideCodec();
 
 	auto handle_error = [&](const char* state, auto& ex) ->  SQLRETURN
 	{
@@ -1643,11 +1680,10 @@ SQLRETURN OdbcConnection::sqlConnect(const SQLCHAR *dataSetName, int dsnLength, 
 		return length < 0 ? JString( (const char*)string ) : JString( (const char*)string, length );
 	};
 
+	resetConnectParameters();
 	dsn = toString( dataSetName, dsnLength );
 	account = toString( uid, uidLength );
 	password = toString( passwd, passwdLength );
-	role = "";
-	charset = "";
 	expandConnectParameters();
 	SQLRETURN ret = connect (jdbcDriver, databaseName, account, password, role, charset);
 
