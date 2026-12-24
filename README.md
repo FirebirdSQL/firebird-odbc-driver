@@ -38,7 +38,7 @@ Download the latest release from the [GitHub Releases](https://github.com/Firebi
 |-----------|---------|-------------|--------|---------|
 | **DSN** | - | Data source name | Any valid DSN | (none) |
 | **CHARSET** | - | Character set for connection | `UTF8`, `WIN1252`, `ISO8859_1`, etc. | `NONE` |
-| **CLIENT** | - | Path to Firebird client library | Full path to fbclient.dll/so | (auto-detect) |
+| **CLIENT** | - | Path to Firebird client library | Absolute path, library name, or relative path (looked for next to the application first) | (auto-detect) |
 | **DIALECT** | - | SQL dialect | `1` or `3` | `3` |
 | **READONLY** | - | Read-only transaction mode | `Y` or `N` | `N` |
 | **NOWAIT** | - | No-wait lock resolution | `Y` or `N` | `N` |
@@ -64,6 +64,15 @@ Specifies the database location. Supports multiple formats:
 - **TCP/IP with IP**: `192.168.1.100:/path/to/db.fdb`
 - **Custom port**: `servername/3051:/path/to/db.fdb`
 - **Alias**: `myalias` (defined in Firebird's `databases.conf`)
+
+#### CLIENT
+Names the Firebird client library to load:
+
+- **Absolute path** (recommended): `C:\Firebird\fbclient.dll` or `/opt/firebird/lib/libfbclient.so`
+- **Library name**: searched for by the operating system
+- **Relative path**: looked for in the folder of the application first. If it is not there, it is loaded as written, which can find it in the current directory.
+
+The library runs inside the application, so do not accept connection strings or file DSNs from untrusted sources.
 
 #### CHARSET
 Sets the character encoding for the connection. Common values:
