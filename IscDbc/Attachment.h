@@ -47,7 +47,6 @@ public:
 	int release();
 	void addRef();
 	void loadClientLiblary( Properties *properties );
-	bool isFirebirdVer2_0(){ return majorFb == 2; }
 	void createDatabase(const char *dbName, Properties *properties);
 	void openDatabase(const char * dbName, Properties * properties);
 	Attachment();

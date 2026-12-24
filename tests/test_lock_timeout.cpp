@@ -453,3 +453,72 @@ TEST_F(LockTimeoutTest, LocalTransactionZeroTimeoutWaitsUntilReleased) {
         RunWaitThenRelease(holder, stmt, waitMs, 5000);
     ExpectWaitedThenSucceeded(result, waitMs);
 }
+
+// NOWAIT is stronger than LOCKTIMEOUT.
+TEST_F(LockTimeoutTest, ConnectionNowaitIgnoresLockTimeout) {
+    SQLHDBC holder = SQL_NULL_HDBC;
+    ASSERT_TRUE(BeginHold(holder));
+
+    SQLHDBC contender = SQL_NULL_HDBC;
+    SQLHSTMT stmt = SQL_NULL_HSTMT;
+    ASSERT_TRUE(OpenContender("NOWAIT=Y;LOCKTIMEOUT=30", nullptr, contender, stmt));
+
+    ContentionResult result = RunContendedUpdate(holder, stmt, 3000);
+    ExpectNowaitFailed(result);
+}
+
+// The server refuses limits that are negative or above 32767 seconds. Data
+// sources can contain them, as LOCKTIMEOUT had no effect for a long time.
+TEST_F(LockTimeoutTest, ConnectionLimitsOutOfRangeStillWork) {
+    for (const char* limit : {"-1", "32767", "32768", "100000", "99999999999", "x"}) {
+        SCOPED_TRACE(limit);
+        SQLHDBC dbc = SQL_NULL_HDBC;
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        ASSERT_TRUE(OpenContender(std::string("LOCKTIMEOUT=") + limit, nullptr, dbc, stmt));
+        ExecOutcome update = ExecDirectTimed(stmt, kBlockedUpdate);
+        EXPECT_TRUE(update.Succeeded()) << update.message;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK)));
+    }
+}
+
+TEST_F(LockTimeoutTest, SetTransactionChecksItsLimit) {
+    SQLHDBC dbc = SQL_NULL_HDBC;
+    SQLHSTMT stmt = SQL_NULL_HSTMT;
+    ASSERT_TRUE(OpenContender("", nullptr, dbc, stmt));
+    EXPECT_FALSE(ExecDirectTimed(stmt, "SET TRANSACTION LOCAL WAIT LOCK TIMEOUT 32768").Succeeded());
+
+    ExecOutcome set = ExecDirectTimed(
+        stmt, "SET TRANSACTION LOCAL WAIT LOCK TIMEOUT 32767 ISOLATION LEVEL READ COMMITTED RECORD_VERSION");
+    EXPECT_TRUE(set.Succeeded()) << set.message;
+    ExecOutcome update = ExecDirectTimed(stmt, kBlockedUpdate);
+    EXPECT_TRUE(update.Succeeded()) << update.message;
+}
+
+// Only the statement fails: the transaction keeps its work and can go on.
+TEST_F(LockTimeoutTest, TransactionGoesOnAfterATimeout) {
+    SQLHDBC holder = SQL_NULL_HDBC;
+    ASSERT_TRUE(BeginHold(holder));
+
+    SQLHDBC contender = SQL_NULL_HDBC;
+    SQLHSTMT stmt = SQL_NULL_HSTMT;
+    ASSERT_TRUE(OpenContender("LOCKTIMEOUT=1", nullptr, contender, stmt));
+    ExecOutcome before = ExecDirectTimed(stmt, "INSERT INTO ODBC_TEST_LOCK_TIMEOUT VALUES (2, 'before')");
+    ASSERT_TRUE(before.Succeeded()) << before.message;
+
+    ContentionResult blocked = RunContendedUpdate(holder, stmt, 6000);
+    EXPECT_FALSE(blocked.forcedRelease);
+    EXPECT_TRUE(IsLockDiagnostic(blocked.outcome)) << blocked.outcome.state << " " << blocked.outcome.message;
+
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_DBC, holder, SQL_ROLLBACK)));
+    ExecOutcome again = ExecDirectTimed(stmt, kBlockedUpdate);
+    EXPECT_TRUE(again.Succeeded()) << again.message;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_DBC, contender, SQL_COMMIT)));
+
+    SQLHSTMT count = AllocStatement(holder);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(
+        count, (SQLCHAR*)"SELECT COUNT(*) FROM ODBC_TEST_LOCK_TIMEOUT WHERE VAL IN ('before', 'contender')", SQL_NTS)));
+    ASSERT_EQ(SQLFetch(count), SQL_SUCCESS);
+    SQLINTEGER rows = 0;
+    ASSERT_EQ(SQLGetData(count, 1, SQL_C_SLONG, &rows, 0, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(rows, 2);
+}

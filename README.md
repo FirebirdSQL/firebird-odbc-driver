@@ -73,7 +73,7 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | **SENSITIVE** | SENSITIVEIDENTIFIER | Case-sensitive identifiers | `Y` or `N` | `N` |
 | **AUTOQUOTED** | AUTOQUOTEDIDENTIFIER | Auto-quote identifiers | `Y` or `N` | `N` |
 | **USESCHEMA** | USESCHEMAIDENTIFIER | Schema handling mode | `0`, `1`, `2` | `0` |
-| **LOCKTIMEOUT** | - | Lock timeout for transactions | Integer (seconds) | (none) |
+| **LOCKTIMEOUT** | - | How long a transaction waits for a lock before the statement fails with SQLSTATE `40001`. Not used with `NOWAIT=Y` | Seconds, up to 32767 | `0` (no limit) |
 | **SAFETHREAD** | - | Thread-safe operations | `Y` or `N` | `Y` |
 | **PAGESIZE** | - | Database page size (creation only) | `4096`, `8192`, `16384` | `8192` |
 | **ENABLECOMPATBIND** | - | Enable compatible bindings | `Y` or `N` | `Y` |

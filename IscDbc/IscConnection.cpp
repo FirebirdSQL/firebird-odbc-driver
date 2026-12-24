@@ -931,6 +931,8 @@ int IscConnection::buildParamTransaction( char *& string, char boolDeclare )
 
 				*end = '\0';
 				node.lockTimeout = atoi( buffer );
+				if ( node.lockTimeout > 32767 )
+					throw SQLEXCEPTION( SYNTAX_ERROR, "LOCK TIMEOUT must not be greater than 32767" );
 			}
 			continue;
 		}
