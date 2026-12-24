@@ -262,7 +262,13 @@ task test build, build-test-databases, install, {
 		} elseif ($cfg.Filter) {
 			# In one process, which is much faster than CTest with a process for each test
 			print Cyan "    Filter: $($cfg.Filter)"
-			exec { & $testExe --gtest_filter=$($cfg.Filter) }
+			# Some tests look for the driver relative to the working directory.
+			Push-Location (Join-Path $BuildDir 'tests')
+			try {
+				exec { & $testExe --gtest_filter=$($cfg.Filter) }
+			} finally {
+				Pop-Location
+			}
 		} else {
 			# Run full suite for the primary (UTF8) configuration
 			exec { ctest --test-dir $BuildDir -C $Configuration --output-on-failure }

@@ -143,8 +143,13 @@ TEST_F(BatchArrayTest, TextsOfDifferentLengths) {
     EXPECT_EQ(processed, 7u);
     EXPECT_EQ(RowCount(), 7);
     // The bytes of the sixth text are two characters in UTF8 and five in most other character sets
-    const std::string length = ReadAll("SELECT CHAR_LENGTH(CAST('\xC3\xA9\xE2\x82\xAC' AS VARCHAR(50))) FROM RDB$DATABASE");
-    ASSERT_FALSE(length.empty());
+    std::string charset = ReadAll("SELECT TRIM(C.RDB$CHARACTER_SET_NAME) FROM MON$ATTACHMENTS A JOIN RDB$CHARACTER_SETS C "
+                                  "ON C.RDB$CHARACTER_SET_ID = A.MON$CHARACTER_SET_ID WHERE A.MON$ATTACHMENT_ID = CURRENT_CONNECTION");
+    ASSERT_GT(charset.size(), 1u);
+    charset.pop_back();
+    const std::string length = ReadAll(("SELECT CHAR_LENGTH(CAST(CAST(x'C3A9E282AC' AS VARCHAR(5) CHARACTER SET " + charset +
+                                        ") AS VARCHAR(50))) FROM RDB$DATABASE").c_str());
+    ASSERT_GT(length.size(), 1u);
     EXPECT_EQ(ReadAll("SELECT ID, CHAR_LENGTH(T), T FROM ODBC_TEST_BATCH ORDER BY ID"),
               "1|null|null;2|0|;3|1|a;4|10|trailing  ;5|34|a much longer text than the others;"
               "6|" + length.substr(0, length.size() - 1) + "|\xC3\xA9\xE2\x82\xAC;7|1|z;");
