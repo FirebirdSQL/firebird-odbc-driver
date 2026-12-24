@@ -137,6 +137,13 @@ With Firebird 4 and later, client and server, the driver sends the sets of a par
 
 Arrays with BLOB or array columns, with data-at-execution parameters, with `RETURNING`, and for stored procedures are executed set by set.
 
+### Cancelling and time limits
+
+- `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected.
+- `SQL_ATTR_QUERY_TIMEOUT` limits, in seconds, how long a single call such as `SQLExecute` or `SQLFetch` may take. A call that takes longer returns `HYT00`. Time that the application spends between two calls doesn't count. The default is 0, no limit.
+
+The transaction stays usable in both cases. With autocommit off, commit or roll back what was done before.
+
 ## Build from sources
 
 ### Prerequisites

@@ -149,6 +149,7 @@ IscStatement::~IscStatement()
 
 void IscStatement::rollbackLocal()
 {
+	IscConnection::Uninterruptible protect( connection );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -173,6 +174,7 @@ void IscStatement::rollbackLocal()
 
 void IscStatement::commitLocal()
 {
+	IscConnection::Uninterruptible protect( connection );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -481,7 +483,7 @@ int	IscStatement::getQueryTimeout()
 
 void IscStatement::cancel()
 {
-	NOT_YET_IMPLEMENTED;
+	connection->cancelOperation();
 }
 
 ResultList* IscStatement::search(const char * searchString)
@@ -1262,6 +1264,7 @@ void IscStatement::freeStatementHandle()
 {
 	if ( connection && statementHandle )
 	{
+		IscConnection::Uninterruptible protect( connection );
 		ThrowStatusWrapper status( connection->GDS->_status );
 		try {
 			statementHandle->free( &status );
@@ -1279,6 +1282,8 @@ void IscStatement::freeStatementHandle()
 void IscStatement::closeFbResultSet()
 {
 	if( !fbResultSet ) return;
+
+	IscConnection::Uninterruptible protect( connection );
 
 	ThrowStatusWrapper status( connection->GDS->_status );
 	try {

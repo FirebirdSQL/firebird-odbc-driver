@@ -223,6 +223,8 @@ public:
 //}}} specification jdbc
 
 	virtual bool		isConnected() = 0;
+	virtual bool		cancelOperation() = 0;	// may be called from any thread; false: not now
+	virtual void		absorbCancel() = 0;		// a cancel that came too late stops nothing else
 	virtual void		prepareTransaction() = 0;
 	virtual void		commitAuto() = 0;
 	virtual void		rollbackAuto() = 0;
