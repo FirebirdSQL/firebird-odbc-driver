@@ -26,6 +26,8 @@
 #include "stdio.h"
 #include <stdlib.h>
 #include <ctype.h>
+#include <limits.h>
+#include <string>
 
 #include "IscDbc.h"
 #include "IscArray.h"
@@ -37,8 +39,6 @@
 #define SET_INFO_FROM_SUBTYPE( a, b, c ) arrSubTypeElement == 1 ? (a) :  arrSubTypeElement == 2 ? (b) : (c)
 
 using namespace Firebird;
-
-#include <string>
 
 namespace IscDbcLibrary {
 
@@ -58,14 +58,20 @@ void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation,
 	    !connection->GDS->_array_lookup_bounds(statusVector, &dbHandle, &transactionHandle,
 						(char*)nameRelation, (char*)nameFields, &arrDesc) )
 	{
-		arrCountElement = 1;
+		// Counted in 64 bits, and never past INT_MAX: see checkBufData()
+		long long count = 1;
 		for(int i = 0; i < arrDesc.array_desc_dimensions; i++)
-			arrCountElement = arrCountElement *	(arrDesc.array_desc_bounds[i].array_bound_upper -
-					arrDesc.array_desc_bounds[i].array_bound_lower + 1);
+		{
+			count *= (long long)arrDesc.array_desc_bounds[i].array_bound_upper -
+					arrDesc.array_desc_bounds[i].array_bound_lower + 1;
+			if ( count > INT_MAX )
+				count = INT_MAX;
+		}
+		arrCountElement = (int)count;
 
 // Examples array long: 1,2,3,4 to string '{1,2,3,4}' octetLength = 45
 //          array varchar(15): aa,sa,dsd,ww to string '{'aa','sa','dsd','ww'}' octetLength = 73
-		arrOctetLength = (arrCountElement - 1)  // + (',' * (count elements - 1) )
+		long long octetLength = (count - 1)  // + (',' * (count elements - 1) )
 						 + 2; // + ( '{','}' ) - size 2
 
 		arrSizeElement = arrDesc.array_desc_length;
@@ -76,21 +82,24 @@ void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation,
 		case blr_varying:
 		case blr_varying2:
 			arrSizeElement += 2;
-			arrOctetLength += 2 * arrCountElement; // + ''
+			octetLength += 2 * count; // + ''
 			break;
 		case blr_cstring:
 		case blr_cstring2:
 			arrSizeElement += 1;
-			arrOctetLength += 2 * arrCountElement; // + ''
+			octetLength += 2 * count; // + ''
 			break;
 		case blr_text:
 		case blr_text2:
-			arrOctetLength += 2 * arrCountElement; // + ''
+			octetLength += 2 * count; // + ''
 			break;
 		}
 
-		arrOctetLength += getPrecisionInternal() * arrCountElement;
-		arrBufDataSize = arrSizeElement * arrCountElement;
+		octetLength += getPrecisionInternal() * count;
+		arrOctetLength = octetLength > INT_MAX ? INT_MAX : (int)octetLength;
+
+		const long long dataSize = arrSizeElement * count;
+		arrBufDataSize = dataSize > INT_MAX ? 0 : (int)dataSize;	// 0: too large for the API
 		arrBufData = NULL;
 		arrSubTypeElement = sqlsubtype;
 	}
@@ -340,7 +349,16 @@ void IscArray::bind(IscStatement *stmt, CAttrSqlVar * var)
 	enType = enTypeArray;
 
 	loadAttributes ( statement, var->relname, var->sqlname, var->sqlsubtype );
-	arrBufData = (void*)malloc(arrBufDataSize);
+	// Zeroed: the server may return less than the whole array
+	arrBufData = arrBufDataSize ? calloc(1, arrBufDataSize) : NULL;
+}
+
+// Describing a column must work for any array, so a size that cannot be
+// handled is reported when the data is needed.
+void IscArray::checkBufData()
+{
+	if ( !arrBufData )
+		throw SQLEXCEPTION (RUNTIME_ERROR, "The array is too large to be read or written whole");
 }
 
 void IscArray::bind(Statement *stmt, char * sqldata)
@@ -370,6 +388,8 @@ int IscArray::length()
 
 void IscArray::getBytesFromArray()
 {
+	checkBufData();
+
 	ISC_STATUS statusVector [20];
 	IscConnection * connection = statement->connection;
 	ISC_LONG lenbuf = arrBufDataSize;
@@ -545,6 +565,8 @@ void IscArray::writeBlob(char * sqldata, char *data, ISC_LONG length)
 
 void IscArray::convStringToArray( char *data, int length )
 {
+	checkBufData();
+
 	// Parse a terminated copy: the caller's text is neither bounded nor ours to write.
 	std::string copy(data, length > 0 ? length : 0);
 	data = &copy[0];
@@ -562,7 +584,16 @@ void IscArray::convStringToArray( char *data, int length )
 
 	SKIP_WHITE ( ptSrc );
 	if ( *ptSrc=='{' )
+	{
 		ptSrc++;
+
+		// The closing brace is not a part of the last element
+		while ( ptEnd > ptSrc && ( !ptEnd[-1] || isspace( (unsigned char)ptEnd[-1] ) ) )
+			--ptEnd;
+		if ( ptEnd > ptSrc && ptEnd[-1] == '}' )
+			--ptEnd;
+		*ptEnd = '\0';
+	}
 
 	while( ptSrc < ptEnd && i<arrCountElement && *ptSrc != '}' )
 	{
@@ -749,9 +780,15 @@ void IscArray::writeArray(Value * value)
 		{
 			char * ptDst = (char*)arrBufData;
 			Blob *blob = value->data.blob;
-			for (int offset = 0, len; (len = blob->getSegmentLength(offset)) &&
-									 offset + len <= arrBufDataSize; offset += len)
+
+			checkBufData();
+			memset(ptDst, 0, arrBufDataSize);
+			for (int offset = 0, len; (len = blob->getSegmentLength(offset)); offset += len)
+			{
+				if (len > arrBufDataSize - offset)
+					throw SQLEXCEPTION (RUNTIME_ERROR, "The data is longer than the array");
 				memcpy(&ptDst[offset],(char*) blob->getSegment (offset),len);
+			}
 		}
 		break;
 

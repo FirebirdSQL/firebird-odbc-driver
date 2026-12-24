@@ -67,6 +67,7 @@ public:
 	void attach(CAttrArray * arr, bool fetchBinary = true, bool bClear = false);
 	void detach(CAttrArray * arr);
 	void removeBufData();
+	void checkBufData();
 	void getBytesFromArray();
 	void fetchArrayToString();
 	void writeBlob(char * sqldata);
