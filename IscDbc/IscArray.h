@@ -42,6 +42,7 @@ class CAttrArray
 public:
 	CAttrArray()	{ memset( this, 0, sizeof ( *this) ); }
 	void			loadAttributes ( IscStatement *stmt, const char * nameRelation, const char * nameFields, int sqlsubtype );
+	int				getDecimals();
 	int				getPrecisionInternal();
 	int				getBufferLength();
 	JString			getFbSqlType();
