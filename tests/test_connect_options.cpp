@@ -414,7 +414,6 @@ class QueryTimeoutTest : public OdbcConnectedTest {};
 
 // Default query timeout should be 0
 TEST_F(QueryTimeoutTest, DefaultTimeoutIsZero) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLULEN timeout = 999;
     SQLRETURN ret = SQLGetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, &timeout, 0, nullptr);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -423,7 +422,6 @@ TEST_F(QueryTimeoutTest, DefaultTimeoutIsZero) {
 
 // Setting and getting timeout
 TEST_F(QueryTimeoutTest, SetAndGetTimeout) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)5, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret))
         << "Failed to set query timeout: " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -436,7 +434,6 @@ TEST_F(QueryTimeoutTest, SetAndGetTimeout) {
 
 // Setting timeout back to 0 disables it
 TEST_F(QueryTimeoutTest, SetTimeoutToZero) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)10, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
 
@@ -451,7 +448,6 @@ TEST_F(QueryTimeoutTest, SetTimeoutToZero) {
 
 // SQLCancel succeeds even when nothing is executing
 TEST_F(QueryTimeoutTest, CancelWhenIdleSucceeds) {
-    GTEST_SKIP() << "Requires Phase 11: SQLCancel support";
     SQLRETURN ret = SQLCancel(hStmt);
     EXPECT_TRUE(SQL_SUCCEEDED(ret))
         << "SQLCancel on idle statement should succeed: " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -459,7 +455,6 @@ TEST_F(QueryTimeoutTest, CancelWhenIdleSucceeds) {
 
 // SQLCancel from another thread interrupts a long-running query
 TEST_F(QueryTimeoutTest, CancelFromAnotherThread) {
-    GTEST_SKIP() << "Requires Phase 11: SQLCancel thread support";
     // Use a cartesian product query that takes a long time
     const char* longQuery =
         "SELECT COUNT(*) FROM rdb$fields A "
@@ -489,7 +484,6 @@ TEST_F(QueryTimeoutTest, CancelFromAnotherThread) {
 
 // Timer-based timeout automatically cancels a long-running query
 TEST_F(QueryTimeoutTest, TimerFiresOnLongQuery) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT timer support";
     // Set a very short timeout (1 second)
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)1, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -518,7 +512,6 @@ TEST_F(QueryTimeoutTest, TimerFiresOnLongQuery) {
 
 // Timeout of 0 means no timeout — query should complete normally
 TEST_F(QueryTimeoutTest, ZeroTimeoutDoesNotCancel) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)0, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
 
@@ -835,4 +828,74 @@ TEST_F(ConnectOptionsTest, NonexistentDatabaseReturnsValidDiagRec) {
     EXPECT_GT(strlen((char*)msg), 1u)
         << "Message must contain more than a single byte; got '"
         << (char*)msg << "'";
+}
+
+// ===== Connection strings with long values =====
+
+class LongConnectionStringTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hLong)));
+    }
+
+    void TearDown() override {
+        if (hLong != SQL_NULL_HDBC) {
+            SQLDisconnect(hLong);
+            SQLFreeHandle(SQL_HANDLE_DBC, hLong);
+        }
+        OdbcConnectedTest::TearDown();
+    }
+
+    SQLHDBC hLong = SQL_NULL_HDBC;
+};
+
+TEST_F(LongConnectionStringTest, LongValueAndKeyword) {
+    std::string conn = GetConnectionString();
+    if (conn.back() != ';') conn += ';';
+    conn += "DESCRIPTION=" + std::string(3000, 'd') + ";" + std::string(3000, 'k') + "=1;";
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+    EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_DBC, hLong);
+}
+
+TEST_F(LongConnectionStringTest, LongDatabaseNameFails) {
+    std::string conn = GetConnectionString() + ";DBNAME=/no/such/" + std::string(3000, 'x') + ";";
+    SQLCHAR out[8192] = {};
+    SQLSMALLINT outLen = 0;
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        out, sizeof(out), &outLen, SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_FALSE(GetSqlState(SQL_HANDLE_DBC, hLong).empty());
+}
+
+TEST_F(LongConnectionStringTest, LongClientLibraryNameFails) {
+    std::string conn = GetConnectionString() + ";CLIENT=/no/such/" + std::string(3000, 'x') + ";";
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(rc, SQL_ERROR);
+    EXPECT_FALSE(GetSqlState(SQL_HANDLE_DBC, hLong).empty());
+}
+
+// "/./" in the path makes the returned string long and still opens the same database.
+TEST_F(LongConnectionStringTest, LongReturnedString) {
+    std::string conn = GetConnectionString();
+    const size_t database = conn.find("Database=");
+    const size_t slash = database == std::string::npos ? database
+        : conn.rfind('/', conn.find(';', database));
+    if (slash == std::string::npos || slash < database)
+        GTEST_SKIP() << "Needs a database path with a slash";
+    std::string dots;
+    for (int i = 0; i < 700; ++i) dots += "/.";
+    conn.insert(slash, dots);
+
+    SQLCHAR out[8192] = {};
+    SQLSMALLINT outLen = 0;
+    SQLRETURN rc = SQLDriverConnect(hLong, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS,
+        out, sizeof(out), &outLen, SQL_DRIVER_NOPROMPT);
+    if (!SQL_SUCCEEDED(rc))
+        GTEST_SKIP() << "The path is too long here: " << GetOdbcError(SQL_HANDLE_DBC, hLong);
+    EXPECT_NE(std::string((char*)out).find(dots), std::string::npos);
+    EXPECT_EQ(outLen, (SQLSMALLINT)strlen((char*)out));
 }

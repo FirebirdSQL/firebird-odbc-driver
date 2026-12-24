@@ -114,6 +114,21 @@ inline bool checkIndicatorPtr(SQLLEN* ptr, SQLLEN value, DescRecord* rec)
 	return rec->isIndicatorSqlDa ? *(short*)ptr == (short)value : *ptr == value;
 }
 
+// When a numeric / date / time C type binds to SQL_C_WCHAR, route
+// Firebird-side targets through the byte variant.  The wide variant would
+// write UTF-16 code units that Firebird would reinterpret as raw bytes and
+// store embedded NUL bytes as data.  These converters emit ASCII only
+// (digits, sign, '.', ':', ' ', 'e', '*'), which is identical in every
+// supported charset, so the byte variant is correct regardless of the
+// column charset.  Application-owned targets keep the wide variant.
+inline ADRESS_FUNCTION selectToStringConv(DescRecord *to,
+                                          ADRESS_FUNCTION byteFn,
+                                          ADRESS_FUNCTION wideFn)
+{
+	return to->isIndicatorSqlDa ? byteFn : wideFn;
+}
+
+
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
@@ -166,12 +181,102 @@ void OdbcConvert::setBindOffsetPtrFrom(SQLLEN *bindOffsetPtr, SQLLEN *bindOffset
 		bindOffsetPtrIndFrom = &tempBindOffsetPtr;
 }
 
+// The converters below read every integer C type as signed (SQL_C_*TINYINT as
+// unsigned, except to text) and several ignore the scale of the parameter.
+// A parameter whose value they would change goes through SQL_C_SBIGINT.
+bool OdbcConvert::isWidenedParam(DescRecord * from, DescRecord * to)
+{
+	switch ( from->conciseType )
+	{
+	case SQL_C_TINYINT:
+	case SQL_C_UTINYINT:
+	case SQL_C_STINYINT:
+	case SQL_C_SHORT:
+	case SQL_C_SSHORT:
+	case SQL_C_USHORT:
+	case SQL_C_ULONG:
+		return getBigintParamFunction ( from, to ) != NULL;
+	}
+	return false;
+}
+
+ADRESS_FUNCTION OdbcConvert::getBigintParamFunction(DescRecord * from, DescRecord * to)
+{
+	switch ( to->conciseType )
+	{
+	case SQL_C_SHORT:
+	case SQL_C_SSHORT:
+		return &OdbcConvert::convBigintToShort;
+	case SQL_C_LONG:
+	case SQL_C_SLONG:
+		return &OdbcConvert::convBigintToLong;
+	case SQL_C_SBIGINT:
+		return &OdbcConvert::convBigintToBigint;
+	case SQL_C_FLOAT:
+		if ( from->scale || to->scale )
+			return &OdbcConvert::convBigintToFloatWithScale;
+		return &OdbcConvert::convBigintToFloat;
+	case SQL_C_DOUBLE:
+		if ( from->scale || to->scale )
+			return &OdbcConvert::convBigintToDoubleWithScale;
+		return &OdbcConvert::convBigintToDouble;
+	case SQL_C_CHAR:
+	case SQL_C_WCHAR:
+		return &OdbcConvert::convBigintToString;
+	}
+	return NULL;
+}
+
+int OdbcConvert::convIntegerParam(DescRecord * from, DescRecord * to)
+{
+	SQLPOINTER pointer = getAdressBindDataFrom((char*)from->dataPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+	QUAD value = 0;
+
+	if ( pointer && !checkIndicatorPtr( indicatorFrom, SQL_NULL_DATA, from ) )
+	{
+		switch ( from->conciseType )
+		{
+		case SQL_C_STINYINT:
+			value = *(signed char*)pointer;
+			break;
+		case SQL_C_TINYINT:
+		case SQL_C_UTINYINT:
+			value = *(unsigned char*)pointer;
+			break;
+		case SQL_C_USHORT:
+			value = *(unsigned short*)pointer;
+			break;
+		case SQL_C_ULONG:
+			value = *(unsigned int*)pointer;
+			break;
+		default:
+			value = *(short*)pointer;
+		}
+	}
+
+	SQLPOINTER dataPtrSave = from->dataPtr;
+	SQLLEN * bindOffsetSave = bindOffsetPtrFrom;
+
+	from->dataPtr = &value;
+	bindOffsetPtrFrom = &tempBindOffsetPtr;
+
+	int ret = (this->*getBigintParamFunction ( from, to ))( from, to );
+
+	from->dataPtr = dataPtrSave;
+	bindOffsetPtrFrom = bindOffsetSave;
+	return ret;
+}
+
 ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * to)
 {
 	bIdentity = false;
 
 	if ( to->isIndicatorSqlDa )
 		setHeadSqlVar ( to );
+
+	if ( to->isIndicatorSqlDa && !from->isIndicatorSqlDa && isWidenedParam ( from, to ) )
+		return &OdbcConvert::convIntegerParam;
 
 	switch(from->conciseType)
 	{
@@ -208,7 +313,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convTinyIntToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convTinyIntToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convTinyIntToString,
+				&OdbcConvert::convTinyIntToStringW);
 		case SQL_DECIMAL:
 		case SQL_C_NUMERIC:
 			return &OdbcConvert::convTinyIntToTagNumeric;
@@ -263,7 +370,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convShortToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convShortToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convShortToString,
+				&OdbcConvert::convShortToStringW);
 		case SQL_DECIMAL:
 		case SQL_C_NUMERIC:
 			return &OdbcConvert::convShortToTagNumeric;
@@ -320,7 +429,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convLongToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convLongToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convLongToString,
+				&OdbcConvert::convLongToStringW);
 		case SQL_DECIMAL:
 		case SQL_C_NUMERIC:
 			return &OdbcConvert::convLongToTagNumeric;
@@ -357,7 +468,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convFloatToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convFloatToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convFloatToString,
+				&OdbcConvert::convFloatToStringW);
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -391,7 +504,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convDoubleToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convDoubleToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convDoubleToString,
+				&OdbcConvert::convDoubleToStringW);
 		case SQL_DECIMAL:
 		case SQL_C_NUMERIC:
 			return &OdbcConvert::convDoubleToTagNumeric;
@@ -435,7 +550,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convBigintToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convBigintToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convBigintToString,
+				&OdbcConvert::convBigintToStringW);
 		case SQL_DECIMAL:
 		case SQL_C_NUMERIC:
 			return &OdbcConvert::convBigintToTagNumeric;
@@ -523,7 +640,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convDateToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convDateToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convDateToString,
+				&OdbcConvert::convDateToStringW);
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -560,7 +679,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convTimeToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convTimeToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convTimeToString,
+				&OdbcConvert::convTimeToStringW);
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -596,7 +717,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		case SQL_C_CHAR:
 			return &OdbcConvert::convDateTimeToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convDateTimeToStringW;
+			return selectToStringConv(to,
+				&OdbcConvert::convDateTimeToString,
+				&OdbcConvert::convDateTimeToStringW);
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -661,11 +784,15 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 				return &OdbcConvert::convLongToLong;
 			return &OdbcConvert::convBlobToBlob;
 		case SQL_C_CHAR:
-			if ( to->isIndicatorSqlDa && to->isBlobOrArray )
-				return &OdbcConvert::convBinaryToBlob;
-			return &OdbcConvert::convBlobToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convBlobToStringW;
+			if ( to->isIndicatorSqlDa )
+			{
+				if ( to->isBlobOrArray )
+					return &OdbcConvert::convBinaryToBlob;
+				to->headSqlVarPtr->setTypeText();
+				return &OdbcConvert::transferBinaryToText;
+			}
+			return to->conciseType == SQL_C_CHAR ? &OdbcConvert::convBlobToString : &OdbcConvert::convBlobToStringW;
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -1004,9 +1131,29 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		switch(to->conciseType)
 		{
 		case SQL_C_CHAR:
-			return &OdbcConvert::convGuidToString;
 		case SQL_C_WCHAR:
-			return &OdbcConvert::convGuidToStringW;
+			if ( to->isIndicatorSqlDa )
+			{
+				// Input parameter.  Firebird describes BINARY(n) / VARBINARY(n)
+				// as (VAR)CHAR(n) CHARACTER SET OCTETS and the driver maps both
+				// to SQL_C_CHAR, so raw bytes vs. text is decided from the
+				// sqlvar, not from conciseType.  setTypeText() turns a
+				// SQL_VARYING slot into SQL_TEXT so the converters write at
+				// offset 0 with no length prefix (a no-op for SQL_TEXT; the
+				// charset is kept either way).
+				const bool octets = to->headSqlVarPtr->isBinary()
+					|| to->headSqlVarPtr->isVarBinary();
+				to->headSqlVarPtr->setTypeText();
+				if ( octets )
+					return &OdbcConvert::convGuidToBinary;
+				return &OdbcConvert::convGuidToString;
+			}
+			// Fetching a column described as SQL_GUID into the application
+			// buffer.  Unreachable until the column-side SQL_GUID mapping
+			// lands (T5-5, #287).
+			if ( to->conciseType == SQL_C_WCHAR )
+				return &OdbcConvert::convGuidToStringW;
+			return &OdbcConvert::convGuidToString;
 		default:
 			return &OdbcConvert::notYetImplemented;
 		}
@@ -1042,6 +1189,11 @@ SQLLEN * OdbcConvert::getAdressBindIndTo(char * pointer)
 	return pointer ? (SQLLEN *)(pointer + *bindOffsetPtrIndTo) : NULL;
 }
 
+// A sqlda target keeps its null flag between executes, so a transfer that is not
+// null has to clear the flag a previous null left behind, the same way
+// ODBCCONVERT_CHECKNULL_COMMON and ODBCCONVERT_CHECKNULL_SQLDA below do.  An
+// application target gets its indicator written with the transferred length by
+// the converter itself, so nothing is cleared there.
 #define ODBCCONVERT_CHECKNULL(pointerTo)					\
 	if( checkIndicatorPtr( indicatorFrom, SQL_NULL_DATA, from ) ) \
 	{														\
@@ -1051,6 +1203,8 @@ SQLLEN * OdbcConvert::getAdressBindIndTo(char * pointer)
 			*(char*)pointerTo = 0;                          \
 		return SQL_SUCCESS;									\
 	}														\
+	else if ( indicatorTo && to->isIndicatorSqlDa )			\
+		setIndicatorPtr( indicatorTo, 0, to );				\
 	if ( !pointerTo )										\
 		return SQL_SUCCESS;
 
@@ -1063,6 +1217,8 @@ SQLLEN * OdbcConvert::getAdressBindIndTo(char * pointer)
 			*(wchar_t*)pointerTo = 0;                          \
 		return SQL_SUCCESS;									\
 	}														\
+	else if ( indicatorTo && to->isIndicatorSqlDa )			\
+		setIndicatorPtr( indicatorTo, 0, to );				\
 	if ( !pointerTo )										\
 		return SQL_SUCCESS;
 
@@ -1294,6 +1450,31 @@ int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to
 	return SQL_SUCCESS;																			\
 }																								\
 
+// Store converted text in a character parameter. The converters write it to a
+// local buffer first: the parameter's own buffer has no room for a terminating
+// NUL, and a value that does not fit has to fail instead of being cut.
+int OdbcConvert::setParamText( DescRecord * to, char * pointer, const char * text, int len )
+{
+	if ( len >= 0 && to->isBlobOrArray && to->dataBlobPtr && to->dataBlobPtr->isClob() )
+	{
+		// pointer is the place of the BLOB id, the text goes into a new BLOB
+		to->dataBlobPtr->writeBlob( pointer, (char*)text, len );
+		return SQL_SUCCESS;
+	}
+
+	if ( len < 0 || (SQLULEN)len > (SQLULEN)to->length )
+	{
+		if ( parentStmt )
+			parentStmt->postError( new OdbcError( 0, "22001", "String data, right truncation" ) );
+		return SQL_ERROR;
+	}
+
+	memcpy( pointer, text, len );
+	to->headSqlVarPtr->setSqlLen( (short)len );
+
+	return SQL_SUCCESS;
+}
+
 #define ODBCCONVERT_CONV_TO_STRING(TYPE_FROM,C_TYPE_FROM,DEF_SCALE)								\
 int OdbcConvert::conv##TYPE_FROM##ToString(DescRecord * from, DescRecord * to)					\
 {																								\
@@ -1303,14 +1484,16 @@ int OdbcConvert::conv##TYPE_FROM##ToString(DescRecord * from, DescRecord * to)		
 																								\
 	ODBCCONVERT_CHECKNULL( pointer );															\
 																								\
-	int len = to->length;																		\
+	char paramText[128];																		\
+	const bool isParam = to->isIndicatorSqlDa;													\
+	int len = isParam ? (int)sizeof( paramText ) - 1 : to->length;								\
 																								\
 	if ( !len && to->dataPtr)																	\
 		*(char*)to->dataPtr = 0;																\
 	else																						\
 	{	/* Original source from IscDbc/Value.cpp */												\
 		C_TYPE_FROM number = *(C_TYPE_FROM*)getAdressBindDataFrom((char*)from->dataPtr);		\
-		char *string = (char*)pointer;															\
+		char *string = isParam ? paramText : (char*)pointer;									\
 		int scale = -from->scale;																\
 																								\
 		if (number == 0)																		\
@@ -1327,19 +1510,20 @@ int OdbcConvert::conv##TYPE_FROM##ToString(DescRecord * from, DescRecord * to)		
 		{																						\
 			bool negative = false;																\
 																								\
+			unsigned long long magnitude = number;	/* the lowest value has no positive counterpart */	\
 			if (number < 0)																		\
 			{																					\
-				number = -number;																\
+				magnitude = 0 - magnitude;														\
 				negative = true;																\
 			}																					\
 																								\
 			char temp [100], *p = temp;															\
 			int n;																				\
-			for (n = 0; number; number /= 10, --n)												\
+			for (n = 0; magnitude; magnitude /= 10, --n)										\
 			{																					\
 				if (scale && scale == n)														\
 					*p++ = '.';																	\
-				*p++ = '0' + (char) (number % 10);												\
+				*p++ = '0' + (char) (magnitude % 10);											\
 			}																					\
 																								\
 			if (scale <= n)																		\
@@ -1366,9 +1550,9 @@ int OdbcConvert::conv##TYPE_FROM##ToString(DescRecord * from, DescRecord * to)		
 		}																						\
 	}																							\
 																								\
-	if ( to->isIndicatorSqlDa ) {																\
-		to->headSqlVarPtr->setSqlLen(len);														\
-	} else																						\
+	if ( isParam )																				\
+		return setParamText( to, (char*)pointer, paramText, len );								\
+																								\
 	if ( indicatorTo )																			\
 		setIndicatorPtr( indicatorTo, len, to );												\
 																								\
@@ -1384,6 +1568,9 @@ int OdbcConvert::conv##TYPE_FROM##ToStringW(DescRecord * from, DescRecord * to)	
 																								\
 	ODBCCONVERT_CHECKNULLW( pointer );															\
 																								\
+	/* getAdressFunction routes Firebird-side targets to the byte variant */			\
+	/* (see selectToStringConv), so this wide variant only runs against   */			\
+	/* application-owned buffers.                                         */			\
 	int len = to->length;																		\
 																								\
 	if ( !len && to->dataPtr)																	\
@@ -1408,19 +1595,20 @@ int OdbcConvert::conv##TYPE_FROM##ToStringW(DescRecord * from, DescRecord * to)	
 		{																						\
 			bool negative = false;																\
 																								\
+			unsigned long long magnitude = number;	/* the lowest value has no positive counterpart */	\
 			if (number < 0)																		\
 			{																					\
-				number = -number;																\
+				magnitude = 0 - magnitude;														\
 				negative = true;																\
 			}																					\
 																								\
 			char temp [100], *p = temp;															\
 			int n;																				\
-			for (n = 0; number; number /= 10, --n)												\
+			for (n = 0; magnitude; magnitude /= 10, --n)										\
 			{																					\
 				if (scale && scale == n)														\
 					*p++ = '.';																	\
-				*p++ = '0' + (char) (number % 10);												\
+				*p++ = '0' + (char) (magnitude % 10);											\
 			}																					\
 																								\
 			if (scale <= n)																		\
@@ -1638,29 +1826,91 @@ int OdbcConvert::notYetImplemented(DescRecord * from, DescRecord * to)
 // Guid
 ////////////////////////////////////////////////////////////////////////
 
+// Format a SQLGUID as the 36-char canonical UUID string (8-4-4-4-12 hex,
+// upper-case, no NUL counted).  `out` must hold at least GUID_STRING_LEN + 1
+// bytes.  Returns snprintf's character count — always GUID_STRING_LEN for a
+// well-formed call, or negative on a (practically impossible) encoding error.
+// A GUID never formats to any other length, so callers treat
+// "result != GUID_STRING_LEN" as a hard error rather than clamping.
+static int formatGuidCanonical(char* out, size_t cap, const SQLGUID* g)
+{
+	return snprintf(out, cap,
+		"%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+		(unsigned int) g->Data1, g->Data2, g->Data3,
+		g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3],
+		g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
+}
+
+// Write SQLGUID as the 36-char canonical UUID string.
+//
+// Firebird side (to->isIndicatorSqlDa): the text is staged in
+// DescRecord::localDataPtr and sqldata is pointed at it, the idiom
+// transferStringToAllowedType uses, instead of being written into the wire
+// buffer directly.  That buffer is whatever Firebird described for the slot:
+// it may be SQL_VARYING (2-byte length prefix), shorter than 36 bytes
+// (CHAR(1), VARCHAR(10)), or a UTF8 / UNICODE_FSS text that the driver maps
+// to SQL_C_WCHAR (a CHAR(36) UTF8 slot is 144 bytes).  The dispatch has
+// already called setTypeText(); Sqlda::checkAndRebuild() then rebuilds the
+// message from the new type and length, and Firebird itself reports the
+// truncation when the slot cannot hold 36 chars.
+//
+// Application side: copy into the bound buffer honoring its size, report
+// the full length via the indicator and 01004 when it does not fit.
 int OdbcConvert::convGuidToString(DescRecord * from, DescRecord * to)
 {
 	char* pointer = (char*)getAdressBindDataTo((char*)to->dataPtr);
 	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
 	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
 
-	ODBCCONVERT_CHECKNULL( pointer );
+	if ( to->isIndicatorSqlDa )
+	{
+		ODBCCONVERT_CHECKNULL_SQLDA;
+	}
+	else
+	{
+		ODBCCONVERT_CHECKNULL( pointer );
+	}
 
 	SQLGUID *g = (SQLGUID*)getAdressBindDataFrom((char*)from->dataPtr);
-	int len, outlen = to->length;
 
-	len = snprintf(pointer, outlen, "%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X",
-		(unsigned int) g->Data1, g->Data2, g->Data3, g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
+	char buf[GUID_STRING_LEN + 1];
+	if ( formatGuidCanonical(buf, sizeof(buf), g) != GUID_STRING_LEN )
+	{
+		if ( parentStmt )
+			parentStmt->postError( new OdbcError( 0, "HY000", "Internal error formatting GUID" ) );
+		return SQL_ERROR;
+	}
 
-	if ( len == -1 ) len = outlen;
+	if ( to->isIndicatorSqlDa )
+	{
+		// allocateLocalDataPtr() frees any previous buffer first, so the
+		// staging area is always exactly GUID_STRING_LEN + 1 bytes.
+		to->allocateLocalDataPtr( GUID_STRING_LEN + 1 );
+		memcpy( to->localDataPtr, buf, GUID_STRING_LEN );
+		to->headSqlVarPtr->setSqlLen( (short)GUID_STRING_LEN );
+		to->headSqlVarPtr->setSqlData( to->localDataPtr );
+		return SQL_SUCCESS;
+	}
 
-	if ( to->isIndicatorSqlDa ) {
-		to->headSqlVarPtr->setSqlLen(len);
-	} else
+	int outlen = to->length;
+	SQLRETURN ret = SQL_SUCCESS;
+	int copy = GUID_STRING_LEN;
+	if ( outlen <= GUID_STRING_LEN )
+	{
+		copy = outlen > 0 ? outlen - 1 : 0;
+		if ( parentStmt )
+			parentStmt->postError( new OdbcError( 0, "01004", "Data truncated" ) );
+		ret = SQL_SUCCESS_WITH_INFO;
+	}
+	if ( copy > 0 )
+		memcpy( pointer, buf, copy );
+	if ( outlen > 0 )
+		pointer[copy] = 0;
+
 	if ( indicatorTo )
-		setIndicatorPtr(indicatorTo, len, to);
+		setIndicatorPtr( indicatorTo, GUID_STRING_LEN, to );
 
-	return SQL_SUCCESS;
+	return ret;
 }
 
 int OdbcConvert::convGuidToStringW(DescRecord * from, DescRecord * to)
@@ -1684,6 +1934,49 @@ int OdbcConvert::convGuidToStringW(DescRecord * from, DescRecord * to)
 	} else
 	if ( indicatorTo )
 		setIndicatorPtr(indicatorTo, len, to);
+
+	return SQL_SUCCESS;
+}
+
+// Write SQLGUID as 16 bytes in canonical UUID byte order (Data1/2/3
+// big-endian, Data4 unchanged) into a Firebird (VAR)CHAR(n) CHARACTER SET
+// OCTETS parameter, i.e. BINARY(n) / VARBINARY(n).  Input parameters only;
+// the dispatch has already called setTypeText(), so the write goes at
+// offset 0 of the wire buffer and sqllen reports the 16 bytes.
+int OdbcConvert::convGuidToBinary(DescRecord * from, DescRecord * to)
+{
+	char* pointer = (char*)getAdressBindDataTo((char*)to->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+
+	ODBCCONVERT_CHECKNULL_SQLDA;
+
+	SQLGUID *g = (SQLGUID*)getAdressBindDataFrom((char*)from->dataPtr);
+
+	unsigned char buf[GUID_BINARY_LEN];
+	buf[0]  = (unsigned char)((g->Data1 >> 24) & 0xFF);
+	buf[1]  = (unsigned char)((g->Data1 >> 16) & 0xFF);
+	buf[2]  = (unsigned char)((g->Data1 >>  8) & 0xFF);
+	buf[3]  = (unsigned char)( g->Data1        & 0xFF);
+	buf[4]  = (unsigned char)((g->Data2 >>  8) & 0xFF);
+	buf[5]  = (unsigned char)( g->Data2        & 0xFF);
+	buf[6]  = (unsigned char)((g->Data3 >>  8) & 0xFF);
+	buf[7]  = (unsigned char)( g->Data3        & 0xFF);
+	memcpy(buf + 8, g->Data4, 8);
+
+	// A slot shorter than 16 bytes cannot hold a GUID, and a truncated GUID
+	// is corrupt rather than merely short, so this is a hard error.  ODBC
+	// SQLSTATE 22001 "String data, right truncation".
+	if ( (int)to->length < GUID_BINARY_LEN )
+	{
+		if ( parentStmt )
+			parentStmt->postError( new OdbcError( 0, "22001",
+				"String data, right truncation - GUID requires 16 bytes" ) );
+		return SQL_ERROR;
+	}
+
+	memcpy( pointer, buf, GUID_BINARY_LEN );
+	to->headSqlVarPtr->setSqlLen( GUID_BINARY_LEN );
 
 	return SQL_SUCCESS;
 }
@@ -1766,14 +2059,16 @@ int OdbcConvert::convFloatToString(DescRecord * from, DescRecord * to)
 
 	ODBCCONVERT_CHECKNULL( pointerTo );
 
-	int len = to->length;
+	char paramText[128];
+	const bool isParam = to->isIndicatorSqlDa;
+	int len = isParam ? (int)sizeof( paramText ) : to->length;
 
 	if ( len )
-		ConvertFloatToString<char>(*(float*)getAdressBindDataFrom((char*)from->dataPtr), pointerTo, len, &len);
+		ConvertFloatToString<char>(*(float*)getAdressBindDataFrom((char*)from->dataPtr), isParam ? paramText : pointerTo, len, &len);
 
-	if ( to->isIndicatorSqlDa ) {
-		to->headSqlVarPtr->setSqlLen(len);
-	} else
+	if ( isParam )
+		return setParamText( to, pointerTo, paramText, len );
+
 	if ( indicatorTo )
 		setIndicatorPtr(indicatorTo, len, to);
 
@@ -1873,14 +2168,16 @@ int OdbcConvert::convDoubleToString(DescRecord * from, DescRecord * to)
 
 	ODBCCONVERT_CHECKNULL( pointerTo );
 
-	int len = to->length;
+	char paramText[128];
+	const bool isParam = to->isIndicatorSqlDa;
+	int len = isParam ? (int)sizeof( paramText ) : to->length;
 
 	if ( len )	// MAX_DOUBLE_DIGIT_LENGTH = 15
-		ConvertFloatToString<char>(*(double*)getAdressBindDataFrom((char*)from->dataPtr), pointerTo, len, &len);
+		ConvertFloatToString<char>(*(double*)getAdressBindDataFrom((char*)from->dataPtr), isParam ? paramText : pointerTo, len, &len);
 
-	if ( to->isIndicatorSqlDa ) {
-		to->headSqlVarPtr->setSqlLen(len);
-	} else
+	if ( isParam )
+		return setParamText( to, pointerTo, paramText, len );
+
 	if ( indicatorTo )
 		setIndicatorPtr(indicatorTo, len, to);
 
@@ -1990,16 +2287,30 @@ int OdbcConvert::convDateToString(DescRecord * from, DescRecord * to)
 	SQLUSMALLINT mday, month;
 	SQLSMALLINT year;
 
-	decode_sql_date(*(int*)getAdressBindDataFrom((char*)from->dataPtr), mday, month, year);
-	int len, outlen = to->length;
+	// A parameter comes from the application as a DATE_STRUCT, a column from
+	// Firebird as a day number.
+	const bool isParam = to->isIndicatorSqlDa;
+	SQLPOINTER source = getAdressBindDataFrom((char*)from->dataPtr);
 
-	len = snprintf(pointer, outlen, "%04d-%02d-%02d",year,month,mday);
+	if ( isParam )
+	{
+		const tagDATE_STRUCT * tagDt = (tagDATE_STRUCT*)source;
+		year = tagDt->year; month = tagDt->month; mday = tagDt->day;
+	}
+	else
+		decode_sql_date(*(int*)source, mday, month, year);
+
+	char paramText[64];
+	char *string = isParam ? paramText : pointer;
+	int len, outlen = isParam ? (int)sizeof( paramText ) : to->length;
+
+	len = snprintf(string, outlen, "%04d-%02d-%02d",year,month,mday);
 
 	if ( len == -1 ) len = outlen;
 
-	if ( to->isIndicatorSqlDa ) {
-		to->headSqlVarPtr->setSqlLen(len);
-	} else
+	if ( isParam )
+		return setParamText( to, pointer, paramText, len );
+
 	if ( indicatorTo )
 		setIndicatorPtr(indicatorTo, len, to);
 
@@ -2165,23 +2476,39 @@ int OdbcConvert::convTimeToString(DescRecord * from, DescRecord * to)
 	ODBCCONVERT_CHECKNULL( pointer );
 
 	SQLUSMALLINT hour, minute, second;
-	int ntime = *(int*)getAdressBindDataFrom((char*)from->dataPtr);
-	int nnano = ntime % ISC_TIME_SECONDS_PRECISION;
+	int nnano = 0;
 
-	decode_sql_time(ntime, hour, minute, second);
+	// A parameter comes from the application as a TIME_STRUCT, a column from
+	// Firebird as a number of 1/10000 seconds.
+	const bool isParam = to->isIndicatorSqlDa;
+	SQLPOINTER source = getAdressBindDataFrom((char*)from->dataPtr);
 
-	int len, outlen = to->length;
+	if ( isParam )
+	{
+		const tagTIME_STRUCT * tagTm = (tagTIME_STRUCT*)source;
+		hour = tagTm->hour; minute = tagTm->minute; second = tagTm->second;
+	}
+	else
+	{
+		int ntime = *(int*)source;
+		nnano = ntime % ISC_TIME_SECONDS_PRECISION;
+		decode_sql_time(ntime, hour, minute, second);
+	}
+
+	char paramText[64];
+	char *string = isParam ? paramText : pointer;
+	int len, outlen = isParam ? (int)sizeof( paramText ) : to->length;
 
 	if ( nnano )
-		len = snprintf(pointer, outlen, "%02d:%02d:%02d.%04lu",hour, minute, second, nnano);
+		len = snprintf(string, outlen, "%02d:%02d:%02d.%04d",hour, minute, second, nnano);
 	else
-		len = snprintf(pointer, outlen, "%02d:%02d:%02d",hour, minute, second);
+		len = snprintf(string, outlen, "%02d:%02d:%02d",hour, minute, second);
 
 	if ( len == -1 ) len = outlen;
 
-	if ( to->isIndicatorSqlDa ) {
-		to->headSqlVarPtr->setSqlLen(len);
-	} else
+	if ( isParam )
+		return setParamText( to, pointer, paramText, len );
+
 	if ( indicatorTo )
 		setIndicatorPtr(indicatorTo, len, to);
 
@@ -2356,28 +2683,46 @@ int OdbcConvert::convDateTimeToString(DescRecord * from, DescRecord * to)
 
 	ODBCCONVERT_CHECKNULL( pointer );
 
-	QUAD pointerFrom = *(QUAD*)getAdressBindDataFrom((char*)from->dataPtr);
-	int ndate = LO_LONG(pointerFrom);
-	int ntime = HI_LONG(pointerFrom);
-	int nnano = ntime % ISC_TIME_SECONDS_PRECISION;
+	int nnano;
 	SQLUSMALLINT mday, month;
 	SQLSMALLINT year;
 	SQLUSMALLINT hour, minute, second;
 
-	decode_sql_date(ndate, mday, month, year);
-	decode_sql_time(ntime, hour, minute, second);
-	int len, outlen = to->length;
+	// A parameter comes from the application as a TIMESTAMP_STRUCT, a column
+	// from Firebird as a day number and a number of 1/10000 seconds.
+	const bool isParam = to->isIndicatorSqlDa;
+	SQLPOINTER source = getAdressBindDataFrom((char*)from->dataPtr);
+
+	if ( isParam )
+	{
+		const tagTIMESTAMP_STRUCT * tagTs = (tagTIMESTAMP_STRUCT*)source;
+		year = tagTs->year; month = tagTs->month; mday = tagTs->day;
+		hour = tagTs->hour; minute = tagTs->minute; second = tagTs->second;
+		nnano = tagTs->fraction / STD_TIME_SECONDS_PRECISION;
+	}
+	else
+	{
+		QUAD pointerFrom = *(QUAD*)source;
+		int ntime = HI_LONG(pointerFrom);
+		nnano = ntime % ISC_TIME_SECONDS_PRECISION;
+		decode_sql_date(LO_LONG(pointerFrom), mday, month, year);
+		decode_sql_time(ntime, hour, minute, second);
+	}
+
+	char paramText[64];
+	char *string = isParam ? paramText : pointer;
+	int len, outlen = isParam ? (int)sizeof( paramText ) : to->length;
 
 	if ( nnano )
-		len = snprintf(pointer, outlen, "%04d-%02d-%02d %02d:%02d:%02d.%04lu",year,month,mday,hour, minute, second, nnano);
+		len = snprintf(string, outlen, "%04d-%02d-%02d %02d:%02d:%02d.%04d",year,month,mday,hour, minute, second, nnano);
 	else
-		len = snprintf(pointer, outlen, "%04d-%02d-%02d %02d:%02d:%02d",year,month,mday,hour, minute, second);
+		len = snprintf(string, outlen, "%04d-%02d-%02d %02d:%02d:%02d",year,month,mday,hour, minute, second);
 
 	if ( len == -1 ) len = outlen;
 
-	if ( to->isIndicatorSqlDa ) {
-		to->headSqlVarPtr->setSqlLen(len);
-	} else
+	if ( isParam )
+		return setParamText( to, pointer, paramText, len );
+
 	if ( indicatorTo )
 		setIndicatorPtr(indicatorTo, len, to);
 
@@ -3083,8 +3428,21 @@ int OdbcConvert::convBinaryToBlob(DescRecord * from, DescRecord * to)
 // String
 ////////////////////////////////////////////////////////////////////////
 
+// The text of a CHAR column, which has no terminating NUL, or of a VARCHAR column.
+// Columns with a character set are read here as they are stored, not as UTF-16.
 #define OFFSET_STRING  0
-#define CALC_LEN_STRING  (int)strlen((char*)p)
+#define CALC_LEN_STRING  getTextLength( p, (int)from->length * getTextMultiple( from ) )
+
+static inline int getTextMultiple( DescRecord * record )
+{
+	return record->headSqlVarPtr ? record->headSqlVarPtr->getSqlMultiple() : 1;
+}
+
+static inline int getTextLength( const char * text, int maxLength )
+{
+	const void * end = maxLength > 0 ? memchr( text, 0, maxLength ) : NULL;
+	return end ? (int)( (const char*)end - text ) : maxLength;
+}
 
 #define ODBCCONVERT_CONV_STRING_TO(TYPE_FROM,TYPE_TO,C_TYPE_TO)									\
 int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to)				\
@@ -3142,74 +3500,18 @@ int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to
 	return SQL_SUCCESS;																			\
 }																								\
 
-#define ODBCCONVERT_CONV_STRINGW_TO(TYPE_FROM,TYPE_TO,C_TYPE_TO)								\
-int OdbcConvert::conv##TYPE_FROM##To##TYPE_TO(DescRecord * from, DescRecord * to)				\
-{																								\
-	SQLPOINTER pointer = getAdressBindDataTo((char*)to->dataPtr);								\
-	SQLLEN *indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);						\
-	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);				\
-																								\
-	ODBCCONVERT_CHECKNULL_COMMON(C_TYPE_TO);													\
-																								\
-	/* Original source from IscDbc/Value.cpp */													\
-	QUAD number = 0;																			\
-	double divisor = 1;																			\
-	bool decimal = false;																		\
-	bool negative = false;																		\
-	char	*p = (char*)getAdressBindDataFrom((char*)from->dataPtr + OFFSET_STRING),			\
-			*end = p + CALC_LEN_STRING;															\
-	for (;p < end; ++p )																		\
-	{																							\
-		char c = *p++;																			\
-		if (c >= '0' && c <= '9')																\
-		{																						\
-			number = number * 10 + c - '0';														\
-			if (decimal)																		\
-				divisor *= 10;																	\
-		}																						\
-		else if (c == '-')																		\
-			negative = true;																	\
-																								\
-		else if (c == '.')																		\
-			decimal = true;																		\
-		else if (c == '+' || c == ',' || c == '\'' || c == '`')									\
-			;																					\
-		else if (c != ' ' && c != '\t' && c != '\n')											\
-			break;																				\
-	}																							\
-																								\
-	if( negative )number = -number;																\
-																								\
-	int scale = to->scale;																		\
-																								\
-	if ( scale )																				\
-	{																							\
-		if (scale < 0)																			\
-			divisor /= (QUAD)listScale[-scale];													\
-		else /* if (scale > 0)	*/																\
-			divisor *= (QUAD)listScale[scale];													\
-	}																							\
-																								\
-	if (divisor == 1)																			\
-		*(C_TYPE_TO*)pointer = (C_TYPE_TO)number;												\
-	else																						\
-		*(C_TYPE_TO*)pointer = (C_TYPE_TO)(number / divisor);									\
-																								\
-	return SQL_SUCCESS;																			\
-}																								\
-
 ODBCCONVERT_CONV_STRING_TO(String,TinyInt,char);
 ODBCCONVERT_CONV_STRING_TO(String,Short,short);
 ODBCCONVERT_CONV_STRING_TO(String,Long,int);
 ODBCCONVERT_CONV_STRING_TO(String,Float,float);
 ODBCCONVERT_CONV_STRING_TO(String,Double,double);
 ODBCCONVERT_CONV_STRING_TO(String,Bigint,QUAD);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,TinyInt,char);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Short,short);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Long,int);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Float,float);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Double,double);
-ODBCCONVERT_CONV_STRINGW_TO(StringW,Bigint,QUAD);
+ODBCCONVERT_CONV_STRING_TO(StringW,TinyInt,char);
+ODBCCONVERT_CONV_STRING_TO(StringW,Short,short);
+ODBCCONVERT_CONV_STRING_TO(StringW,Long,int);
+ODBCCONVERT_CONV_STRING_TO(StringW,Float,float);
+ODBCCONVERT_CONV_STRING_TO(StringW,Double,double);
+ODBCCONVERT_CONV_STRING_TO(StringW,Bigint,QUAD);
 
 int OdbcConvert::convStringToString(DescRecord * from, DescRecord * to)
 {
@@ -3716,10 +4018,10 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 	else
 	{
 		if ( !to->isLocalDataPtr )
-		{
 			to->allocateLocalDataPtr();
-			to->headSqlVarPtr->setSqlData( to->localDataPtr );
-		}
+
+		// an execution without data-at-execution leaves the application's buffer here
+		to->headSqlVarPtr->setSqlData( to->localDataPtr );
 
 		if ( len + from->dataOffset > to->length )
 		{
@@ -3734,6 +4036,47 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 	}
 
 	return ret;
+}
+
+// The bytes of the application for a CHAR or VARCHAR parameter, unchanged. Too many
+// are refused, not cut. The server refuses what is not valid in the character set.
+int OdbcConvert::transferBinaryToText(DescRecord * from, DescRecord * to)
+{
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+
+	ODBCCONVERT_CHECKNULL_SQLDA;
+
+	SQLLEN * octetLengthPtr = getAdressBindIndFrom((char*)from->octetLengthPtr);
+	char * pointerFrom = (char*)getAdressBindDataFrom((char*)from->dataPtr);
+	int len;
+
+	GET_LEN_FROM_OCTETLENGTHPTR;
+
+	const int dataOffset = from->data_at_exec ? (int)from->dataOffset : 0;	// pieces from SQLPutData
+
+	if ( len < 0 || len > (int)to->octetLength - dataOffset )
+	{
+		parentStmt->postError( new OdbcError( 0, "22001", "String data, right truncation" ) );
+		return SQL_ERROR;
+	}
+
+	if ( !from->data_at_exec )
+	{
+		to->headSqlVarPtr->setSqlLen( (short)len );
+		to->headSqlVarPtr->setSqlData( pointerFrom );
+		return SQL_SUCCESS;
+	}
+
+	if ( !to->isLocalDataPtr )
+		to->allocateLocalDataPtr( MAX( 1, (int)to->octetLength ) );
+	to->headSqlVarPtr->setSqlData( to->localDataPtr );
+
+	memcpy( to->localDataPtr + dataOffset, pointerFrom, len );
+	from->dataOffset = dataOffset + len;
+	to->headSqlVarPtr->setSqlLen( (short)from->dataOffset );
+
+	return SQL_SUCCESS;
 }
 
 // for use App to SqlDa
@@ -3877,7 +4220,7 @@ int OdbcConvert::transferBinaryStringToAllowedType(DescRecord * from, DescRecord
 #undef OFFSET_STRING
 #undef CALC_LEN_STRING
 #define OFFSET_STRING  sizeof(short)
-#define CALC_LEN_STRING  *(short*)p
+#define CALC_LEN_STRING  *(unsigned short*)( p - OFFSET_STRING )
 
 ODBCCONVERT_CONV_STRING_TO(VarString,TinyInt,char);
 ODBCCONVERT_CONV_STRING_TO(VarString,Short,short);
@@ -3885,12 +4228,12 @@ ODBCCONVERT_CONV_STRING_TO(VarString,Long,int);
 ODBCCONVERT_CONV_STRING_TO(VarString,Float,float);
 ODBCCONVERT_CONV_STRING_TO(VarString,Double,double);
 ODBCCONVERT_CONV_STRING_TO(VarString,Bigint,QUAD);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,TinyInt,char);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Short,short);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Long,int);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Float,float);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Double,double);
-ODBCCONVERT_CONV_STRINGW_TO(VarStringW,Bigint,QUAD);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,TinyInt,char);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Short,short);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Long,int);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Float,float);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Double,double);
+ODBCCONVERT_CONV_STRING_TO(VarStringW,Bigint,QUAD);
 
 int OdbcConvert::convVarStringToBinary(DescRecord * from, DescRecord * to)
 {

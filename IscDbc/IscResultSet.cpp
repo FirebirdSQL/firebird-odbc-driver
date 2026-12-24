@@ -266,9 +266,19 @@ void IscResultSet::close()
 
 	if (statement)
 	{
-		statement->deleteResultSet (this);
-		statement->release();
+		// Closing the cursor can fail, but the statement must be released once
+		IscStatement *closing = statement;
 		statement = NULL;
+		try
+		{
+			closing->deleteResultSet (this);
+		}
+		catch (...)
+		{
+			closing->release();
+			throw;
+		}
+		closing->release();
 	}
 }
 
@@ -337,7 +347,7 @@ int IscResultSet::findColumn(const char * columnName)
 	if (n >= 0)
 		return n + 1;
 
-	throw SQLEXCEPTION (RUNTIME_ERROR, "invalid column name %s for result set",
+	throw SQLEXCEPTION (SQLError::Format, RUNTIME_ERROR, "invalid column name %s for result set",
 							columnName);
 	return -1;
 }

@@ -413,7 +413,9 @@ bool Sqlda::checkAndRebuild()
 			for (const auto& var : sqlvar)
 			{
 				const auto i = var.index - 1;
-				metaBuilder->setType(&status, i, var.sqltype | (short)(var.isNullable ? 1 : 0));
+				// Without the "can be NULL" bit of the old API: every value of a message can
+				// be NULL anyway, and Firebird 6 refuses the type with it ("internal error")
+				metaBuilder->setType(&status, i, var.sqltype);
 
 				//ooapi provides charset in separated field, so we should set subtype=0 for text types
 				const auto subtype = (var.sqltype == SQL_TEXT || var.sqltype == SQL_VARYING) ? 0 : var.sqlsubtype;
@@ -684,7 +686,7 @@ void Sqlda::print()
 //
 int Sqlda::getColumnDisplaySize(int index)
 {
-	const SqlProperties *var = (SqldaDir == SQLDA_INPUT) ? orgVarSqlProperties(index) : Var(index);
+	const SqlProperties *var = describedSqlProperties(index);
 
 	switch (var->sqltype)
 	{
@@ -759,7 +761,7 @@ const char* Sqlda::getColumnName(int index)
 
 int Sqlda::getPrecision(int index)
 {
-	CAttrSqlVar *var = Var(index);
+	const SqlProperties *var = describedSqlProperties(index);
 
 	switch (var->sqltype)
 	{
@@ -799,7 +801,7 @@ int Sqlda::getPrecision(int index)
 										MAX_QUAD_LENGTH);
 
 	case SQL_ARRAY:	
-		return var->array->arrOctetLength;
+		return Var(index)->array->arrOctetLength;
 //		return MAX_ARRAY_LENGTH;
 	
 	case SQL_BLOB:		
@@ -843,7 +845,7 @@ int Sqlda::getNumPrecRadix(int index)
 
 int Sqlda::getScale(int index)
 {
-	CAttrSqlVar *var = Var(index);
+	const SqlProperties *var = describedSqlProperties(index);
 
 	switch (var->sqltype)
 	{
@@ -862,20 +864,20 @@ bool Sqlda::isNullable(int index)
 
 int Sqlda::getColumnType(int index, int &realSqlType)
 {
-	return getSqlType ( Var(index), realSqlType );
+	return getSqlType ( describedSqlProperties(index), Var(index)->array, realSqlType );
 }
 
 const char* Sqlda::getColumnTypeName(int index)
 {
-	return getSqlTypeName ( Var(index) );
+	return getSqlTypeName ( describedSqlProperties(index) );
 }
 
 short Sqlda::getSubType(int index)
 {
-	return Var( index )->sqlsubtype;
+	return describedSqlProperties( index )->sqlsubtype;
 }
 
-int Sqlda::getSqlType(CAttrSqlVar *var, int &realSqlType)
+int Sqlda::getSqlType(const SqlProperties *var, const CAttrArray *array, int &realSqlType)
 {
 	switch (var->sqltype)
 	{
@@ -935,7 +937,7 @@ int Sqlda::getSqlType(CAttrSqlVar *var, int &realSqlType)
 		return (realSqlType = JDBC_DATE);
 
 	case SQL_ARRAY:
-		if ( var->array->arrOctetLength < MAX_VARCHAR_LENGTH )
+		if ( array->arrOctetLength < MAX_VARCHAR_LENGTH )
 			return (realSqlType = JDBC_VARCHAR);
 		return (realSqlType = JDBC_LONGVARCHAR);
 	}
@@ -943,7 +945,7 @@ int Sqlda::getSqlType(CAttrSqlVar *var, int &realSqlType)
 	return (realSqlType = 0);
 }
 
-const char* Sqlda::getSqlTypeName ( CAttrSqlVar *var )
+const char* Sqlda::getSqlTypeName ( const SqlProperties *var )
 {
 	switch (var->sqltype)
 	{

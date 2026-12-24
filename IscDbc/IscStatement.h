@@ -65,6 +65,12 @@ public:
 	void clearResults();
 	virtual bool execute();
 	virtual bool executeProcedure();
+	void commitAutoProcedure();
+	void rollbackAutoProcedure();
+	bool canBatch();
+	bool addBatchSet();
+	void executeBatch();
+	void clearBatch();
 	virtual void prepareStatement (const char *sqlString);
 	void deleteResultSet (IscResultSet *resultSet);
 	IscStatement(IscConnection *connect);
@@ -123,6 +129,24 @@ public:
 	bool			transactionLocal;
 	bool			transactionStatusChange;
 	bool			transactionStatusChangingToLocal;
+
+	// The sets of input values that wait for executeBatch()
+	struct BatchColumn
+	{
+		SqlProperties	properties;
+		bool			hasValue = false;	// false: only NULL so far
+		bool			varying = false;	// texts of different lengths
+	};
+	struct BatchValue
+	{
+		size_t			offset;				// in batchData
+		unsigned		length;
+		bool			isNull;
+	};
+	std::vector<BatchColumn>	batchColumns;
+	std::vector<BatchValue>		batchValues;	// set by set
+	std::vector<char>			batchData;
+	std::vector<int>			batchCounts;
 
 	Sqlda			inputSqlda;
 	Sqlda			outputSqlda;

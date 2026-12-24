@@ -1,12 +1,117 @@
 #include "IscDbc.h"
+#include "SQLError.h"
 #ifndef _WINDOWS
 #include <dlfcn.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#include <string>
+#include <vector>
 
 using namespace Firebird;
 
 namespace IscDbcLibrary {
+
+namespace {
+
+// Classifies a CLIENT= value for DLL loading:
+//  - absolute: an absolute path (drive-rooted or UNC on Windows, / on Unix)
+//  - bare:     a bare library name with no separators or drive letter
+//  - relative: anything else (e.g. ..\x.dll, sub/x.dll)
+// A relative path is looked for in the application's folder first, which is
+// where embedded Firebird usually sits. Otherwise it is loaded as written, so
+// that configurations from earlier versions keep working.
+bool isAbsoluteClientPath(const char* client)
+{
+	if (!client || !*client)
+		return false;
+
+#ifdef _WINDOWS
+	// Drive-rooted absolute path: X:\... or X:/...
+	if (client[1] == ':')
+	{
+		const char c = client[0];
+		const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+		return letter && (client[2] == '\\' || client[2] == '/');
+	}
+	// UNC path: \\server\share\... (Windows also accepts forward slashes)
+	return (client[0] == '\\' || client[0] == '/') &&
+		(client[1] == '\\' || client[1] == '/');
+#else
+	return client[0] == '/';
+#endif
+}
+
+bool isBareClientName(const char* client)
+{
+	if (!client || !*client)
+		return false;
+
+	for (const char* p = client; *p; ++p)
+	{
+#ifdef _WINDOWS
+		if (*p == '\\' || *p == '/' || *p == ':')
+			return false;
+#else
+		if (*p == '/')
+			return false;
+#endif
+	}
+	return true;
+}
+
+// The existing file at this path below the folder of the running executable,
+// or "" when there is none or the form depends on the current drive.
+std::string inApplicationFolder(const char* client)
+{
+#ifdef _WINDOWS
+	if (client[0] == '\\' || client[0] == '/' || strchr(client, ':'))
+		return "";
+
+	std::vector<char> module(MAX_PATH);
+	DWORD length;
+	while ((length = GetModuleFileNameA(NULL, module.data(), (DWORD)module.size())) == module.size())
+		module.resize(module.size() * 2);
+	if (!length)
+		return "";
+
+	std::string path(module.data(), length);
+	path.erase(path.find_last_of('\\') + 1);
+	path += client;
+
+	// LoadLibraryEx needs backslashes; this also folds "." and "..".
+	std::vector<char> full(GetFullPathNameA(path.c_str(), 0, NULL, NULL) + 1);
+	if (!GetFullPathNameA(path.c_str(), (DWORD)full.size(), full.data(), NULL))
+		return "";
+	const DWORD attributes = GetFileAttributesA(full.data());
+	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+		return "";
+	return full.data();
+#else
+	std::vector<char> module(4096);
+#ifdef __APPLE__
+	uint32_t size = (uint32_t)module.size();
+	if (_NSGetExecutablePath(module.data(), &size))
+		return "";
+	std::string path(module.data());
+#else
+	const ssize_t length = readlink("/proc/self/exe", module.data(), module.size());
+	if (length <= 0 || (size_t)length == module.size())
+		return "";
+	std::string path(module.data(), length);
+#endif
+	path.erase(path.find_last_of('/') + 1);
+	path += client;
+	struct stat info;
+	return stat(path.c_str(), &info) || S_ISDIR(info.st_mode) ? "" : path;
+#endif
+}
+
+} // anonymous namespace
 
 CFbDll::CFbDll() :
 	_isMsAccess{ detectMsAccess() },
@@ -24,18 +129,56 @@ CFbDll::~CFbDll()
 
 bool CFbDll::LoadDll (const char * client, const char * clientDef)
 {
+	std::string resolved;
+	if (client && *client && !isAbsoluteClientPath(client) && !isBareClientName(client))
+	{
 #ifdef _WINDOWS
-	_Handle = LoadLibraryEx (client, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-	if ( !_Handle && clientDef )
-		_Handle = LoadLibraryEx (clientDef, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-#else
-	_Handle = dlopen (client, RTLD_NOW);
-	if ( !_Handle && clientDef ) {
-		_Handle = dlopen (clientDef, RTLD_NOW);
-		if ( !_Handle )
-			fputs (dlerror(), stderr);
-	}
+		// Windows never loads "C:name.dll", so say why.
+		if (client[1] == ':' && !strpbrk(client + 2, "\\/"))
+			throw SQLEXCEPTION( SQLError::Format, RUNTIME_ERROR,
+				"Unable to connect to data source: client library path '%s' has a drive letter but no folder; add the folder, or remove the drive letter",
+				client );
 #endif
+		resolved = inApplicationFolder(client);
+		if (!resolved.empty())
+			client = resolved.c_str();
+	}
+
+	// The driver cannot work without fb_get_master_interface. A library that
+	// lacks it, such as an old gds32.dll, must not hide a usable default one.
+	const char* unsuitable = nullptr;
+	for ( const char* name : { client, clientDef } )
+	{
+		if ( !name )
+			continue;
+#ifdef _WINDOWS
+		_Handle = LoadLibraryEx (name, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+		if ( !_Handle )
+			continue;
+		if ( GetProcAddress (_Handle, "fb_get_master_interface") )
+			break;
+		FreeLibrary (_Handle);
+#else
+		_Handle = dlopen (name, RTLD_NOW);
+		if ( !_Handle )
+		{
+			if ( name == clientDef )
+				fputs (dlerror(), stderr);
+			continue;
+		}
+		if ( dlsym (_Handle, "fb_get_master_interface") )
+			break;
+		dlclose (_Handle);
+#endif
+		_Handle = NULL;
+		unsuitable = name;
+	}
+
+	if ( !_Handle && unsuitable )
+		throw SQLEXCEPTION( SQLError::Format, RUNTIME_ERROR,
+			"Unable to connect to data source: library '%s' does not export the required entry point 'fb_get_master_interface'",
+			unsuitable );
+
 	if ( !_Handle )
 		return false;
 

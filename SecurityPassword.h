@@ -26,6 +26,8 @@
 #if !defined(_CSecurityPassword_H_)
 #define _CSecurityPassword_H_
 
+#include <string.h>
+
 namespace classSecurityPassword {
 
 class CShift
@@ -66,7 +68,7 @@ public:
 		chKey = 0;
 	}
 
-	void buildKey( char * pass )
+	void buildKey( const char * pass )
 	{
 		int len = (int)strlen(pass);
 
@@ -80,8 +82,8 @@ public:
 
 		while ( beg < end ) 
 		{
-			char * ch1 = pass + off % len;
-			char * ch2 = pass + off++ % len;
+			const char * ch1 = pass + off % len;
+			const char * ch2 = pass + off++ % len;
 			*beg++ = (char)(*ch1 * (p + (0x11 * (*ch1 + off))) + *ch2);
 		}
 	}
@@ -110,10 +112,21 @@ public:
 			*buf++ ^= get();
 	}
 	
-	void encode ( char *password, char *passkey )
+	// Encodes password into passkey as a hex string. The destination must be at
+	// least 2 * (40 + strlen(password)) + 1 bytes. Returns false (without
+	// writing) when passkey is too small.
+	bool encode ( const char *password, char *passkey, int passkeySize )
 	{
-		char *pt = passkey;
+		if ( !password )
+			password = "";
+
 		int len = (int)strlen(password);
+		int outLen = ( (int)sizeof(securityKey) + len ) * 2 + 1;
+
+		if ( passkeySize < outLen )
+			return false;
+
+		char *pt = passkey;
 		buildKey( password );
 		initShifts();
 		memcpy ( pt, securityKey, sizeof(securityKey) );
@@ -130,33 +143,54 @@ public:
 		while( len-- )
 			*address-- = (((*end >> 4) & 0x0F) + 'A'),
 			*address-- = ((*end-- & 0x0F) + 'A');
+
+		return true;
 	}
 
-	void decode ( char *passkey, char *password )
+	// Decodes passkey (hex string) into password. Returns false and leaves
+	// password empty on invalid input: odd length, too short (fewer than 40
+	// decoded bytes), characters outside 'A'..'P', or a destination too small.
+	// The input passkey is never modified.
+	bool decode ( const char *passkey, char *password, int passwordSize )
 	{
-		if ( !*passkey )
-			return;
+		if ( passwordSize > 0 )
+			*password = 0;
+
+		if ( !passkey || !*passkey )
+			return false;
 
 		int lenkey = (int)strlen ( passkey );
 		if ( lenkey % 2 )
-			return;
+			return false;
 
-		lenkey /=2;
+		lenkey /= 2;
 
-		int len = lenkey - sizeof(securityKey);
-		char *beg = passkey;
-		char *next = passkey;
+		if ( lenkey < (int)sizeof(securityKey) )
+			return false;
 
-		while( lenkey-- )
-			*beg = *next++ - 'A',*beg++ += (*next++ - 'A') << 4;
+		for ( int i = 0; i < lenkey * 2; ++i )
+		{
+			if ( passkey[i] < 'A' || passkey[i] > 'P' )
+				return false;
+		}
 
-		char *pt = passkey;
-		memcpy ( securityKey, passkey, sizeof(securityKey) );
-		pt += sizeof(securityKey);
+		int len = lenkey - (int)sizeof(securityKey);
+		if ( len + 1 > passwordSize )
+			return false;
+
+		for ( int i = 0; i < (int)sizeof(securityKey); ++i )
+			securityKey[i] = (char)((passkey[2*i] - 'A') + ((passkey[2*i+1] - 'A') << 4));
 		initShifts();
-		make ( pt, len );
-		memcpy ( password, pt, len );
-		password[len]=0;
+
+		int off = (int)sizeof(securityKey) * 2;
+		for ( int i = 0; i < len; ++i )
+		{
+			char b = (char)((passkey[off + 2*i] - 'A') + ((passkey[off + 2*i+1] - 'A') << 4));
+			password[i] = (char)(b ^ get());
+		}
+		password[len] = 0;
+
+		return true;
 	}
 };
 

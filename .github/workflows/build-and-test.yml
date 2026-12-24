@@ -9,12 +9,23 @@ on:
       - '**'
   pull_request:
   workflow_call:
+  workflow_dispatch:
+
+# A new push to a pull request cancels the run it supersedes. Every other run
+# gets its own group (run_id), so branch and release builds are never cancelled.
+concurrency:
+  group: build-and-test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
+    name: >-
+      ${{ matrix.os }}${{ matrix.arch && format(' {0}', matrix.arch) }},
+      Firebird ${{ matrix.firebird-version || matrix.firebird-branch }}${{ matrix.sanitizer && format(', {0}', matrix.sanitizer) }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +33,7 @@ jobs:
           # ── Windows x64 native ──────────────────────────────────────────────
           - os: windows-2022
             artifact-name: windows-x64-binaries
-            firebird-version: '5.0.3'
+            firebird-version: '5.0.4'
           - os: windows-2022
             firebird-branch: master
 
@@ -30,7 +41,7 @@ jobs:
           - os: windows-2022
             artifact-name: windows-x86-binaries
             arch: Win32
-            firebird-version: '5.0.3'
+            firebird-version: '5.0.4'
           - os: windows-2022
             arch: Win32
             firebird-branch: master
@@ -41,38 +52,58 @@ jobs:
             artifact-name: windows-arm64-binaries
             firebird-branch: master
 
+          # The released Linux binaries are built on ubuntu-22.04 on purpose: a
+          # driver needs at least the glibc it was linked against (2.34 there,
+          # 2.38 when built on 26.04), so a newer image would lock out Ubuntu
+          # 22.04, Debian 12 and RHEL 9. Everything else runs on 26.04.
+
           # ── Linux x64 native ─────────────────────────────────────────────────
           - os: ubuntu-22.04
             artifact-name: linux-x64-binaries
-            firebird-version: '5.0.3'
-          - os: ubuntu-22.04
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04
             firebird-branch: master
 
           # ── Linux ARM64 native ──────────────────────────────────────────────
           - os: ubuntu-22.04-arm
             artifact-name: linux-arm64-binaries
-            firebird-version: '5.0.3'
-          - os: ubuntu-22.04-arm
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04-arm
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04-arm
             firebird-branch: master
 
-          # ── Linux x64 sanitizers (Debug, Firebird 5.0.3) ─────────────────────
+          # ── macOS ARM64 (Apple silicon) and x64 (Intel) native ──────────────
+          - os: macos-15
+            artifact-name: macos-arm64-binaries
+            firebird-version: '5.0.4'
+          - os: macos-15-intel
+            artifact-name: macos-x64-binaries
+            firebird-version: '5.0.4'
+          - os: macos-26
+            firebird-branch: master
+
+          # ── Linux x64 sanitizers (Debug, Firebird 5.0.4) ─────────────────────
           # ASAN is temporarily disabled — re-enable once the Linux widechar
           # conversion paths in MainUnicode.cpp are rewritten (#287 Tier 1b,
           # draft PR #291). Until then it fails on a heap-buffer-overflow in
           # SQLGetDiagRecW.
-          # - os: ubuntu-22.04
+          # - os: ubuntu-26.04
           #   sanitizer: Asan
-          #   firebird-version: '5.0.3'
-          - os: ubuntu-22.04
+          #   firebird-version: '5.0.4'
+          - os: ubuntu-26.04
             sanitizer: Valgrind
-            firebird-version: '5.0.3'
+            firebird-version: '5.0.4'
 
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # Full history for git-tag-based versioning
+          persist-credentials: false
 
       - name: Install prerequisites
         shell: pwsh
@@ -80,11 +111,16 @@ jobs:
 
       - name: Install unixODBC (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y unixodbc unixodbc-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unixodbc unixodbc-dev ${{ matrix.sanitizer == 'Valgrind' && 'valgrind' || '' }}
 
-      - name: Install Valgrind
-        if: matrix.sanitizer == 'Valgrind'
-        run: sudo apt-get install -y valgrind
+      - name: Install unixODBC (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install unixodbc
 
       - name: Build, install and test
         shell: pwsh
@@ -92,6 +128,9 @@ jobs:
           API_GITHUB_ACCESS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FIREBIRD_VERSION: ${{ matrix.firebird-version }}
           FIREBIRD_BRANCH: ${{ matrix.firebird-branch }}
+          # Build projects, and the files within each MSVC project, in parallel.
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+          CL: /MP
         run: |
           $archArgs = @{}
           if ('${{ matrix.arch }}') { $archArgs['Architecture'] = '${{ matrix.arch }}' }
@@ -105,6 +144,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact-name }}
+          if-no-files-found: error
           path: |
             build/Release/FirebirdODBC.dll
             build/Release/FirebirdODBC.lib
@@ -115,4 +155,13 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact-name }}
+          if-no-files-found: error
           path: build/libOdbcFb.so
+
+      - name: Upload artifacts (macOS)
+        if: runner.os == 'macOS' && matrix.artifact-name
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact-name }}
+          if-no-files-found: error
+          path: build/libOdbcFb.dylib

@@ -231,12 +231,3 @@ inline int GetServerMajorVersion(SQLHDBC hDbc) {
     SQLGetInfo(hDbc, SQL_DBMS_VER, version, sizeof(version), &len);
     return std::atoi((char*)version);
 }
-
-// Skip a test when running against Firebird 6+.
-// Parameterized query handling changed in Firebird 6 and these tests need updating.
-#define SKIP_ON_FIREBIRD6() \
-    do { \
-        if (GetServerMajorVersion(hDbc) >= 6) { \
-            GTEST_SKIP() << "Broken on Firebird 6 (parameterized query incompatibility - TODO: fix)"; \
-        } \
-    } while (0)

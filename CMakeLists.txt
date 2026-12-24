@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.15)
 
+# The oldest macOS the driver runs on. Must be set before project().
+set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
+
 project(firebird-odbc-driver LANGUAGES CXX C)
 
 # ---------------------------------------------------------------------------
@@ -72,7 +75,7 @@ elseif(NOT MSVC)
         message(STATUS "Valgrind memcheck: ENABLED (${VALGRIND_COMMAND})")
         set(MEMORYCHECK_COMMAND ${VALGRIND_COMMAND})
         set(MEMORYCHECK_COMMAND_OPTIONS
-            "--leak-check=full --error-exitcode=1 --suppressions=${CMAKE_SOURCE_DIR}/valgrind.supp")
+            "--leak-check=full --fair-sched=yes --error-exitcode=1 --suppressions=${CMAKE_SOURCE_DIR}/valgrind.supp")
     endif()
 endif()
 
@@ -131,7 +134,9 @@ else()
     # Compiler optimization flags (from PR #248 / old makefile.linux)
     add_compile_options(
         "$<$<CONFIG:Debug>:-O0;-g3;-D_DEBUG;-fexceptions>"
-        "$<$<CONFIG:Release>:-O3;-DNDEBUG;-ftree-loop-vectorize>"
+        "$<$<CONFIG:Release>:-O3;-DNDEBUG>"
+        # Apple's compiler does not know this option; its -O3 includes it.
+        "$<$<AND:$<CONFIG:Release>,$<NOT:$<PLATFORM_ID:Darwin>>>:-ftree-loop-vectorize>"
         "$<$<CONFIG:RelWithDebInfo>:-O2;-g;-DNDEBUG>"
         "$<$<CONFIG:MinSizeRel>:-Os;-DNDEBUG>"
     )
@@ -159,7 +164,11 @@ if(WIN32)
 else()
     # On Unix-like systems, find ODBC (unixODBC)
     find_package(ODBC REQUIRED)
+    # Homebrew's library directory is not on the default linker path.
+    get_filename_component(ODBC_LIBRARY_DIR "${ODBC_LIBRARY}" DIRECTORY)
+    find_library(ODBCINST_LIBRARY odbcinst HINTS "${ODBC_LIBRARY_DIR}" REQUIRED)
     add_definitions(-DunixODBC)
+    include_directories(${ODBC_INCLUDE_DIRS})
 endif()
 
 # Fetch Firebird public headers from GitHub (replaces vendored FBClient.Headers)
@@ -282,8 +291,8 @@ if(WIN32)
 else()
     target_link_libraries(OdbcFb PRIVATE
         ODBC::ODBC
-        odbcinst
-        dl
+        ${ODBCINST_LIBRARY}
+        ${CMAKE_DL_LIBS}
         pthread
     )
 endif()

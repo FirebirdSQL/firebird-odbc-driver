@@ -38,6 +38,11 @@ namespace OdbcJdbcLibrary {
 class OdbcEnv;
 class OdbcStatement;
 
+// Size of a buffer for the output of getNativeSql(), which does not check it.
+// An escape sequence grows by less than 64 bytes. Outside of these, the largest
+// growth is that of TINYINT, to less than four times its length.
+int nativeSqlBufferSize( const char *sql, int length );
+
 class OdbcConnection : public OdbcObject  
 {
 	enum 
@@ -66,7 +71,6 @@ public:
 	SQLRETURN sqlConnect (const SQLCHAR *dsn, int dsnLength, SQLCHAR*UID,int uidLength,SQLCHAR*password,int passwordLength);
 	DatabaseMetaData* getMetaData();
 	virtual SQLRETURN allocHandle (int handleType, SQLHANDLE *outputHandle);
-	char* appendString (char *ptr, const char *string);
 	SQLRETURN sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMALLINT maxLength, SQLSMALLINT * actualLength );
 	SQLRETURN sqlDisconnect();
 	SQLRETURN sqlGetFunctions (SQLUSMALLINT functionId, SQLUSMALLINT *supportedPtr);

@@ -131,6 +131,8 @@ typedef void (*callbackEvent)( void *interfaseUserEvents, short length, char *up
 typedef size_t (*WCSTOMBS)( char *mbstr,  const wchar_t *wcstr, size_t count );
 typedef size_t (*MBSTOWCS)( wchar_t *wcstr, const char *mbstr, size_t count );
 
+#include <vector>
+
 namespace IscDbcLibrary {
 
 class ServiceManager;
@@ -221,6 +223,8 @@ public:
 //}}} specification jdbc
 
 	virtual bool		isConnected() = 0;
+	virtual bool		cancelOperation() = 0;	// may be called from any thread; false: not now
+	virtual void		absorbCancel() = 0;		// a cancel that came too late stops nothing else
 	virtual void		prepareTransaction() = 0;
 	virtual void		commitAuto() = 0;
 	virtual void		rollbackAuto() = 0;
@@ -524,6 +528,12 @@ public:
 	//virtual void		setSqlSubType ( short subtype ) = 0;
 	virtual void		setSqlLen ( short len ) = 0;
 	virtual short		getSqlMultiple () = 0;
+
+	// True for Firebird BINARY(n) / VARBINARY(n), i.e. CHAR(n) / VARCHAR(n)
+	// CHARACTER SET OCTETS at the wire layer (the FB4+ standard-compliant
+	// aliases).  Implementation in IscHeadSqlVar.h.
+	virtual bool		isBinary () = 0;
+	virtual bool		isVarBinary () = 0;
 
 	virtual char *		getSqlData() = 0;
 	virtual short *		getSqlInd() = 0;
@@ -838,6 +848,15 @@ public:
 	virtual void		prepareStatement(const char * sqlString) = 0;
 	virtual bool		executeStatement() = 0;
 	virtual bool		executeProcedure() = 0;
+	virtual void		commitAutoProcedure() = 0;
+	virtual void		rollbackAutoProcedure() = 0;
+	// Many sets of input values for one INSERT, UPDATE or DELETE, sent together.
+	virtual bool		canBatch() = 0;
+	virtual bool		addBatchSet() = 0;		// false: execute the collected sets first
+	virtual void		executeBatch() = 0;		// stops at the first set that fails
+	virtual const std::vector<int>&
+						getBatchCounts() = 0;	// the records changed by each finished set
+	virtual void		clearBatch() = 0;
 	virtual void		rollbackLocal() = 0;
 	virtual void		commitLocal() = 0;
 	virtual StatementMetaData*	

@@ -137,6 +137,66 @@ IscConnection::~IscConnection()
 		userEvents->release();
 }
 
+// Interrupts what the server is doing for this connection. The thread that
+// waits for the server gets isc_cancelled. This runs in another thread, so it
+// must not use the connection's own status object. Returns false while something
+// runs that must not be interrupted.
+bool IscConnection::cancelOperation()
+{
+	std::lock_guard<std::mutex> lock( cancelMutex );
+
+	if ( uninterruptible )
+		return false;
+
+	if ( databaseHandle )
+	{
+		cancelSent = true;
+
+		IStatus* ownStatus = GDS->_master->getStatus();
+		CheckStatusWrapper status( ownStatus );
+		databaseHandle->cancelOperation( &status, fb_cancel_raise );
+		ownStatus->dispose();	// it fails if there is nothing to cancel
+	}
+
+	return true;
+}
+
+// The server keeps a cancel that finds nothing to stop, and stops the next call
+// with it. Turning cancels off drops it.
+void IscConnection::absorbCancel()
+{
+	{
+		std::lock_guard<std::mutex> lock( cancelMutex );
+		if ( !cancelSent )
+			return;
+		cancelSent = false;
+	}
+
+	if ( databaseHandle )
+	{
+		IStatus* ownStatus = GDS->_master->getStatus();
+		CheckStatusWrapper status( ownStatus );
+		databaseHandle->cancelOperation( &status, fb_cancel_disable );
+		databaseHandle->cancelOperation( &status, fb_cancel_enable );
+		ownStatus->dispose();
+	}
+}
+
+IscConnection::Uninterruptible::Uninterruptible( IscConnection * connect ) : connection( connect )
+{
+	{
+		std::lock_guard<std::mutex> lock( connection->cancelMutex );
+		++connection->uninterruptible;
+	}
+	connection->absorbCancel();
+}
+
+IscConnection::Uninterruptible::~Uninterruptible()
+{
+	std::lock_guard<std::mutex> lock( connection->cancelMutex );
+	--connection->uninterruptible;
+}
+
 bool IscConnection::isConnected()
 {
 	return attachment != NULL;
@@ -200,6 +260,7 @@ UserEvents* IscConnection::prepareUserEvents( PropertiesEvents *context, callbac
 
 void IscConnection::commit()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -221,6 +282,7 @@ void IscConnection::commit()
 
 void IscConnection::rollback()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -1284,6 +1346,40 @@ bool IscConnection::removeSchemaFromSQL( char *strSql, int lenSql, char *strSqlO
 	return success;
 }
 
+static const char * skipWhiteAndComments( const char * p )
+{
+	for ( ;; )
+	{
+		SKIP_WHITE( p );
+
+		if ( p[0] == '-' && p[1] == '-' )
+		{
+			while ( *p && *p != '\n' && *p != '\r' )
+				++p;
+		}
+		else if ( p[0] == '/' && p[1] == '*' )
+		{
+			const char * end = strstr( p + 2, "*/" );
+			if ( !end )
+				return p;
+			p = end + 2;
+		}
+		else
+			return p;
+	}
+}
+
+// tail points just past the ROLLBACK keyword
+static bool isRollbackToSavepoint( const char * tail )
+{
+	tail = skipWhiteAndComments( tail );
+
+	if ( !strncasecmp( tail, "WORK", 4 ) && !IS_IDENT( (unsigned char)tail[4] ) )
+		tail = skipWhiteAndComments( tail + 4 );
+
+	return !strncasecmp( tail, "TO", 2 ) && !IS_IDENT( (unsigned char)tail[2] );
+}
+
 int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 								char * outStatementText, int bufferLength,
 								int * textLength2Ptr)
@@ -1449,7 +1545,12 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 		if ( IS_MATCH( ptOut, "COMMIT" ) )
 			statysModify = -1;
 		else if ( IS_MATCH( ptOut, "ROLLBACK" ) )
-			statysModify = -2;
+		{
+			// The engine handles ROLLBACK [WORK] TO [SAVEPOINT] name. Everything else
+			// ends the transaction, whose handle is owned by the driver.
+			if ( !isRollbackToSavepoint( ptOut + TOKEN_LENGTH( "ROLLBACK" ) ) )
+				statysModify = -2;
+		}
 		else if ( IS_MATCH_EXT( "SET" ) )
 		{
 			if ( IS_MATCH_EXT( "TRANSACTION" ) )
@@ -2228,6 +2329,7 @@ int IscConnection::getDatabaseDialect()
 
 void IscConnection::commitRetaining()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -2248,6 +2350,7 @@ void IscConnection::commitRetaining()
 
 void IscConnection::rollbackRetaining()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )

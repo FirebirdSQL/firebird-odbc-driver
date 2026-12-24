@@ -39,6 +39,7 @@ namespace OdbcJdbcLibrary {
 DescRecord::DescRecord()
 {
 	isDefined = false;
+	isBoundParam = false;
 	isPrepared = false;
 	isIndicatorSqlDa = false;
 	isZeroColumn = false;

@@ -64,13 +64,21 @@ add_executable(firebird_odbc_tests
     # Category A — tests expected to pass on vanilla master
     test_data_types.cpp
     test_result_conversions.cpp
+    test_robustness_inputs.cpp
     test_param_conversions.cpp
+    test_numeric_to_varchar.cpp
     test_prepare.cpp
     test_cursors.cpp
+    test_block_cursor.cpp
     test_cursor_commit.cpp
+    test_stmt_attrs.cpp
     test_cursor_name.cpp
     test_data_at_execution.cpp
     test_array_binding.cpp
+    test_array_reading.cpp
+    test_batch_arrays.cpp
+    test_silent_data_loss.cpp
+    test_cancel_timeout.cpp
     test_bindcol.cpp
     test_descrec.cpp
     test_blob.cpp
@@ -78,11 +86,14 @@ add_executable(firebird_odbc_tests
     test_stmthandles.cpp
     test_wchar.cpp
     test_escape_sequences.cpp
+    test_scalar_escapes.cpp
 
     # Category B — mixed pass/skip
     test_descriptor.cpp
     test_connect_options.cpp
     test_errors.cpp
+    test_client_library.cpp
+    test_security_password.cpp
     test_catalogfunctions.cpp
     test_server_version.cpp
     test_scrollable_cursor.cpp
@@ -112,9 +123,32 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Unit tests of the IscDbc classes (only when built as part of the driver)
+# ---------------------------------------------------------------------------
+if(TARGET IscDbc)
+    target_sources(firebird_odbc_tests PRIVATE
+        test_iscdbc_unit.cpp
+        $<TARGET_OBJECTS:IscDbc>
+    )
+    if(WIN32)
+        # The driver supplies these text conversions to IscDbc.
+        target_sources(firebird_odbc_tests PRIVATE ../MbsAndWcs.cpp)
+    endif()
+    target_link_libraries(firebird_odbc_tests PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# ---------------------------------------------------------------------------
 # Discover tests for CTest
 # ---------------------------------------------------------------------------
 gtest_discover_tests(firebird_odbc_tests
     DISCOVERY_TIMEOUT 30
     DISCOVERY_MODE PRE_TEST
 )
+
+# ---------------------------------------------------------------------------
+# Benchmark. CTest only checks that it works and that its results are right.
+# ---------------------------------------------------------------------------
+add_executable(odbc_benchmark benchmark.cpp)
+target_link_libraries(odbc_benchmark PRIVATE ODBC::ODBC)
+add_test(NAME benchmark_check COMMAND odbc_benchmark --check)
+set_tests_properties(benchmark_check PROPERTIES SKIP_RETURN_CODE 77)

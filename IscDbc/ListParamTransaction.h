@@ -48,56 +48,19 @@ namespace IscDbcLibrary {
 class CNodeParamTransaction
 {
 public:
-	char		nameUnique[32]; // name DSN or similar
-	int			lengthNameUnique;
-	char		nameTransaction[32];
-	int			lengthNameTransaction;
-	char		*tpbBuffer;
-	int			lengthTpbBuffer;
-	bool		autoCommit;
-	int			lockTimeout;
+	char nameUnique[32] = {};
+	int lengthNameUnique = 0;
+	char nameTransaction[32] = {};
+	int lengthNameTransaction = 0;
+	std::vector<char> tpbBuffer;
+	bool autoCommit = false;
+	int lockTimeout = 0;
 
-	CNodeParamTransaction()
+	void setTpbBuffer(const char* data, int length)
 	{
-		tpbBuffer = NULL;
-		remove();
-	}
-	~CNodeParamTransaction()
-	{
-		remove();
-	}
-	void setTpbBuffer( const char * tpbBuf, int lenTpbBuffer )
-	{
-		tpbBuffer = new char[lenTpbBuffer];
-		memcpy( tpbBuffer, tpbBuf, lenTpbBuffer );
-		lengthTpbBuffer = lenTpbBuffer;
-	}
-	void remove()
-	{ 
-		lengthNameUnique = 0;
-		lengthNameTransaction = 0;
-		delete[] tpbBuffer;
-		tpbBuffer = NULL;
-		lengthTpbBuffer = 0;
-		autoCommit = false;
-		lockTimeout = 0;
-	}
-	CNodeParamTransaction & operator =(const CNodeParamTransaction & src)
-	{ 
-		memcpy( nameUnique, src.nameUnique, src.lengthNameUnique );
-		lengthNameUnique = src.lengthNameUnique;
-
-		memcpy( nameTransaction, src.nameTransaction, src.lengthNameTransaction );
-		lengthNameTransaction = src.lengthNameTransaction;
-
-		delete[] tpbBuffer;
-		lengthTpbBuffer = src.lengthTpbBuffer;
-		tpbBuffer = new char[lengthTpbBuffer];
-		memcpy( tpbBuffer, src.tpbBuffer, lengthTpbBuffer );
-		autoCommit = src.autoCommit;
-		lockTimeout = src.lockTimeout;
-
-		return  *this;
+		if (length < 0 || (!data && length)) throw std::invalid_argument("Invalid transaction buffer");
+		if (length) tpbBuffer.assign(data, data + length);
+		else tpbBuffer.clear();
 	}
 	int getMaxLengthName() { return 31; }
 };
