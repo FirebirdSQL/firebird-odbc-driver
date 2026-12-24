@@ -35,6 +35,14 @@
    obj:*/plugins/libEngine*.so*
 }
 
+# The same while it creates a database.
+{
+   firebird_engine_uninitialised_strlen
+   Memcheck:Cond
+   fun:strlen
+   obj:*/plugins/libEngine*.so*
+}
+
 # Creating an array column with two dimensions: the uninitialised bytes come
 # from the stack of the Firebird 5.0.4 engine plugin, not from the driver.
 {

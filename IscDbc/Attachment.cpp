@@ -76,6 +76,15 @@ Attachment::Attachment()
 	majorFb = 1;
 	minorFb = 0;
 	versionFb = 0;
+	// openDatabase() ends before it sets these when it only drops a database
+	pageSize = 0;
+	connectionTimeout = 0;
+	serverBaseLevel = 0;
+	databaseDialect = SQL_DIALECT_V5;
+	quotedIdentifier = true;
+	sensitiveIdentifier = false;
+	autoQuotedIdentifier = false;
+	transactionIsolation = 0;
 }
 
 Attachment::~Attachment()
@@ -339,6 +348,7 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 		try
 		{
 			databaseHandle->dropDatabase( &throw_status );
+			databaseHandle = nullptr;	// it is released with that
 		}
 		catch( const FbException& error )
 		{

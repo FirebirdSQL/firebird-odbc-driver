@@ -351,6 +351,9 @@ Firebird::ITransaction* IscConnection::startTransaction()
     if ( tr.transactionHandle )
         return tr.transactionHandle;
 
+	if ( !databaseHandle )
+		throw SQLEXCEPTION( CONNECTION_ERROR, "There is no database, the connection dropped it" );
+
 	IUtil* utl    = GDS->_master->getUtilInterface();
 	IXpbBuilder* tpb = nullptr;
 	ThrowStatusWrapper status( GDS->_status );
