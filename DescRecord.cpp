@@ -53,6 +53,7 @@ DescRecord::DescRecord()
 	sizeColumnExtendedFetch = 0;
 	dataOffset = 0;
 	currentFetched = 0;
+	getDataFetched = 0;
 	headSqlVarPtr = NULL;
 	dataBlobPtr = NULL;
 
@@ -79,13 +80,7 @@ DescRecord::DescRecord()
 	unNamed = SQL_NAMED;
 	dataPtr = NULL;
 	fnConv = NULL;
-#ifdef _WINDOWS
-	WcsToMbs = _WcsToMbs;
-	MbsToWcs = _MbsToWcs;
-#else
-	WcsToMbs = wcstombs;
-	MbsToWcs = mbstowcs;
-#endif
+	highSurrogate = 0;
 }
 
 DescRecord::~DescRecord()
@@ -214,11 +209,24 @@ void DescRecord::beginBlobDataTransfer()
 {
 	dataBlobPtr->clear();
 	startedTransfer = true;
+	highSurrogate = 0;
 }
 
 void DescRecord::putBlobSegmentData (int length, const void *bytes)
 {
 	dataBlobPtr->putLongSegment (length, (char*)bytes);
+}
+
+void DescRecord::joinPiece(const WideChar *text, size_t length, std::vector<WideChar> &piece)
+{
+	if ( !length )
+		return;
+	if ( highSurrogate )
+		piece.push_back( highSurrogate );
+	piece.insert( piece.end(), text, text + length );
+	highSurrogate = isHighSurrogate( piece.back() ) ? piece.back() : 0;
+	if ( highSurrogate )
+		piece.pop_back();
 }
 
 void DescRecord::endBlobDataTransfer()

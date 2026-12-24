@@ -2061,9 +2061,11 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 	}
 
 	DescRecord *record = implementationGetDataDescriptor->getDescRecord (column);
+	bool continues = record->getDataFetched == countFetched;
 	
 	if ( record->callType != cType )
 	{
+		continues = false;
 		record->parameterType = SQL_PARAM_OUTPUT;
 
 		if ( cType == SQL_ARD_TYPE )
@@ -2105,11 +2107,19 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 			CBindColumn &bindCol = (*listBindGetData)[column];
 			convert->setBindOffsetPtrTo(NULL, NULL);
 
+			// Only calls for the same row and type return the next part. What another
+			// type or a bound column has read says nothing about this buffer.
+			if ( !continues )
+			{
+				bindCol.impRecord->currentFetched = 0;
+				record->getDataFetched = countFetched;
+			}
+
 			int retcode = (convert->*bindCol.appRecord->fnConv)(bindCol.impRecord,bindCol.appRecord);
 			if ( retcode )
 			{
-				if ( retcode == SQL_NO_DATA )
-					return SQL_NO_DATA;
+				if ( retcode == SQL_NO_DATA || retcode == SQL_ERROR )
+					return retcode;
 				return SQL_SUCCESS_WITH_INFO;
 			}
 		}
@@ -3807,7 +3817,11 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 	{
 		if ( binding->startedTransfer )
 		{
-			; // continue into (this->*execute)();
+			// The other half of the last character never came
+			if ( binding->highSurrogate )
+				return abandonNeedData( binding, convert->postCharacterError() );
+
+			// continue into (this->*execute)();
 		}
 		else
 		{
@@ -3871,6 +3885,19 @@ static bool isStreamedType( int conciseType )
 	return conciseType == SQL_C_CHAR || conciseType == SQL_C_WCHAR || conciseType == SQL_C_BINARY;
 }
 
+// The value was not taken over: give up this execution
+SQLRETURN OdbcStatement::abandonNeedData( DescRecord * binding, SQLRETURN ret )
+{
+	binding->startedTransfer = false;
+	binding->dataOffset = 0;
+	binding->highSurrogate = 0;
+	parameterNeedData = 0;
+	if ( needDataParamArray && implementationParamDescriptor->headArrayStatusPtr )
+		implementationParamDescriptor->headArrayStatusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
+	needDataParamArray = false;
+	return ret;
+}
+
 SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 {
 	ServerCall call( this );
@@ -3889,7 +3916,7 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 
 		if ( valueSize == SQL_NTS )
 			if ( binding->conciseType == SQL_C_WCHAR )
-				valueSize = (SQLINTEGER)wcslen( (wchar_t*)value ) * sizeof(wchar_t);
+				valueSize = (SQLLEN)( wideLength( (WideChar*)value ) * sizeof(WideChar) );
 			else // if ( binding->conciseType == SQL_C_CHAR )
 				valueSize = (SQLINTEGER)strlen( (char*)value );
 
@@ -3899,22 +3926,18 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 			{
 				CBindColumn &bindParam = (*listBindIn)[ parameterNeedData - 1 ];
 
-				// for WcsToMbs we need to assure a L'\0' terminated source buffer
-				wchar_t* wcEnd = ((wchar_t*) value) + valueSize / sizeof(wchar_t);
-				wchar_t wcSave = *wcEnd;
-				*wcEnd = L'\0';
+				std::vector<WideChar> piece;
+				binding->joinPiece( (WideChar*)value, wideLength( (WideChar*)value, valueSize / sizeof(WideChar) ), piece );
 
-				// ipd->headSqlVarPtr->getSqlMultiple() cannot be used to calculate the conversion
-				// buffer size, because for blobs it seems to return always 1
-				// so we call the conversion function to calculate the required buffer size
-				// size_t lenMbs = valueSize / sizeof(wchar_t) * ipd->headSqlVarPtr->getSqlMultiple();
-				size_t lenMbs = bindParam.impRecord->WcsToMbs(NULL, (const wchar_t*)value, 0 );
-				char* tempValue = new char[lenMbs+1];
-				lenMbs = bindParam.impRecord->WcsToMbs(tempValue, (const wchar_t*)value, lenMbs );
-				binding->putBlobSegmentData (lenMbs, tempValue);
-				delete [] tempValue;
+				std::vector<char> text( piece.size() * WideCodec::MAX_BYTES_PER_UNIT + 1 );
+				bool lossy = false;
+				const size_t length = bindParam.impRecord->codec.fromWide( piece.data(), piece.size(),
+																text.data(), text.size(), &lossy );
+				if ( lossy )
+					return abandonNeedData( binding, convert->postCharacterError() );
 
-				*wcEnd = wcSave;
+				if ( length )
+					binding->putBlobSegmentData( (int)length, text.data() );
 			}
 			else
 				binding->putBlobSegmentData (valueSize, value);
@@ -3923,11 +3946,14 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 	else
 	{
 		if ( !binding->startedTransfer )
+		{
 			binding->startedTransfer = true;
+			binding->highSurrogate = 0;
+		}
 
 		if ( valueSize == SQL_NTS )
 			if ( binding->conciseType == SQL_C_WCHAR )
-				valueSize = (SQLINTEGER)wcslen( (wchar_t*)value ) * sizeof(wchar_t);
+				valueSize = (SQLLEN)( wideLength( (WideChar*)value ) * sizeof(WideChar) );
 			else // if ( binding->conciseType == SQL_C_CHAR )
 				valueSize = (SQLINTEGER)strlen( (char*)value );
 
@@ -3953,14 +3979,7 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 
 		if ( ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO )
 		{
-			// the value was not taken over: give up this execution
-			binding->startedTransfer = false;
-			binding->dataOffset = 0;
-			parameterNeedData = 0;
-			if ( needDataParamArray && implementationParamDescriptor->headArrayStatusPtr )
-				implementationParamDescriptor->headArrayStatusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
-			needDataParamArray = false;
-			return ret;
+			return abandonNeedData( binding, ret );
 		}
 
 		// NULL for a BLOB is complete, there is no stream to store

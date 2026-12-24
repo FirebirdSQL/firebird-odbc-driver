@@ -25,6 +25,8 @@
 #endif
 #include <stdio.h>
 #include <algorithm>
+#include <limits>
+#include <string.h>
 #include <vector>
 #include "OdbcJdbc.h"
 #include "OdbcEnv.h"
@@ -40,202 +42,130 @@
 extern FILE	*logFile;
 using namespace OdbcJdbcLibrary;
 
-#ifdef _WINDOWS
-extern UINT codePage; // from Main.cpp
-#endif
+// The ...W functions call the same code as the others, with the text converted to the
+// character set of the connection before, or to UTF-16 after.
 
-template <typename TypeRealLen = SQLSMALLINT>
-class ConvertingString
+// Text from the application
+class WideInput
 {
-	enum typestring { NONE, WIDECHARS, BYTESCHARS };
+	std::vector<SQLCHAR> text;
+	bool isNull;
+	bool lossy;
 
-	SQLCHAR		*byteString;
-	SQLWCHAR	*unicodeString;
-	TypeRealLen	*realLength;
-	int			lengthString;
-	typestring	isWhy;
-	bool		returnCountOfBytes;
-	OdbcConnection *connection;
-	
 public:
-	void setConnection( OdbcConnection *connect )
+	// length is a number of characters, or SQL_NTS
+	WideInput( OdbcConnection *connection, const SQLWCHAR *wide, SQLINTEGER length )
+		: isNull( !wide ), lossy( false )
 	{
-		connection = connect;
+		if ( !wide )
+			return;
+
+		const size_t units = wideLength( (const WideChar*)wide, length >= 0 ? (size_t)length : (size_t)-1 );
+		text.resize( units * WideCodec::MAX_BYTES_PER_UNIT + 1 );
+		text.resize( connection->codec.fromWide( (const WideChar*)wide, units, (char*)text.data(), text.size() - 1, &lossy ) );
+		text.push_back( 0 );
 	}
 
-	ConvertingString() 
+	operator SQLCHAR*()	{ return isNull ? NULL : text.data(); }
+	int getLength() const { return isNull ? 0 : (int)text.size() - 1; }
+
+	// True if the text has characters that the connection's character set does not have
+	bool isLossy() const { return lossy; }
+};
+
+// Text for the application. The function writes it to this buffer, and finish(), or the
+// destructor, converts it. The buffer has more room than the application's, as a character
+// can need more bytes, and as the length of the whole text is wanted.
+template <typename LengthType = SQLSMALLINT>
+class WideOutput
+{
+	std::vector<SQLCHAR> text;
+	SQLWCHAR	*wide;
+	size_t		room;
+	LengthType	*realLength;
+	int			unit;
+	WideCodec	codec;
+	bool		finished;
+
+public:
+	// bufferLength, and the length returned to pLength, are bytes or characters
+	WideOutput( OdbcConnection *connection, SQLINTEGER bufferLength, SQLPOINTER buffer, LengthType *pLength = NULL, bool isBytes = true )
+		: wide( (SQLWCHAR*)buffer ), room( 0 ), realLength( pLength ), unit( isBytes ? (int)sizeof( SQLWCHAR ) : 1 ), finished( false )
 	{
-		isWhy = NONE;
-		returnCountOfBytes = true;
-		unicodeString = NULL;
-		byteString = NULL;
-		realLength = NULL;
-		lengthString = 0;
-		connection = NULL;
-	}
-
-	ConvertingString( int length, SQLWCHAR *wcString, TypeRealLen *pLength = NULL, bool retCountOfBytes = true )
-	{
-		connection = NULL;
-		realLength = pLength;
-		returnCountOfBytes = retCountOfBytes;
-
-		if ( wcString )
-		{
-			isWhy = BYTESCHARS;
-			unicodeString = wcString;
-			if ( length <= 0 )		// there is no room for anything
-				lengthString = 0;
-			else if ( retCountOfBytes )
-				lengthString = length / sizeof(wchar_t);
-			else
-				lengthString = length;
-		}
-		else
-			isWhy = NONE;
-
-		Alloc();
-	}
-
-	ConvertingString( OdbcConnection *connect, SQLWCHAR *wcString, int length )
-	{
-		connection = connect;
-		realLength = NULL;
-		unicodeString = NULL;
-		returnCountOfBytes = true;
-		isWhy = BYTESCHARS;
-
-		if ( wcString )
-			convUnicodeToString( wcString, length );
-		else
-		{
-			byteString = NULL;
-			lengthString = 0;
-		}
-	}
-
-	operator SQLCHAR*()	{ return byteString; }
-	int getLength() { return lengthString; }
-
-	~ConvertingString() 
-	{
-		switch ( isWhy )
-		{
-		case BYTESCHARS:
-
-			if ( unicodeString && lengthString > 0 )
-			{
-				size_t len;
-
-				if ( connection )
-					len = connection->MbsToWcs( (wchar_t*)unicodeString, (const char*)byteString, lengthString );
-				else
-				{
-#ifdef _WINDOWS
-					len = MultiByteToWideChar( codePage, 0, (const char*)byteString, -1,
-											  unicodeString, lengthString );
-					if ( len > 0 )
-						len--;
-#else
-					len = mbstowcs( (wchar_t*)unicodeString, (const char*)byteString, lengthString );
-#endif
-				}
-
-				if ( len > 0 )
-				{
-					*(LPWSTR)(unicodeString + len) = L'\0';
-
-					if ( realLength )
-					{
-						if ( returnCountOfBytes )
-							*realLength = (TypeRealLen)( len * 2 );
-						else
-							*realLength = (TypeRealLen)len;
-					}
-				}
-			}
-
-			delete[] byteString;
-			break;
-
-		case NONE:
-			if ( realLength && returnCountOfBytes )
-				*realLength *= 2;
-			break;
-		}
-	}
-
-	SQLCHAR * convUnicodeToString( SQLWCHAR *wcString, int length )
-	{
-		size_t bytesNeeded;
-		wchar_t *ptEndWC = NULL;
-		wchar_t saveWC;
-
-		if ( length == SQL_NTS )
-			length = (int)wcslen( (const wchar_t*)wcString );
-		else if ( wcString[length] != L'\0' )
-		{
-			ptEndWC = (wchar_t*)&wcString[length];
-			saveWC = *ptEndWC;
-			*ptEndWC = L'\0';
-		}
-
 		if ( connection )
-			bytesNeeded = connection->WcsToMbs( NULL, (const wchar_t*)wcString, length );
-		else
+			codec = connection->codec;
+
+		if ( buffer && bufferLength > 0 )
+			room = bufferLength / unit;
+
+		if ( room )
 		{
-#ifdef _WINDOWS
-			bytesNeeded = WideCharToMultiByte( codePage, (DWORD)0, wcString, length, NULL, (int)0, NULL, NULL );
-#else
-			bytesNeeded = wcstombs( NULL, (const wchar_t*)wcString, length );
-#endif
+			const size_t size = MAX( room * WideCodec::MAX_BYTES_PER_UNIT + 1, (size_t)4096 );
+			text.assign( MIN( size, (size_t)( std::numeric_limits<SQLSMALLINT>::max )() ), 0 );
+			if ( text.size() < room )
+				text.resize( room );
 		}
-
-		byteString = new SQLCHAR[ bytesNeeded + 2 ];
-
-		if ( connection )
-			bytesNeeded = connection->WcsToMbs( (char *)byteString, (const wchar_t*)wcString, bytesNeeded );
-		else
-		{
-#ifdef _WINDOWS
-			bytesNeeded = WideCharToMultiByte( codePage, 0, wcString, length, (LPSTR)byteString, (int)bytesNeeded, NULL, NULL );
-#else
-			bytesNeeded = wcstombs( (char *)byteString, (const wchar_t*)wcString, bytesNeeded );
-#endif
-		}
-
-		byteString[ bytesNeeded ] = '\0';
-		lengthString = (int)bytesNeeded;
-
-		if ( ptEndWC )
-			*ptEndWC = saveWC;
-
-		return byteString;
 	}
 
-protected:
-	void Alloc()
-	{
-		switch ( isWhy )
-		{
-		case BYTESCHARS:
-			if ( lengthString )
-			{
-				byteString = new SQLCHAR[ lengthString + 2 ];
-				memset(byteString, 0, lengthString + 2); 
-			}
-			else
-				byteString = NULL;
-			break;
+	~WideOutput() { finish( SQL_SUCCESS, NULL ); }
 
-		case NONE:
-			unicodeString = NULL;
-			byteString = NULL;
-			lengthString = 0;
-			break;
+	operator SQLCHAR*()	{ return room ? text.data() : NULL; }
+	int getLength() const { return (int)text.size(); }
+
+	// ret is what the function returned. If the text does not fit, this is reported
+	// by object, if there is one.
+	SQLRETURN finish( SQLRETURN ret, OdbcObject *object )
+	{
+		if ( finished )
+			return ret;
+		finished = true;
+
+		if ( !SQL_SUCCEEDED( ret ) )
+			return ret;
+
+		if ( !room )
+		{
+			if ( realLength )
+				*realLength = (LengthType)( *realLength * unit );
+			return ret;
 		}
+
+		const char *bytes = (const char*)text.data();
+		const size_t length = strnlen( bytes, text.size() );
+		std::vector<WideChar> units( length + 1 );
+		const size_t count = codec.toWide( bytes, length, units.data() );
+		size_t copied = MIN( count, room - 1 );
+
+		// Not half of a character
+		if ( copied < count && copied && isHighSurrogate( units[copied - 1] ) )
+			--copied;
+
+		std::copy( units.begin(), units.begin() + copied, wide );
+		wide[copied] = 0;
+
+		if ( realLength )
+		{
+			// Longer than even this buffer: then the function knows the length
+			const size_t whole = *realLength >= 0 && (size_t)*realLength >= text.size() ? (size_t)*realLength : count;
+			*realLength = (LengthType)( whole * unit );
+		}
+
+		if ( copied < count && ret == SQL_SUCCESS )
+		{
+			ret = SQL_SUCCESS_WITH_INFO;
+			if ( object )
+				object->postError( "01004", "String data, right truncated" );
+		}
+
+		return ret;
 	}
 };
+
+static SQLRETURN refuseText( OdbcObject *object )
+{
+	object->clearErrors();
+	return object->sqlReturn( SQL_ERROR, "22018", "The text has characters that do not exist in the character set of the connection" );
+}
 
 // Shared by SQLColAttributesW and SQLColAttributeW
 
@@ -260,15 +190,13 @@ static SQLRETURN colAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	case SQL_DESC_SCHEMA_NAME:
 	case SQL_DESC_CATALOG_NAME:
 
-		if ( bufferLength >= (int)sizeof(wchar_t) )
+		if ( bufferLength >= (int)sizeof(SQLWCHAR) )
 		{
-			ConvertingString<> CharacterAttribute( bufferLength,
-														(SQLWCHAR *)characterAttribute, stringLength );
-			CharacterAttribute.setConnection( GETCONNECT_STMT( hStmt ) );
+			WideOutput<> CharacterAttribute( GETCONNECT_STMT( hStmt ), bufferLength, characterAttribute, stringLength );
 
-			return ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
+			return CharacterAttribute.finish( ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
 											(SQLPOINTER)(SQLCHAR*)CharacterAttribute, CharacterAttribute.getLength(),
-											stringLength, numericAttribute );
+											stringLength, numericAttribute ), (OdbcStatement*) hStmt );
 		}
 		else
 		{
@@ -312,9 +240,9 @@ SQLRETURN SQL_API SQLConnectW( SQLHDBC hDbc,
 	TRACE ("SQLConnectW");
 	GUARD_HDBC( hDbc );
 
-	ConvertingString<> ServerName( (OdbcConnection*)hDbc, serverName, nameLength1 );
-	ConvertingString<> UserName( (OdbcConnection*)hDbc, userName, nameLength2 );
-	ConvertingString<> Authentication( (OdbcConnection*)hDbc, authentication, nameLength3 );
+	WideInput ServerName( (OdbcConnection*)hDbc, serverName, nameLength1 );
+	WideInput UserName( (OdbcConnection*)hDbc, userName, nameLength2 );
+	WideInput Authentication( (OdbcConnection*)hDbc, authentication, nameLength3 );
 
 	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlConnect( ServerName, ServerName.getLength(), UserName,
 												UserName.getLength(), Authentication, Authentication.getLength() );
@@ -353,13 +281,12 @@ SQLRETURN SQL_API SQLDescribeColW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 													nameLength, dataType, columnSize,
 													decimalDigits, nullable );
 
-	ConvertingString<> ColumnName( bufferLength, columnName, nameLength, false );
-	ColumnName.setConnection( GETCONNECT_STMT( hStmt ) );
+	WideOutput<> ColumnName( GETCONNECT_STMT( hStmt ), bufferLength, columnName, nameLength, false );
 
-	return ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
+	return ColumnName.finish( ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
 													ColumnName, ColumnName.getLength(),
 													nameLength, dataType, columnSize,
-													decimalDigits, nullable );
+													decimalDigits, nullable ), (OdbcStatement*) hStmt );
 }
 
 ///// SQLErrorW /////	ODBC 1.0	///// Deprecated
@@ -372,27 +299,28 @@ SQLRETURN SQL_API SQLErrorW( SQLHENV hEnv,
 {
 	TRACE("SQLErrorW");
 
-	ConvertingString<> State( 12, sqlState );
-	ConvertingString<> Buffer( msgBufferLength, msgBuffer, msgLength, false );
+	OdbcConnection *connection = hStmt ? GETCONNECT_STMT( hStmt ) : (OdbcConnection*)hDbc;
+	WideOutput<> State( connection, 12, sqlState );
+	WideOutput<> Buffer( connection, msgBufferLength, msgBuffer, msgLength, false );
 
 	if ( hStmt )
 	{
 		GUARD_HSTMT( hStmt );
-		Buffer.setConnection( GETCONNECT_STMT( hStmt ) );
-		return ((OdbcStatement*)hStmt)->sqlError( State, nativeErrorCode, Buffer,
-												 Buffer.getLength(), msgLength );
+		return State.finish( Buffer.finish( ((OdbcStatement*)hStmt)->sqlError( State, nativeErrorCode, Buffer,
+												 Buffer.getLength(), msgLength ), NULL ), NULL );
 	}
 	if ( hDbc )
 	{
 		GUARD_HDBC( hDbc );
-		Buffer.setConnection( (OdbcConnection*)hDbc );
-		return ((OdbcConnection*)hDbc)->sqlError( State, nativeErrorCode, Buffer,
-												 Buffer.getLength(), msgLength );
+		return State.finish( Buffer.finish( ((OdbcConnection*)hDbc)->sqlError( State, nativeErrorCode, Buffer,
+												 Buffer.getLength(), msgLength ), NULL ), NULL );
 	}
 	if ( hEnv )
-		return ((OdbcEnv*)hEnv)->sqlError( State, nativeErrorCode, Buffer,
-										  Buffer.getLength(), msgLength );
+		return State.finish( Buffer.finish( ((OdbcEnv*)hEnv)->sqlError( State, nativeErrorCode, Buffer,
+										  Buffer.getLength(), msgLength ), NULL ), NULL );
 
+	State.finish( SQL_ERROR, NULL );
+	Buffer.finish( SQL_ERROR, NULL );
 	return SQL_ERROR;
 }
 
@@ -403,7 +331,9 @@ SQLRETURN SQL_API SQLExecDirectW( SQLHSTMT hStmt, SQLWCHAR *statementText, SQLIN
 	TRACE ("SQLExecDirectW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> StatementText( GETCONNECT_STMT( hStmt ), statementText, textLength );
+	WideInput StatementText( GETCONNECT_STMT( hStmt ), statementText, textLength );
+	if ( StatementText.isLossy() )
+		return refuseText( (OdbcStatement*) hStmt );
 
 	return ((OdbcStatement*) hStmt)->sqlExecDirect( StatementText, StatementText.getLength() );
 }
@@ -417,10 +347,10 @@ SQLRETURN SQL_API SQLGetCursorNameW( SQLHSTMT hStmt, SQLWCHAR *cursorName,
 	GUARD_HSTMT( hStmt );
 
 	bool isByte = false;
-	ConvertingString<> CursorName( bufferLength, cursorName, nameLength, isByte );
-	CursorName.setConnection( GETCONNECT_STMT( hStmt ) );
+	WideOutput<> CursorName( GETCONNECT_STMT( hStmt ), bufferLength, cursorName, nameLength, isByte );
 
-	return ((OdbcStatement*) hStmt)->sqlGetCursorName( CursorName, CursorName.getLength(), nameLength );
+	return CursorName.finish( ((OdbcStatement*) hStmt)->sqlGetCursorName( CursorName, CursorName.getLength(), nameLength ),
+							  (OdbcStatement*) hStmt );
 }
 
 ///// SQLPrepareW /////	ODBC 1.0	///// ISO 92
@@ -431,7 +361,9 @@ SQLRETURN SQL_API SQLPrepareW( SQLHSTMT hStmt,
 	TRACE ("SQLPrepareW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> StatementText( GETCONNECT_STMT( hStmt ), statementText, textLength );
+	WideInput StatementText( GETCONNECT_STMT( hStmt ), statementText, textLength );
+	if ( StatementText.isLossy() )
+		return refuseText( (OdbcStatement*) hStmt );
 	
 	return ((OdbcStatement*) hStmt)->sqlPrepare( StatementText, StatementText.getLength() );
 }
@@ -444,7 +376,7 @@ SQLRETURN SQL_API SQLSetCursorNameW( SQLHSTMT hStmt, SQLWCHAR *cursorName,
 	TRACE ("SQLSetCursorNameW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CursorName( GETCONNECT_STMT( hStmt ), cursorName, nameLength );
+	WideInput CursorName( GETCONNECT_STMT( hStmt ), cursorName, nameLength );
 
 	return ((OdbcStatement*) hStmt)->sqlSetCursorName( CursorName, CursorName.getLength() );
 }
@@ -460,10 +392,10 @@ SQLRETURN SQL_API SQLColumnsW( SQLHSTMT hStmt,
 	TRACE ("SQLColumnsW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
-	ConvertingString<> ColumnName( GETCONNECT_STMT( hStmt ), columnName, nameLength4 );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
+	WideInput ColumnName( GETCONNECT_STMT( hStmt ), columnName, nameLength4 );
 
 	return ((OdbcStatement*) hStmt)->sqlColumns( CatalogName, CatalogName.getLength(),
 												SchemaName, SchemaName.getLength(),
@@ -481,24 +413,25 @@ SQLRETURN SQL_API SQLDriverConnectW( SQLHDBC hDbc, SQLHWND hWnd, SQLWCHAR *szCon
 	TRACE ("SQLDriverConnectW");
 	GUARD_HDBC( hDbc );
 
-	ConvertingString<> ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, cbConnStrIn );
-	ConvertingString<> ConnStrOut( cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
-	ConnStrOut.setConnection( (OdbcConnection*)hDbc );
+	WideInput ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, cbConnStrIn );
+	// The connection string goes back the way it came: its character set is only
+	// that of the connection once there is one
+	WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
 
-	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlDriverConnect( hWnd, ConnStrIn, ConnStrIn.getLength(),
+	SQLRETURN ret = ConnStrOut.finish( ((OdbcConnection*) hDbc)->sqlDriverConnect( hWnd, ConnStrIn, ConnStrIn.getLength(),
 													ConnStrOut, ConnStrOut.getLength(), pcbConnStrOut,
-													fDriverCompletion );
+													fDriverCompletion ), (OdbcConnection*) hDbc );
 	LOG_PRINT(( logFile, 
 				"SQLDriverConnectW     : Line %d\n"
 				"   +status            : %d\n"
 				"   +hDbc              : %p\n"
-				"   +szConnStrIn       : %S\n"
-				"   +szConnStrOut      : %S\n\n",
+				"   +szConnStrIn       : %s\n"
+				"   +szConnStrOut      : %s\n\n",
 					__LINE__,
 					ret,
 					hDbc,
-					szConnStrIn ? szConnStrIn : (SQLWCHAR*)"",
-					szConnStrOut ? szConnStrOut : (SQLWCHAR*)"" ));
+					szConnStrIn ? (char*)(SQLCHAR*)ConnStrIn : "",
+					(SQLCHAR*)ConnStrOut ? (char*)(SQLCHAR*)ConnStrOut : "" ));
 
 	return ret;
 }
@@ -520,11 +453,10 @@ SQLRETURN SQL_API SQLGetConnectOptionW( SQLHDBC hDbc, SQLUSMALLINT option, SQLPO
 		{
 			bufferLength = SQL_MAX_OPTION_STRING_LENGTH;
 
-			ConvertingString<> ConnStrOut( bufferLength, (SQLWCHAR *)value );
-			ConnStrOut.setConnection( (OdbcConnection*)hDbc );
+			WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, bufferLength, value );
 
-			return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option,
-													ConnStrOut, ConnStrOut.getLength(), NULL );
+			return ConnStrOut.finish( ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option,
+													ConnStrOut, ConnStrOut.getLength(), NULL ), (OdbcConnection*) hDbc );
 		}
 	default:
 		bufferLength = 0;
@@ -585,11 +517,10 @@ SQLRETURN SQL_API SQLGetInfoW( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER i
 
 		if ( bufferLength > 0 )
 		{
-			ConvertingString<> InfoValue( bufferLength, (SQLWCHAR *)infoValue, stringLength );
-			InfoValue.setConnection( (OdbcConnection*)hDbc );
+			WideOutput<> InfoValue( (OdbcConnection*)hDbc, bufferLength, infoValue, stringLength );
 
-			return ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, (SQLPOINTER)(SQLCHAR*)InfoValue,
-														InfoValue.getLength(), stringLength );
+			return InfoValue.finish( ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, (SQLPOINTER)(SQLCHAR*)InfoValue,
+														InfoValue.getLength(), stringLength ), (OdbcConnection*) hDbc );
 		}
 		else
 		{
@@ -628,9 +559,8 @@ SQLRETURN SQL_API SQLSetConnectOptionW( SQLHDBC hDbc, SQLUSMALLINT option, SQLUL
 	case SQL_ATTR_TRACEFILE:
 	case SQL_ATTR_TRANSLATE_LIB:
 		{
-			SQLINTEGER bufferLength = SQL_MAX_OPTION_STRING_LENGTH;
-
-			ConvertingString<> Value( (OdbcConnection*)hDbc, (SQLWCHAR *)value, bufferLength );
+			// There is no length, so the value is terminated
+			WideInput Value( (OdbcConnection*)hDbc, (SQLWCHAR *)value, SQL_NTS );
 
 			return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, 
 												(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
@@ -652,9 +582,9 @@ SQLRETURN SQL_API SQLSpecialColumnsW( SQLHSTMT hStmt, SQLUSMALLINT identifierTyp
 	TRACE ("SQLSpecialColumnsW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
 
 	return ((OdbcStatement*) hStmt)->sqlSpecialColumns( identifierType,
 														CatalogName, CatalogName.getLength(),
@@ -674,9 +604,9 @@ SQLRETURN SQL_API SQLStatisticsW( SQLHSTMT hStmt,
 	TRACE ("SQLStatisticsW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
 
 	return ((OdbcStatement*) hStmt)->sqlStatistics( CatalogName, CatalogName.getLength(),
 													SchemaName, SchemaName.getLength(),
@@ -695,10 +625,10 @@ SQLRETURN SQL_API SQLTablesW( SQLHSTMT hStmt,
 	TRACE ("SQLTablesW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
-	ConvertingString<> TableType( GETCONNECT_STMT( hStmt ), tableType, nameLength4 );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
+	WideInput TableType( GETCONNECT_STMT( hStmt ), tableType, nameLength4 );
 
 	return ((OdbcStatement*) hStmt)->sqlTables( CatalogName, CatalogName.getLength(),
 												SchemaName, SchemaName.getLength(),
@@ -716,15 +646,18 @@ SQLRETURN SQL_API SQLBrowseConnectW( SQLHDBC hDbc,
 	TRACE ("SQLBrowseConnectW");
 	GUARD_HDBC( hDbc );
 
-	bool isByte = !( cbConnStrIn % 2 );
+	WideInput ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, cbConnStrIn );
+	WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut );
 
-	ConvertingString<> ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, isByte ? cbConnStrIn : cbConnStrIn * 2 );
-	ConvertingString<> ConnStrOut( cbConnStrOutMax, szConnStrOut, pcbConnStrOut );
-	ConnStrOut.setConnection( (OdbcConnection*)hDbc );
-
-	return ((OdbcConnection*) hDbc)->sqlBrowseConnect( ConnStrIn, ConnStrIn.getLength(),
+	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlBrowseConnect( ConnStrIn, ConnStrIn.getLength(),
 													  ConnStrOut, ConnStrOut.getLength(),
 													  pcbConnStrOut );
+	if ( ret == SQL_NEED_DATA )		// the string says what is missing
+	{
+		ConnStrOut.finish( SQL_SUCCESS, NULL );
+		return ret;
+	}
+	return ConnStrOut.finish( ret, (OdbcConnection*) hDbc );
 }
 
 ///// SQLDataSourcesW /////
@@ -738,12 +671,13 @@ SQLRETURN SQL_API SQLDataSourcesW( SQLHENV hEnv,
 	TRACE ("SQLDataSourcesW");
 	GUARD_ENV( hEnv );
 
-	ConvertingString<> ServerName( bufferLength1, serverName, nameLength1 );
-	ConvertingString<> Description( bufferLength2, description, nameLength2 );
+	WideOutput<> ServerName( NULL, bufferLength1, serverName, nameLength1 );
+	WideOutput<> Description( NULL, bufferLength2, description, nameLength2 );
 
-	return ((OdbcEnv*)hEnv)->sqlDataSources( direction, ServerName,
+	SQLRETURN ret = ((OdbcEnv*)hEnv)->sqlDataSources( direction, ServerName,
 											ServerName.getLength(), nameLength1, Description,
 											Description.getLength(), nameLength2 );
+	return Description.finish( ServerName.finish( ret, (OdbcEnv*)hEnv ), (OdbcEnv*)hEnv );
 }
 
 ///// SQLForeignKeysW /////
@@ -759,12 +693,12 @@ SQLRETURN SQL_API SQLForeignKeysW( SQLHSTMT hStmt,
 	TRACE ("SQLForeignKeysW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> PkCatalogName( GETCONNECT_STMT( hStmt ), szPkCatalogName, cbPkCatalogName );
-	ConvertingString<> PkSchemaName( GETCONNECT_STMT( hStmt ), szPkSchemaName, cbPkSchemaName );
-	ConvertingString<> PkTableName( GETCONNECT_STMT( hStmt ), szPkTableName, cbPkTableName );
-	ConvertingString<> FkCatalogName( GETCONNECT_STMT( hStmt ), szFkCatalogName, cbFkCatalogName );
-	ConvertingString<> FkSchemaName( GETCONNECT_STMT( hStmt ), szFkSchemaName, cbFkSchemaName );
-	ConvertingString<> FkTableName( GETCONNECT_STMT( hStmt ), szFkTableName, cbFkTableName );
+	WideInput PkCatalogName( GETCONNECT_STMT( hStmt ), szPkCatalogName, cbPkCatalogName );
+	WideInput PkSchemaName( GETCONNECT_STMT( hStmt ), szPkSchemaName, cbPkSchemaName );
+	WideInput PkTableName( GETCONNECT_STMT( hStmt ), szPkTableName, cbPkTableName );
+	WideInput FkCatalogName( GETCONNECT_STMT( hStmt ), szFkCatalogName, cbFkCatalogName );
+	WideInput FkSchemaName( GETCONNECT_STMT( hStmt ), szFkSchemaName, cbFkSchemaName );
+	WideInput FkTableName( GETCONNECT_STMT( hStmt ), szFkTableName, cbFkTableName );
 
 	return ((OdbcStatement*) hStmt)->sqlForeignKeys( PkCatalogName, PkCatalogName.getLength(),
 													PkSchemaName, PkSchemaName.getLength(),
@@ -794,7 +728,9 @@ SQLRETURN SQL_API SQLNativeSqlW( SQLHDBC hDbc,
 
 	// All lengths are numbers of characters. The text is translated in full
 	// first, as its length in the character set of the connection may differ.
-	ConvertingString<> SqlStrIn( connection, szSqlStrIn, cbSqlStrIn );
+	WideInput SqlStrIn( connection, szSqlStrIn, cbSqlStrIn );
+	if ( SqlStrIn.isLossy() )
+		return refuseText( connection );
 	const char *sqlIn = (const char*)(SQLCHAR*)SqlStrIn;
 	std::vector<char> native( sqlIn ? nativeSqlBufferSize( sqlIn, SqlStrIn.getLength() ) : 1 );
 	SQLINTEGER nativeLength = 0;
@@ -807,11 +743,8 @@ SQLRETURN SQL_API SQLNativeSqlW( SQLHDBC hDbc,
 	if ( szSqlStr && cbSqlStrMax < 0 )
 		return connection->sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" );
 
-	std::vector<wchar_t> wide( nativeLength + 1 );
-	if ( nativeLength )
-		connection->MbsToWcs( wide.data(), native.data(), nativeLength + 1 );
-	wide.back() = L'\0';
-	const SQLINTEGER length = (SQLINTEGER)wcslen( wide.data() );
+	std::vector<WideChar> wide( nativeLength + 1 );
+	const SQLINTEGER length = (SQLINTEGER)connection->codec.toWide( native.data(), nativeLength, wide.data() );
 
 	if ( pcbSqlStr )
 		*pcbSqlStr = length;
@@ -842,9 +775,9 @@ SQLRETURN SQL_API SQLPrimaryKeysW( SQLHSTMT hStmt,
 	TRACE ("SQLPrimaryKeysW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
 
 	return ((OdbcStatement*) hStmt)->sqlPrimaryKeys( CatalogName, CatalogName.getLength(),
 													SchemaName, SchemaName.getLength(),
@@ -862,10 +795,10 @@ SQLRETURN SQL_API SQLProcedureColumnsW( SQLHSTMT hStmt,
 	TRACE ("SQLProcedureColumnsW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	ConvertingString<> ProcName( GETCONNECT_STMT( hStmt ), szProcName, cbProcName );
-	ConvertingString<> ColumnName( GETCONNECT_STMT( hStmt ), szColumnName, cbColumnName );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
+	WideInput ProcName( GETCONNECT_STMT( hStmt ), szProcName, cbProcName );
+	WideInput ColumnName( GETCONNECT_STMT( hStmt ), szColumnName, cbColumnName );
 
 	return ((OdbcStatement*) hStmt)->sqlProcedureColumns( CatalogName, CatalogName.getLength(),
 														 SchemaName, SchemaName.getLength(),
@@ -883,9 +816,9 @@ SQLRETURN SQL_API SQLProceduresW( SQLHSTMT hStmt,
 	TRACE ("SQLProceduresW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	ConvertingString<> ProcName( GETCONNECT_STMT( hStmt ), szProcName, cbProcName );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
+	WideInput ProcName( GETCONNECT_STMT( hStmt ), szProcName, cbProcName );
 
 	return ((OdbcStatement*) hStmt)->sqlProcedures( CatalogName, CatalogName.getLength(),
 												   SchemaName, SchemaName.getLength(),
@@ -902,9 +835,9 @@ SQLRETURN SQL_API SQLTablePrivilegesW( SQLHSTMT hStmt,
 	TRACE ("SQLTablePrivilegesW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
 
 	return ((OdbcStatement*) hStmt)->sqlTablePrivileges( CatalogName, CatalogName.getLength(),
 														SchemaName, SchemaName.getLength(),
@@ -922,10 +855,10 @@ SQLRETURN SQL_API SQLColumnPrivilegesW( SQLHSTMT hStmt,
 	TRACE ("SQLColumnPrivilegesW");
 	GUARD_HSTMT( hStmt );
 
-	ConvertingString<> CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	ConvertingString<> SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	ConvertingString<> TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
-	ConvertingString<> ColumnName( GETCONNECT_STMT( hStmt ), szColumnName, cbColumnName );
+	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
+	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
+	WideInput TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
+	WideInput ColumnName( GETCONNECT_STMT( hStmt ), szColumnName, cbColumnName );
 
 	return ((OdbcStatement*) hStmt)->sqlColumnPrivileges( CatalogName, CatalogName.getLength(),
 														 SchemaName, SchemaName.getLength(),
@@ -944,12 +877,13 @@ SQLRETURN SQL_API SQLDriversW( SQLHENV hEnv, SQLUSMALLINT fDirection,
 	TRACE ("SQLDriversW");
 	GUARD_ENV( hEnv );
 
-	ConvertingString<> DriverDesc( cbDriverDescMax, szDriverDesc, pcbDriverDesc );
-	ConvertingString<> DriverAttributes( cbDrvrAttrMax, szDriverAttributes, pcbDrvrAttr );
+	WideOutput<> DriverDesc( NULL, cbDriverDescMax, szDriverDesc, pcbDriverDesc );
+	WideOutput<> DriverAttributes( NULL, cbDrvrAttrMax, szDriverAttributes, pcbDrvrAttr );
 
-	return ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, DriverDesc, DriverDesc.getLength(),
+	SQLRETURN ret = ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, DriverDesc, DriverDesc.getLength(),
 										pcbDriverDesc, DriverAttributes, DriverAttributes.getLength(),
 										pcbDrvrAttr );
+	return DriverAttributes.finish( DriverDesc.finish( ret, (OdbcEnv*) hEnv ), (OdbcEnv*) hEnv );
 }
 
 ///// SQLColAttributeW ///// ODBC 3.0 ///// ISO 92
@@ -986,11 +920,10 @@ SQLRETURN SQL_API SQLGetConnectAttrW( SQLHDBC hDbc,
 	case SQL_ATTR_TRANSLATE_LIB:
 		if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
-			ConvertingString<SQLINTEGER> Value( bufferLength, (SQLWCHAR *)value, stringLength );
-			Value.setConnection( (OdbcConnection*)hDbc );
+			WideOutput<SQLINTEGER> Value( (OdbcConnection*)hDbc, bufferLength, value, stringLength );
 
-			return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute, 
-											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength );
+			return Value.finish( ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute,
+											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcConnection*) hDbc );
 		}
 	}
 
@@ -1023,13 +956,10 @@ SQLRETURN SQL_API SQLGetDescFieldW( SQLHDESC hDesc, SQLSMALLINT recNumber,
 
 		if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
-			bool isByte = !( bufferLength % 2 );
+			WideOutput<SQLINTEGER> Value( GETCONNECT_DESC( hDesc ), bufferLength, value, stringLength );
 
-			ConvertingString<SQLINTEGER> Value( bufferLength, (SQLWCHAR *)value, stringLength );
-			Value.setConnection( GETCONNECT_DESC( hDesc ) );
-
-			return ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
-											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength );
+			return Value.finish( ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
+											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcDesc*) hDesc );
 		}
 	}
 
@@ -1049,12 +979,11 @@ SQLRETURN SQL_API SQLGetDescRecW( SQLHDESC hDesc,
 	TRACE ("SQLGetDescRecW");
 	GUARD_HDESC( hDesc );
 
-	ConvertingString<> Name( bufferLength, name, stringLength );
-	Name.setConnection( GETCONNECT_DESC( hDesc ) );
+	WideOutput<> Name( GETCONNECT_DESC( hDesc ), bufferLength, name, stringLength );
 
-	return ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, Name, Name.getLength(),
-											  stringLength, type, subType, 
-											  length, precision, scale, nullable );
+	return Name.finish( ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, Name, Name.getLength(),
+											  stringLength, type, subType,
+											  length, precision, scale, nullable ), (OdbcDesc*) hDesc );
 }
 
 ///// SQLGetDiagFieldW /////
@@ -1079,11 +1008,11 @@ SQLRETURN SQL_API SQLGetDiagFieldW( SQLSMALLINT handleType, SQLHANDLE handle,
 
 		if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
-			ConvertingString<> DiagInfo( bufferLength, (SQLWCHAR *)diagInfo, stringLength );
-			DiagInfo.setConnection( GETCONNECT_HNDL( handle ) );
+			WideOutput<> DiagInfo( GETCONNECT_HNDL( handle ), bufferLength, diagInfo, stringLength );
 
-			return ((OdbcObject*) handle)->sqlGetDiagField( recNumber, diagIdentifier,
-											(SQLPOINTER)(SQLCHAR*)DiagInfo, DiagInfo.getLength(), stringLength );
+			// The diagnostic functions report nothing about themselves
+			return DiagInfo.finish( ((OdbcObject*) handle)->sqlGetDiagField( recNumber, diagIdentifier,
+											(SQLPOINTER)(SQLCHAR*)DiagInfo, DiagInfo.getLength(), stringLength ), NULL );
 		}
 	}
 
@@ -1101,7 +1030,7 @@ SQLRETURN SQL_API SQLGetDiagRecW( SQLSMALLINT handleType, SQLHANDLE handle,
 	TRACE ("SQLGetDiagRecW");
 	GUARD_HTYPE( handle, handleType );
 
-	ConvertingString<> State( 12, sqlState );
+	WideOutput<> State( GETCONNECT_HNDL( handle ), 12, sqlState );
 // MSDN
 // DOC: ODBC Spec Incorrectly says SQLGetDiagRecW Takes in Bufferlength as the Number of Bytes
 // PSS ID Number: 243526
@@ -1110,12 +1039,11 @@ SQLRETURN SQL_API SQLGetDiagRecW( SQLSMALLINT handleType, SQLHANDLE handle,
 // should be Number of Bytes!!!
 // however ODBC.DLL wait Number of Character
 	bool isByte = false;
-	ConvertingString<> MessageText( bufferLength, messageText, textLength, isByte );
-	MessageText.setConnection( GETCONNECT_HNDL( handle ) );
+	WideOutput<> MessageText( GETCONNECT_HNDL( handle ), bufferLength, messageText, textLength, isByte );
 
-	return ((OdbcObject*) handle)->sqlGetDiagRec( handleType, recNumber, State,
+	return State.finish( MessageText.finish( ((OdbcObject*) handle)->sqlGetDiagRec( handleType, recNumber, State,
 												 nativeError, MessageText,
-												 MessageText.getLength(), textLength );
+												 MessageText.getLength(), textLength ), NULL ), NULL );
 }
 
 ///// SQLGetStmtAttrW /////
@@ -1137,11 +1065,10 @@ SQLRETURN SQL_API SQLGetStmtAttrW( SQLHSTMT hStmt,
 			bufferLength = -bufferLength + SQL_LEN_BINARY_ATTR_OFFSET;
 		else if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
-			ConvertingString<SQLINTEGER> Value( bufferLength, (SQLWCHAR *)value, stringLength );
-			Value.setConnection( GETCONNECT_STMT( hStmt ) );
+			WideOutput<SQLINTEGER> Value( GETCONNECT_STMT( hStmt ), bufferLength, value, stringLength );
 
-			return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute,
-											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength );
+			return Value.finish( ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute,
+											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcStatement*) hStmt );
 		}
 	}
 
@@ -1165,7 +1092,8 @@ SQLRETURN SQL_API SQLSetConnectAttrW( SQLHDBC hDbc, SQLINTEGER attribute,
 
 		if ( stringLength > 0 || stringLength == SQL_NTS )
 		{
-			ConvertingString<> Value( (OdbcConnection*)hDbc, (SQLWCHAR *)value, stringLength );
+			WideInput Value( (OdbcConnection*)hDbc, (SQLWCHAR *)value,
+										stringLength == SQL_NTS ? SQL_NTS : stringLength / (int)sizeof(SQLWCHAR) );
 
 			return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute,
 														(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
@@ -1206,11 +1134,11 @@ SQLRETURN SQL_API SQLSetDescFieldW( SQLHDESC hDesc,
 			int len;
 			
 			if ( bufferLength == SQL_NTS )
-				len = (int)wcslen( (const wchar_t*)value );
+				len = SQL_NTS;
 			else
-				len = bufferLength / sizeof(wchar_t);
+				len = bufferLength / sizeof(SQLWCHAR);
 
-			ConvertingString<> Value( GETCONNECT_DESC( hDesc ), (SQLWCHAR *)value, len );
+			WideInput Value( GETCONNECT_DESC( hDesc ), (SQLWCHAR *)value, len );
 
 			return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
 													(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );

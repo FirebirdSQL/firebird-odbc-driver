@@ -169,14 +169,6 @@ void BinaryBlob::getBytes(int pos, int length, void * address)
 	offset += Stream::getSegment (pos, length, address);
 }
 
-void BinaryBlob::getBytesW(int pos, int length, void * address)
-{
-	if (!populated)
-		populate();
-
-	offset += Stream::getSegmentW (pos, length, address);
-}
-
 int BinaryBlob::length()
 {
 	if (!populated)

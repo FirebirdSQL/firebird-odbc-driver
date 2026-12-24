@@ -152,8 +152,7 @@ public:
 	int			statementNumber;
 	int			levelBrowseConnect;
 	int			charsetCode;
-	WCSTOMBS	WcsToMbs;
-	MBSTOWCS	MbsToWcs;
+	WideCodec	codec;		// for the character set of the connection
 
 	PODBC_USER_EVENTS_INTERFASE userEventsInterfase;
 

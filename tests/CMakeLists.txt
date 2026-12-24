@@ -99,6 +99,7 @@ add_executable(firebird_odbc_tests
     test_server_version.cpp
     test_scrollable_cursor.cpp
     test_wide_errors.cpp
+    test_wide_characters.cpp
 
     # Category C — all tests SKIP'd (features not yet on upstream master)
     test_null_handles.cpp
@@ -129,13 +130,14 @@ endif()
 if(TARGET IscDbc)
     target_sources(firebird_odbc_tests PRIVATE
         test_iscdbc_unit.cpp
+        test_wide_codec.cpp
         $<TARGET_OBJECTS:IscDbc>
     )
-    if(WIN32)
-        # The driver supplies these text conversions to IscDbc.
-        target_sources(firebird_odbc_tests PRIVATE ../MbsAndWcs.cpp)
-    endif()
     target_link_libraries(firebird_odbc_tests PRIVATE ${CMAKE_DL_LIBS})
+    if(NOT WIN32)
+        find_package(Iconv REQUIRED)
+        target_link_libraries(firebird_odbc_tests PRIVATE Iconv::Iconv)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

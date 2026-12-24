@@ -18,7 +18,6 @@ public:
 	virtual int		release() = 0;
 	virtual void	clear() = 0;
 	virtual void	getBytes (int pos, int length, void *buffer) = 0;
-	virtual void	getBytesW (int pos, int length, void *buffer) = 0;
 	virtual void	getBinary (int pos, int length, void *buffer) = 0;
 	virtual void	getHexString (int pos, int length, void *buffer) = 0;
 	virtual int		length() = 0;

@@ -60,7 +60,6 @@ public:
 	int length();
 	void getHexString(int pos, int length, void * address);
 	void getBytes (int pos, int length, void *address);
-	void getBytesW (int pos, int length, void *address);
 	void getBinary (int pos, int length, void * address);
 	BinaryBlob (int minSegmentSize);
 	BinaryBlob();

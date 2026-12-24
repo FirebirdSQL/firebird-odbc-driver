@@ -54,6 +54,7 @@ set(ISCDBC_SOURCES
     TypesResultSet.cpp
     Value.cpp
     Values.cpp
+    WideCodec.cpp
 )
 
 # Create IscDbc object library

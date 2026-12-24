@@ -22,7 +22,7 @@
 #include "ParametersEvents.h"
 
 #ifdef _WIN32
-UINT codePage = CP_ACP; // the driver defines it in Main.cpp, for MbsAndWcs.cpp
+UINT codePage = CP_ACP; // the driver defines it in Main.cpp, for WideCodec.cpp
 #endif
 
 using namespace IscDbcLibrary;

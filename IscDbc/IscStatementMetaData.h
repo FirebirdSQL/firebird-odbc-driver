@@ -62,8 +62,7 @@ public:
 	virtual const char*	getCatalogName (int index);
 	virtual void getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar *& ptHeadSqlVar);
 	virtual void createBlobDataTransfer(int index, Blob *& ptDataBlob);
-	virtual WCSTOMBS getAdressWcsToMbs( int index );
-	virtual MBSTOWCS getAdressMbsToWcs( int index );
+	virtual WideCodec getCodec( int index );
 
 	IscStatementMetaData(IscStatement *stmt, Sqlda *ptSqlda);
 

@@ -63,7 +63,6 @@
 #include "Mlist.h"
 #include "SupportFunctions.h"
 #include "../SetupAttributes.h"
-#include "MultibyteConvert.h"
 
 using namespace Firebird;
 
@@ -1947,16 +1946,6 @@ DatabaseMetaData* IscConnection::getMetaData()
 int IscConnection::getConnectionCharsetCode()
 {
 	return attachment->charsetCode;
-}
-
-WCSTOMBS IscConnection::getConnectionWcsToMbs()
-{
-	return adressWcsToMbs( attachment->charsetCode );
-}
-
-MBSTOWCS IscConnection::getConnectionMbsToWcs()
-{
-	return adressMbsToWcs( attachment->charsetCode );
 }
 
 int IscConnection::hasRole(const char * schemaName, const char * roleName)

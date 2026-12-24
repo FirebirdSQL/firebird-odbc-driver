@@ -46,6 +46,7 @@ struct shortDate
 
 class DescRecord;
 class OdbcConvert;
+struct WideBuffer;
 class OdbcStatement;
 
 // Canonical SQLGUID wire sizes.
@@ -101,6 +102,10 @@ public:
 	ADRESS_FUNCTION getBigintParamFunction(DescRecord * from, DescRecord * to);
 	int convIntegerParam(DescRecord * from, DescRecord * to);
 	int setParamText(DescRecord * to, char * pointer, const char * text, int len);
+	int returnWideText(DescRecord * from, DescRecord * to, struct WideBuffer * buffer, IscDbcLibrary::WideChar * pointerTo, SQLLEN * indicatorTo, bool fetched, bool keepOffset);
+	int returnAsciiText(const char * text, int len, DescRecord * to, SQLPOINTER pointer, SQLLEN * indicatorTo, bool wide);
+	int returnNumberText(const char * text, int len, DescRecord * to, SQLPOINTER pointer, SQLLEN * indicatorTo, bool wide);
+	int postCharacterError();
 
 // Guid
 	int convGuidToString(DescRecord * from, DescRecord * to);
