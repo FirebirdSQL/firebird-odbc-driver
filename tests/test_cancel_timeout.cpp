@@ -70,6 +70,12 @@ protected:
         for (auto& t : threads) t.join();
         threads.clear();
     }
+    // Work that ends by itself after some time, however slow the machine is
+    static std::string WorkFor(int ms) {
+        return "EXECUTE BLOCK AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
+               "WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < " + std::to_string(ms) + ") DO BEGIN END END";
+    }
+
     typedef SQLRETURN (SQL_API *CancelFunction)(SQLHSTMT);
 
     // The driver's own SQLCancel, and in stmt the driver's own handle
@@ -237,7 +243,7 @@ TEST_F(CancelTimeoutTest, ChangedLimitIsUsed) {
     EXPECT_LT(Since(start), 10);
     SetTimeout(hStmt, 0);       // no limit any more
     EXPECT_TRUE(SQL_SUCCEEDED(Exec(hStmt,
-        "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < 3000000) DO I = I + 1; END")))
+        WorkFor(1500).c_str())))
         << GetOdbcError(SQL_HANDLE_STMT, hStmt);
 }
 
@@ -294,7 +300,7 @@ TEST_F(CancelTimeoutTest, CancelLeavesOtherStatementsAlone) {
         }
     });
     SQLRETURN rc = Exec(hStmt,
-        "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < 5000000) DO I = I + 1; END");
+        WorkFor(1000).c_str());
     returned = true;
     JoinAll();
     EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
