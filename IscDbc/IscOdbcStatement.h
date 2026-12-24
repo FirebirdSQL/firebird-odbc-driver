@@ -45,6 +45,12 @@ public:
 	virtual bool		executeProcedure(){ return IscStatement::executeProcedure(); }
 	virtual void		commitAutoProcedure(){ IscStatement::commitAutoProcedure(); }
 	virtual void		rollbackAutoProcedure(){ IscStatement::rollbackAutoProcedure(); }
+	virtual bool		canBatch(){ return IscStatement::canBatch(); }
+	virtual bool		addBatchSet(){ return IscStatement::addBatchSet(); }
+	virtual void		executeBatch(){ IscStatement::executeBatch(); }
+	virtual const std::vector<int>&
+						getBatchCounts(){ return batchCounts; }
+	virtual void		clearBatch(){ IscStatement::clearBatch(); }
 	virtual StatementMetaData*	
 						getStatementMetaDataIPD();
 	virtual StatementMetaData*	

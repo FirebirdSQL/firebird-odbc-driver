@@ -131,6 +131,12 @@ Identifier handling options:
 
 
 
+### Parameter arrays
+
+With Firebird 4 and later, client and server, the driver sends the sets of a parameter array (`SQL_ATTR_PARAMSET_SIZE`) for an `INSERT`, `UPDATE` or `DELETE` together instead of one by one. This saves most of the time over a network. If a set fails, the sets before it are kept and the ones after it are not executed. With autocommit on, the array is committed once, at its end.
+
+Arrays with BLOB or array columns, with data-at-execution parameters, with `RETURNING`, and for stored procedures are executed set by set.
+
 ### Cancelling and time limits
 
 - `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected.
