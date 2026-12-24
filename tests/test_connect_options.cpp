@@ -624,6 +624,9 @@ TEST_F(ConnectionResetTest, ResetRollsBackPendingTransaction) {
 
 // Connection should be reusable after reset
 TEST_F(ConnectionResetTest, ConnectionReusableAfterReset) {
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     // Reset
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION,
                                       (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0);
@@ -646,6 +649,9 @@ TEST_F(ConnectionResetTest, ConnectionReusableAfterReset) {
 
 // Open cursor should be closed after reset
 TEST_F(ConnectionResetTest, ResetClosesOpenCursors) {
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     // Open a cursor
     SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
