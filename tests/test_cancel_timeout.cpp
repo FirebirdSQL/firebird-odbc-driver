@@ -420,3 +420,73 @@ TEST_F(CancelTimeoutTest, ManyStatementsWithALimit) {
         ASSERT_TRUE(SQL_SUCCEEDED(SQLFreeHandle(SQL_HANDLE_STMT, stmt)));
     }
 }
+
+// A parameter array can be sent to the server as one batch
+class CancelBatchTest : public CancelTimeoutTest {
+protected:
+    enum { SETS = 5000 };
+    std::vector<SQLINTEGER> ids;
+    std::vector<SQLUSMALLINT> status;
+    SQLULEN processed = 0;
+
+    // From the 101st on, each set takes 20 ms
+    void Prepare() {
+        ReallocStmt();
+        ExecDirect("CREATE TRIGGER ODBC_TEST_CBATCH_BI FOR ODBC_TEST_CBATCH BEFORE INSERT AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
+                   "IF (NEW.ID >= 100) THEN WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < 20) DO BEGIN END END");
+        Commit();
+        ReallocStmt();
+        for (int i = 0; i < SETS; ++i) ids.push_back(i);
+        status.assign(SETS, 99);
+        ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_CBATCH (ID) VALUES (?)", SQL_NTS), SQL_SUCCESS);
+        ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids.data(), 0, nullptr), SQL_SUCCESS);
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(SQLULEN)SETS, 0), SQL_SUCCESS);
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_STATUS_PTR, status.data(), 0), SQL_SUCCESS);
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMS_PROCESSED_PTR, &processed, 0), SQL_SUCCESS);
+    }
+
+    // What the application is told about the sets must be what is in the table
+    void CheckSets() {
+        int done = 0;
+        for (SQLUSMALLINT s : status) {
+            EXPECT_NE(s, 99);
+            done += s == SQL_PARAM_SUCCESS;
+        }
+        EXPECT_LT(done, (int)SETS);
+        EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CBATCH"), done);
+        SQLFreeStmt(other, SQL_CLOSE);
+
+        // And the statement can be used again
+        SetTimeout(hStmt, 0);
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)3, 0), SQL_SUCCESS);
+        for (int i = 0; i < 3; ++i) ids[i] = -i;
+        ASSERT_EQ(SQLExecute(hStmt), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CBATCH"), done + 3);
+        SQLFreeStmt(other, SQL_CLOSE);
+        ReallocStmt();
+    }
+};
+
+TEST_F(CancelBatchTest, TimeoutStopsABatch) {
+    TempTable table(this, "ODBC_TEST_CBATCH", "ID INTEGER");
+    Prepare();
+    SetTimeout(hStmt, 1);
+    const auto start = Clock::now();
+    ASSERT_EQ(SQLExecute(hStmt), SQL_ERROR);
+    EXPECT_LT(Since(start), 30);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    CheckSets();
+}
+
+TEST_F(CancelBatchTest, CancelStopsABatch) {
+    TempTable table(this, "ODBC_TEST_CBATCH", "ID INTEGER");
+    Prepare();
+    CancelLater(hStmt, 500);
+    const auto start = Clock::now();
+    const SQLRETURN ret = SQLExecute(hStmt);
+    JoinAll();
+    ASSERT_EQ(ret, SQL_ERROR);
+    EXPECT_LT(Since(start), 30);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    CheckSets();
+}
