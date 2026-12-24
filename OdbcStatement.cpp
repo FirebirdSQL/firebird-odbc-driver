@@ -408,7 +408,7 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 		if ( noscanSQL == SQL_NOSCAN_OFF )
 		{
 			int lenstrSQL = (int)strlen(string);
-			int lennewstrSQL = lenstrSQL + 4096;
+			int lennewstrSQL = nativeSqlBufferSize( string, lenstrSQL );
 			
 			retNativeSQL = connection->connection->getNativeSql( string, lenstrSQL, tempNative. getBuffer( lennewstrSQL ), lennewstrSQL, &lenstrSQL );
 

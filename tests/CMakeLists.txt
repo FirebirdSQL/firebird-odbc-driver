@@ -83,11 +83,13 @@ add_executable(firebird_odbc_tests
     test_stmthandles.cpp
     test_wchar.cpp
     test_escape_sequences.cpp
+    test_scalar_escapes.cpp
 
     # Category B — mixed pass/skip
     test_descriptor.cpp
     test_connect_options.cpp
     test_errors.cpp
+    test_client_library.cpp
     test_security_password.cpp
     test_catalogfunctions.cpp
     test_server_version.cpp

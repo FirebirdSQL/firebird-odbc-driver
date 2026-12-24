@@ -24,6 +24,8 @@
 #include <wchar.h>
 #endif
 #include <stdio.h>
+#include <algorithm>
+#include <vector>
 #include "OdbcJdbc.h"
 #include "OdbcEnv.h"
 #include "OdbcConnection.h"
@@ -748,18 +750,52 @@ SQLRETURN SQL_API SQLNativeSqlW( SQLHDBC hDbc,
 	TRACE ("SQLNativeSqlW");
 	GUARD_HDBC( hDbc );
 
-	if ( cbSqlStrIn == SQL_NTS )
-		cbSqlStrIn = (SQLINTEGER)wcslen( (const wchar_t*)szSqlStrIn );
-	
-	bool isByte = !( cbSqlStrIn % 2 );
+	OdbcConnection *connection = (OdbcConnection*)hDbc;
 
-	ConvertingString<> SqlStrIn( (OdbcConnection*)hDbc, szSqlStrIn, cbSqlStrIn );
-	ConvertingString<SQLINTEGER> SqlStr( cbSqlStrMax, szSqlStr, pcbSqlStr,
-															isByte ? true : false );
-	SqlStr.setConnection( (OdbcConnection*)hDbc );
+	if ( cbSqlStrIn < 0 && cbSqlStrIn != SQL_NTS )
+	{
+		connection->clearErrors();
+		return connection->sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" );
+	}
 
-	return ((OdbcConnection*) hDbc)->sqlNativeSql( SqlStrIn, SqlStrIn.getLength(),
-												  SqlStr, SqlStr.getLength(), pcbSqlStr );
+	// All lengths are numbers of characters. The text is translated in full
+	// first, as its length in the character set of the connection may differ.
+	ConvertingString<> SqlStrIn( connection, szSqlStrIn, cbSqlStrIn );
+	const char *sqlIn = (const char*)(SQLCHAR*)SqlStrIn;
+	std::vector<char> native( sqlIn ? nativeSqlBufferSize( sqlIn, SqlStrIn.getLength() ) : 1 );
+	SQLINTEGER nativeLength = 0;
+
+	SQLRETURN ret = connection->sqlNativeSql( SqlStrIn, SqlStrIn.getLength(),
+											  (SQLCHAR*)native.data(), (SQLINTEGER)native.size(), &nativeLength );
+	if ( !SQL_SUCCEEDED( ret ) )
+		return ret;
+
+	if ( szSqlStr && cbSqlStrMax < 0 )
+		return connection->sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" );
+
+	std::vector<wchar_t> wide( nativeLength + 1 );
+	if ( nativeLength )
+		connection->MbsToWcs( wide.data(), native.data(), nativeLength + 1 );
+	wide.back() = L'\0';
+	const SQLINTEGER length = (SQLINTEGER)wcslen( wide.data() );
+
+	if ( pcbSqlStr )
+		*pcbSqlStr = length;
+
+	if ( !szSqlStr )
+		return ret;
+
+	if ( cbSqlStrMax > 0 )
+	{
+		const SQLINTEGER copied = std::min<SQLINTEGER>( length, cbSqlStrMax - 1 );
+		std::copy( wide.begin(), wide.begin() + copied, szSqlStr );
+		szSqlStr[copied] = 0;
+	}
+
+	if ( length >= cbSqlStrMax )
+		return connection->sqlReturn( SQL_SUCCESS_WITH_INFO, "01004", "String data, right truncated" );
+
+	return ret;
 }
 
 ///// SQLPrimaryKeysW /////
