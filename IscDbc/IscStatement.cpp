@@ -1016,8 +1016,19 @@ void IscStatement::executeBatch()
 			for ( size_t set = 0; set < numberSets; ++set )
 			{
 				statementHandle->execute( &status, transaction, use.metadata, &messages[set * messageLength], NULL, NULL );
-				getUpdateCounts();
-				batchCounts.push_back( summaryUpdateCount );
+				try
+				{
+					getUpdateCounts();
+					batchCounts.push_back( summaryUpdateCount );
+				}
+				catch ( const SQLException& )
+				{
+					// A cancel or a timeout came after this set was done. It counts for
+					// the next one. Without a next one, it came too late.
+					batchCounts.push_back( IBatchCompletionState::SUCCESS_NO_INFO );
+					if ( set + 1 < numberSets )
+						throw;
+				}
 			}
 		}
 		else
