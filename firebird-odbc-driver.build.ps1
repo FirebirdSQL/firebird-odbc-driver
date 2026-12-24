@@ -310,6 +310,8 @@ function Install-WindowsDriver {
 	Set-ItemProperty -Path $regPath -Name 'APILevel' -Value '1' -Type String -Force
 	Set-ItemProperty -Path $regPath -Name 'ConnectFunctions' -Value 'YYY' -Type String -Force
 	Set-ItemProperty -Path $regPath -Name 'DriverODBCVer' -Value '03.51' -Type String -Force
+	# Seconds in the connection pool. WindowsPoolTest needs a pool.
+	Set-ItemProperty -Path $regPath -Name 'CPTimeout' -Value '60' -Type String -Force
 	Set-ItemProperty -Path $regPath -Name 'FileUsage' -Value '0' -Type String -Force
 	Set-ItemProperty -Path $regPath -Name 'SQLLevel' -Value '1' -Type String -Force
 
