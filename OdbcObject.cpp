@@ -141,53 +141,49 @@ int OdbcObject::stringLength(const SQLCHAR *string, int givenLength)
 
 bool OdbcObject::setString(const SQLCHAR * string, int stringLength, SQLCHAR * target, int targetSize, SQLSMALLINT * targetLength)
 {
-	--targetSize;
+	if (!string)
+		{
+		string = (const SQLCHAR*) "";
+		stringLength = 0;
+		}
+	else if (stringLength < 0)
+		stringLength = 0;
 
 	if (targetLength)
 		*targetLength = stringLength;
 
-	if (target)
-		{
-		if (stringLength <= targetSize)
-			{
-			memcpy (target, string, stringLength);
-			target [stringLength] = 0;
-			return false;
-			}
+	if (!target)
+		return false;
 
-		memcpy (target, string, targetSize);
-		target [targetSize] = 0;
-		postError (new OdbcError (0, "01004", "String data, right truncated"));
+	if (targetSize <= 0)
+		{
+		if (stringLength > 0)
+			{
+			postError (new OdbcError (0, "01004", "String data, right truncated"));
+			return true;
+			}
+		return false;
 		}
 
+	const int capacity = targetSize - 1;
+	if (stringLength <= capacity)
+		{
+		if (stringLength > 0)
+			memcpy (target, string, stringLength);
+		target [stringLength] = 0;
+		return false;
+		}
+
+	if (capacity > 0)
+		memcpy (target, string, capacity);
+	target [capacity] = 0;
+	postError (new OdbcError (0, "01004", "String data, right truncated"));
 	return true;
 }
 
 bool OdbcObject::setString(const char * string, SQLCHAR *target, int targetSize, SQLSMALLINT * targetLength)
 {
-	return setString ((SQLCHAR*) string, (int)strlen (string), target, targetSize, targetLength);
-}
-
-bool OdbcObject::appendString(const char * string, int stringLength, SQLCHAR * target, int targetSize, SQLSMALLINT * targetLength)
-{
-	--targetSize;
-    int length = *targetLength;
-	*targetLength += stringLength;
-	int l = targetSize - length;
-
-	if (stringLength <= l)
-		{
-		memcpy (target + length, string, stringLength);
-		target [length + stringLength] = 0;
-		return false;
-		}
-
-	if (l > 0)
-		memcpy (target, string, targetSize - length);
-
-	target [targetSize] = 0;
-
-	return true;
+	return setString ((const SQLCHAR*) string, string ? (int)strlen (string) : 0, target, targetSize, targetLength);
 }
 
 SQLRETURN OdbcObject::sqlError(UCHAR * stateBuffer, SQLINTEGER * nativeCode, UCHAR * msgBuffer, int msgBufferLength, SWORD * msgLength)

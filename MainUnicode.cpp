@@ -84,7 +84,7 @@ public:
 		{
 			isWhy = BYTESCHARS;
 			unicodeString = wcString;
-			if ( length == SQL_NTS )
+			if ( length <= 0 )		// there is no room for anything
 				lengthString = 0;
 			else if ( retCountOfBytes )
 				lengthString = length / sizeof(wchar_t);
@@ -123,7 +123,7 @@ public:
 		{
 		case BYTESCHARS:
 
-			if ( unicodeString )
+			if ( unicodeString && lengthString > 0 )
 			{
 				size_t len;
 
@@ -237,16 +237,17 @@ protected:
 	}
 };
 
-///// SQLColAttributesW /////	ODBC 1.0	///// Deprecated
+// Shared by SQLColAttributesW and SQLColAttributeW
 
-SQLRETURN SQL_API SQLColAttributesW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
-								    SQLUSMALLINT fieldIdentifier, SQLPOINTER characterAttribute,
-								    SQLSMALLINT bufferLength, SQLSMALLINT *stringLength,
-								    SQLLEN *numericAttribute )
+static SQLRETURN colAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
+							    SQLUSMALLINT fieldIdentifier, SQLPOINTER characterAttribute,
+							    SQLSMALLINT bufferLength, SQLSMALLINT *stringLength,
+#if defined(_WIN64) || !defined(_WIN32)
+							    SQLLEN *numericAttribute )
+#else
+							    SQLPOINTER numericAttribute )
+#endif
 {
-	TRACE("SQLColAttributesW");
-	GUARD_HSTMT( hStmt );
-
 	switch ( fieldIdentifier )
 	{
 	case SQL_DESC_LABEL:
@@ -259,7 +260,7 @@ SQLRETURN SQL_API SQLColAttributesW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	case SQL_DESC_SCHEMA_NAME:
 	case SQL_DESC_CATALOG_NAME:
 
-		if ( bufferLength > 0 )
+		if ( bufferLength >= (int)sizeof(wchar_t) )
 		{
 			ConvertingString<> CharacterAttribute( bufferLength,
 														(SQLWCHAR *)characterAttribute, stringLength );
@@ -269,11 +270,36 @@ SQLRETURN SQL_API SQLColAttributesW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 											(SQLPOINTER)(SQLCHAR*)CharacterAttribute, CharacterAttribute.getLength(),
 											stringLength, numericAttribute );
 		}
+		else
+		{
+			// Not even the terminator fits, so only the length, in bytes, is returned.
+			// A negative length is passed on to be refused.
+			SQLRETURN ret = ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
+											characterAttribute, bufferLength < 0 ? bufferLength : 0,
+											stringLength, numericAttribute );
+			if ( SQL_SUCCEEDED( ret ) && stringLength )
+				*stringLength *= 2;
+			return ret;
+		}
 	}
 
 	return ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
 													characterAttribute, bufferLength,
 													stringLength, numericAttribute );
+}
+
+///// SQLColAttributesW /////	ODBC 1.0	///// Deprecated
+
+SQLRETURN SQL_API SQLColAttributesW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
+								    SQLUSMALLINT fieldIdentifier, SQLPOINTER characterAttribute,
+								    SQLSMALLINT bufferLength, SQLSMALLINT *stringLength,
+								    SQLLEN *numericAttribute )
+{
+	TRACE("SQLColAttributesW");
+	GUARD_HSTMT( hStmt );
+
+	return colAttributeW( hStmt, columnNumber, fieldIdentifier, characterAttribute,
+						  bufferLength, stringLength, numericAttribute );
 }
 
 ///// SQLConnectW /////	ODBC 1.0	///// ISO 92
@@ -319,6 +345,13 @@ SQLRETURN SQL_API SQLDescribeColW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 {
 	TRACE ("SQLDescribeColW");
 	GUARD_HSTMT( hStmt );
+
+	// Without room nothing is written: zero is reported as truncation, less is refused
+	if ( bufferLength <= 0 )
+		return ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
+													(SQLCHAR*)columnName, bufferLength,
+													nameLength, dataType, columnSize,
+													decimalDigits, nullable );
 
 	ConvertingString<> ColumnName( bufferLength, columnName, nameLength, false );
 	ColumnName.setConnection( GETCONNECT_STMT( hStmt ) );
@@ -562,7 +595,8 @@ SQLRETURN SQL_API SQLGetInfoW( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER i
 		{
 			SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, infoValue,
 															bufferLength, stringLength );
-			*stringLength *= 2;
+			if ( stringLength )
+				*stringLength *= 2;
 			return ret;
 		}
 	}
@@ -932,33 +966,8 @@ SQLRETURN SQL_API SQLColAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	TRACE ("SQLColAttributeW");
 	GUARD_HSTMT( hStmt );
 
-	switch ( fieldIdentifier )
-	{
-	case SQL_DESC_LABEL:
-	case SQL_DESC_BASE_COLUMN_NAME:
-	case SQL_COLUMN_NAME:
-	case SQL_DESC_NAME:
-	case SQL_DESC_TYPE_NAME:
-	case SQL_DESC_BASE_TABLE_NAME:
-	case SQL_DESC_TABLE_NAME:
-	case SQL_DESC_SCHEMA_NAME:
-	case SQL_DESC_CATALOG_NAME:
-
-		if ( bufferLength > 0 )
-		{
-			ConvertingString<> CharacterAttribute( bufferLength, 
-									(SQLWCHAR *)characterAttribute, stringLength );
-			CharacterAttribute.setConnection( GETCONNECT_STMT( hStmt ) );
-
-			return ((OdbcStatement*)hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
-								(SQLPOINTER)(SQLCHAR*)CharacterAttribute, CharacterAttribute.getLength(),
-								stringLength, numericAttribute );
-		}
-	}
-
-	return ((OdbcStatement*)hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
-													characterAttribute, bufferLength,
-													stringLength, numericAttribute );
+	return colAttributeW( hStmt, columnNumber, fieldIdentifier, characterAttribute,
+						  bufferLength, stringLength, numericAttribute );
 }
 
 ///// SQLGetConnectAttrW /////

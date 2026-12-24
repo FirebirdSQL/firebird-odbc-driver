@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 #ifdef _WIN32
 #include <windows.h>
-#include <string>
 #endif
 #include <sql.h>
 #include <sqlext.h>
@@ -932,4 +934,351 @@ TEST_F(NullHandleTests, SQLFreeEnvNullEnv)
     if (!fn) return;
     SQLRETURN rc = fn(SQL_NULL_HENV);
     EXPECT_EQ(rc, SQL_INVALID_HANDLE);
+}
+
+class StringHelpersTest : public NullHandleTests {
+protected:
+#ifdef _WIN32
+    // FIREBIRD_ODBC_TEST_DLL names the driver; by default it is looked for in the
+    // build layout (tests/<config>/ next to <config>/).
+    static void SetUpTestSuite() {
+        std::string path;
+        if (const char* dll = std::getenv("FIREBIRD_ODBC_TEST_DLL")) {
+            path = dll;
+        } else {
+            char exePath[MAX_PATH] = {};
+            GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+            std::string dir(exePath);
+            dir.erase(dir.find_last_of("\\/"));
+            const std::string config = dir.substr(dir.find_last_of("\\/") + 1);
+            path = dir + "\\..\\..\\" + config + "\\FirebirdODBC.dll";
+        }
+        hDriver_ = LoadLibraryA(path.c_str());
+    }
+#endif
+
+    SQLHENV env = nullptr;
+    SQLHDBC dbc = nullptr;
+    SQLHDESC desc = nullptr;
+    SQLFreeHandle_t release = nullptr;
+    SQLHSTMT stmt = nullptr;
+    SQLDescribeCol_t describeCol = nullptr;
+    SQLColAttribute_t colAttribute = nullptr;
+    SQLDisconnect_t disconnect = nullptr;
+    static const char* const kColumnName;
+    static constexpr int kColumnLength = 8; // "COL_NAME"
+
+    void SetUp() override {
+        const char* connection = std::getenv("FIREBIRD_ODBC_CONNECTION");
+        if (!connection) GTEST_SKIP() << "Set FIREBIRD_ODBC_CONNECTION";
+        ASSERT_NE(hDriver_, nullptr) << "Set FIREBIRD_ODBC_TEST_DLL to the built driver";
+        using SetEnvAttr_t = SQLRETURN (SQL_API*)(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER);
+        using DriverConnect_t = SQLRETURN (SQL_API*)(SQLHDBC, SQLHWND, SQLCHAR*, SQLSMALLINT, SQLCHAR*,
+                                                     SQLSMALLINT, SQLSMALLINT*, SQLUSMALLINT);
+        using FreeHandle_t = SQLRETURN (SQL_API*)(SQLSMALLINT, SQLHANDLE);
+        auto alloc = getDriverFunc<SQLAllocHandle_t>("SQLAllocHandle");
+        auto setEnv = getDriverFunc<SetEnvAttr_t>("SQLSetEnvAttr");
+        auto connect = getDriverFunc<DriverConnect_t>("SQLDriverConnect");
+        release = getDriverFunc<FreeHandle_t>("SQLFreeHandle");
+        ASSERT_TRUE(alloc && setEnv && connect && release);
+        ASSERT_EQ(alloc(SQL_HANDLE_ENV, nullptr, &env), SQL_SUCCESS);
+        ASSERT_EQ(setEnv(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3, 0), SQL_SUCCESS);
+        ASSERT_EQ(alloc(SQL_HANDLE_DBC, env, &dbc), SQL_SUCCESS);
+        ASSERT_TRUE(SQL_SUCCEEDED(connect(dbc, nullptr, (SQLCHAR*)connection, SQL_NTS,
+                                          nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT)));
+        auto exec = getDriverFunc<SQLExecDirect_t>("SQLExecDirect");
+        describeCol = getDriverFunc<SQLDescribeCol_t>("SQLDescribeCol");
+        colAttribute = getDriverFunc<SQLColAttribute_t>("SQLColAttribute");
+        disconnect = getDriverFunc<SQLDisconnect_t>("SQLDisconnect");
+        ASSERT_TRUE(alloc && exec && describeCol && colAttribute && disconnect);
+        ASSERT_EQ(alloc(SQL_HANDLE_STMT, dbc, &stmt), SQL_SUCCESS);
+        ASSERT_EQ(exec(stmt, (SQLCHAR*)"SELECT 1 AS COL_NAME FROM RDB$DATABASE", SQL_NTS), SQL_SUCCESS);
+    }
+
+    void TearDown() override {
+        if (stmt) {
+            release(SQL_HANDLE_STMT, stmt);
+            stmt = nullptr;
+        }
+        if (disconnect && dbc) disconnect(dbc);
+        if (dbc) release(SQL_HANDLE_DBC, dbc);
+        if (env) release(SQL_HANDLE_ENV, env);
+    }
+
+    void ExpectState(const char* expected) {
+        auto diag = getDriverFunc<SQLGetDiagRec_t>("SQLGetDiagRec");
+        ASSERT_NE(diag, nullptr);
+        SQLCHAR state[6] = {}, message[512] = {};
+        ASSERT_EQ(diag(SQL_HANDLE_STMT, stmt, 1, state, nullptr, message, sizeof(message), nullptr), SQL_SUCCESS);
+        EXPECT_STREQ((char*)state, expected);
+    }
+
+    void ExpectNoDiagnostic() {
+        auto diag = getDriverFunc<SQLGetDiagRec_t>("SQLGetDiagRec");
+        ASSERT_NE(diag, nullptr);
+        SQLCHAR state[6] = {};
+        SQLSMALLINT length = 0;
+        EXPECT_EQ(diag(SQL_HANDLE_STMT, stmt, 1, state, nullptr, nullptr, 0, &length), SQL_NO_DATA);
+    }
+
+    static void ExpectSentinel(const SQLCHAR* buffer, size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i)
+            EXPECT_EQ(buffer[i], 0xA5) << "sentinel byte " << i;
+    }
+};
+
+const char* const StringHelpersTest::kColumnName = "COL_NAME";
+constexpr int StringHelpersTest::kColumnLength;
+
+TEST_F(StringHelpersTest, DescribeColNullBufferReportsLength) {
+    SQLSMALLINT length = -1;
+    SQLRETURN ret = describeCol(stmt, 1, nullptr, 0, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+}
+
+TEST_F(StringHelpersTest, DescribeColZeroSizeLeavesBufferIntact) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 0, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColOneByteBufferIsEmptyAndTruncated) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 1, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_EQ(buffer[0], 0);
+    ExpectSentinel(buffer, 1, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColTruncatesAndKeepsSentinel) {
+    SQLCHAR buffer[6];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 4, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, "COL");
+    ExpectSentinel(buffer, 4, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColFitsWithoutWarning) {
+    SQLCHAR buffer[10];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, 9, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, kColumnName);
+    ExpectSentinel(buffer, 9, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, DescribeColNegativeSizeRejected) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = describeCol(stmt, 1, buffer, -1, &length,
+                                nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+
+    ret = describeCol(stmt, 1, nullptr, -1, &length,
+                      nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+}
+
+TEST_F(StringHelpersTest, ColAttributeNullBufferReportsLength) {
+    SQLSMALLINT length = -1;
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, nullptr, 0,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+}
+
+TEST_F(StringHelpersTest, ColAttributeZeroSizeLeavesBufferIntact) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 0,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeOneByteBufferIsEmptyAndTruncated) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 1,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_EQ(buffer[0], 0);
+    ExpectSentinel(buffer, 1, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeTruncatesAndKeepsSentinel) {
+    SQLCHAR buffer[6];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 4,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, "COL");
+    ExpectSentinel(buffer, 4, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeFitsWithoutWarning) {
+    SQLCHAR buffer[10];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, 9,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_SUCCESS);
+    ExpectNoDiagnostic();
+    EXPECT_EQ(length, kColumnLength);
+    EXPECT_STREQ((char*)buffer, kColumnName);
+    ExpectSentinel(buffer, 9, sizeof(buffer));
+}
+
+TEST_F(StringHelpersTest, ColAttributeNegativeSizeRejected) {
+    SQLCHAR buffer[4];
+    memset(buffer, 0xA5, sizeof(buffer));
+    SQLSMALLINT length = -1;
+
+    SQLRETURN ret = colAttribute(stmt, 1, SQL_DESC_NAME, buffer, -1,
+                                 &length, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+
+    ret = colAttribute(stmt, 1, SQL_DESC_NAME, nullptr, -1,
+                       &length, nullptr);
+    EXPECT_EQ(ret, SQL_ERROR);
+    ExpectState("HY090");
+}
+
+// The Unicode entry points convert through a buffer of their own, so they need
+// the same checks. Only the lengths that leave no room for text are tried here.
+class WideStringHelpersTest : public StringHelpersTest {
+protected:
+    using DescribeColW_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLUSMALLINT, SQLWCHAR*, SQLSMALLINT, SQLSMALLINT*,
+                                                SQLSMALLINT*, SQLULEN*, SQLSMALLINT*, SQLSMALLINT*);
+    SQLCHAR buffer[64];
+    SQLSMALLINT length = -1;
+
+    void SetUp() override {
+        StringHelpersTest::SetUp();
+        memset(buffer, 0xA5, sizeof(buffer));
+    }
+
+    SQLRETURN Describe(void* target, int size) {
+        auto fn = getDriverFunc<DescribeColW_t>("SQLDescribeColW");
+        return fn(stmt, 1, (SQLWCHAR*)target, (SQLSMALLINT)size, &length, nullptr, nullptr, nullptr, nullptr);
+    }
+
+    SQLRETURN Attribute(const char* function, void* target, int size) {
+        auto fn = getDriverFunc<SQLColAttribute_t>(function);
+        return fn(stmt, 1, SQL_DESC_NAME, target, (SQLSMALLINT)size, &length, nullptr);
+    }
+};
+
+TEST_F(WideStringHelpersTest, DescribeColNegativeSizeRejected) {
+    for (int size : {-1, SQL_NTS, -5, -32768}) {
+        SCOPED_TRACE(size);
+        EXPECT_EQ(Describe(buffer, size), SQL_ERROR);
+        ExpectState("HY090");
+        EXPECT_EQ(Describe(nullptr, size), SQL_ERROR);
+        ExpectState("HY090");
+    }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(WideStringHelpersTest, DescribeColZeroSizeLeavesBufferIntact) {
+    EXPECT_EQ(Describe(buffer, 0), SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+
+    EXPECT_EQ(Describe(nullptr, 0), SQL_SUCCESS);
+    EXPECT_EQ(length, kColumnLength);
+}
+
+TEST_F(WideStringHelpersTest, ColAttributeNegativeSizeRejected) {
+    for (const char* function : {"SQLColAttributeW", "SQLColAttributesW"})
+        for (int size : {-1, SQL_NTS, -5, -32768}) {
+            SCOPED_TRACE(std::string(function) + " " + std::to_string(size));
+            EXPECT_EQ(Attribute(function, buffer, size), SQL_ERROR);
+            ExpectState("HY090");
+        }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+// The length is counted in bytes, also when it is only asked for
+TEST_F(WideStringHelpersTest, ColAttributeWithoutRoomReportsLengthInBytes) {
+    for (const char* function : {"SQLColAttributeW", "SQLColAttributesW"}) {
+        for (int size = 0; size < (int)sizeof(wchar_t); ++size) {
+            SCOPED_TRACE(std::string(function) + " " + std::to_string(size));
+            length = -1;
+            EXPECT_EQ(Attribute(function, buffer, size), SQL_SUCCESS_WITH_INFO);
+            ExpectState("01004");
+            EXPECT_EQ(length, kColumnLength * 2);
+        }
+        length = -1;
+        EXPECT_EQ(Attribute(function, nullptr, 0), SQL_SUCCESS);
+        EXPECT_EQ(length, kColumnLength * 2);
+    }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(WideStringHelpersTest, GetInfoWithoutLengthPointer) {
+    auto fn = getDriverFunc<SQLGetInfo_t>("SQLGetInfoW");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(SQL_SUCCEEDED(fn(dbc, SQL_DBMS_NAME, nullptr, 0, nullptr)));
+}
+
+// Shares the conversion buffer, but reports the length in its own way
+TEST_F(WideStringHelpersTest, GetCursorNameWithoutRoomLeavesBufferIntact) {
+    using GetCursorNameW_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLWCHAR*, SQLSMALLINT, SQLSMALLINT*);
+    auto fn = getDriverFunc<GetCursorNameW_t>("SQLGetCursorNameW");
+    ASSERT_NE(fn, nullptr);
+    for (int size : {0, SQL_NTS, -5, -32768}) {
+        SCOPED_TRACE(size);
+        fn(stmt, (SQLWCHAR*)buffer, (SQLSMALLINT)size, &length);
+    }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
 }
