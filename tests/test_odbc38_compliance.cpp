@@ -146,6 +146,9 @@ TEST_F(Odbc38ConnectedTest, ResetConnectionAccepted) {
 
 // Test: After reset connection, autocommit is restored to ON
 TEST_F(Odbc38ConnectedTest, ResetConnectionRestoresAutocommit) {
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     REQUIRE_FIREBIRD_CONNECTION();
 
     // Turn off autocommit
