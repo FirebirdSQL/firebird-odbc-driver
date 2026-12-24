@@ -1927,9 +1927,11 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 	}
 
 	DescRecord *record = implementationGetDataDescriptor->getDescRecord (column);
+	bool continues = record->getDataFetched == countFetched;
 	
 	if ( record->callType != cType )
 	{
+		continues = false;
 		record->parameterType = SQL_PARAM_OUTPUT;
 
 		if ( cType == SQL_ARD_TYPE )
@@ -1970,6 +1972,14 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 		{
 			CBindColumn &bindCol = (*listBindGetData)[column];
 			convert->setBindOffsetPtrTo(NULL, NULL);
+
+			// Only calls for the same row and type return the next part. What another
+			// type or a bound column has read says nothing about this buffer.
+			if ( !continues )
+			{
+				bindCol.impRecord->currentFetched = 0;
+				record->getDataFetched = countFetched;
+			}
 
 			int retcode = (convert->*bindCol.appRecord->fnConv)(bindCol.impRecord,bindCol.appRecord);
 			if ( retcode )

@@ -587,3 +587,108 @@ TEST_F(WideCharactersTest, BadBytesInAColumnWithoutCharacterSet) {
     EXPECT_EQ(text[0], 'a');
     EXPECT_EQ(text[2], 'z');
 }
+
+// Each type starts at the beginning, and gets the text of the current row
+TEST_F(WideCharactersTest, SameColumnWithDifferentTypes) {
+    const char* columns[] = {"CAST(T AS CHAR(5) CHARACTER SET UTF8)", "CAST(T AS VARCHAR(5) CHARACTER SET UTF8)",
+                             "CAST(T AS BLOB SUB_TYPE TEXT CHARACTER SET UTF8)"};
+    for (const char* column : columns) {
+        SCOPED_TRACE(column);
+        ReallocStmt();
+        ExecDirect(("SELECT " + std::string(column) + " FROM (SELECT _UTF8 X'C3A962636465' T, 1 N FROM RDB$DATABASE UNION ALL "
+                    "SELECT _UTF8 X'7677787962', 2 FROM RDB$DATABASE) ORDER BY N").c_str());
+        const std::string narrow[] = {"\xC3\xA9" "bcde", "vwxyb"};
+        const Wide wide[] = {W({0xe9, 'b', 'c', 'd', 'e'}), W("vwxyb")};
+        for (int row = 0; row < 2; ++row) {
+            SCOPED_TRACE(row);
+            ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+            // In the second row, the first type isn't the one that was read last
+            for (int turn = 0; turn < 3; ++turn) {
+                char text[40] = "";
+                SQLWCHAR wideText[40] = {};
+                SQLLEN ind = 0;
+                ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+                EXPECT_EQ(std::string(text), narrow[row]);
+                EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind), SQL_NO_DATA);
+                // Only a part, so that the next type must start again
+                ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_WCHAR, wideText, 3 * sizeof(SQLWCHAR), &ind), SQL_SUCCESS_WITH_INFO);
+                EXPECT_EQ(Wide(wideText), wide[row].substr(0, 2));
+                ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_WCHAR, wideText, sizeof(wideText), &ind), SQL_SUCCESS);
+                EXPECT_EQ(Wide(wideText), wide[row].substr(2));
+            }
+        }
+        EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+    }
+}
+
+TEST_F(WideCharactersTest, BoundColumnAndGetData) {
+    for (const char* type : {"CHAR(5)", "VARCHAR(5)"}) {
+        SCOPED_TRACE(type);
+        ReallocStmt();
+        ExecDirect(("SELECT CAST(T AS " + std::string(type) + " CHARACTER SET UTF8) FROM (SELECT 'first' T, 1 N FROM RDB$DATABASE UNION ALL "
+                    "SELECT 'other', 2 FROM RDB$DATABASE UNION ALL SELECT 'third', 3 FROM RDB$DATABASE) ORDER BY N").c_str());
+        SQLWCHAR bound[10] = {};
+        SQLLEN boundInd = 0;
+        ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_WCHAR, bound, sizeof(bound), &boundInd), SQL_SUCCESS);
+        for (const char* expected : {"first", "other", "third"}) {
+            ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+            EXPECT_EQ(Wide(bound), W(expected));
+            SQLWCHAR text[10] = {};
+            SQLLEN ind = 0;
+            ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_WCHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+            EXPECT_EQ(Wide(text), W(expected));
+            char narrow[10] = "";
+            ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, narrow, sizeof(narrow), &ind), SQL_SUCCESS);
+            EXPECT_STREQ(narrow, expected);
+        }
+    }
+}
+
+// CHAR(n) has n characters, not n bytes, and not as many as the server has room for
+TEST_F(WideCharactersTest, CharColumnReadAsBytes) {
+    const struct { const char* hex; std::string value; } cases[] = {
+        {"C3A9C3A9C3A9C3A9C3A9", "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9"},
+        {"F09F9880F09F9880F09F9880F09F9880F09F9880", "\xF0\x9F\x98\x80\xF0\x9F\x98\x80\xF0\x9F\x98\x80\xF0\x9F\x98\x80\xF0\x9F\x98\x80"},
+        {"C3A962", "\xC3\xA9" "b   "},
+        {"6162636465", "abcde"},
+        {"20", "     "},
+    };
+    for (const auto& c : cases) {
+        const std::string sql = std::string("SELECT CAST(_UTF8 X'") + c.hex + "' AS CHAR(5) CHARACTER SET UTF8) FROM RDB$DATABASE";
+        for (SQLSMALLINT type : {SQL_C_CHAR, SQL_C_BINARY}) {
+            SCOPED_TRACE(std::string(c.hex) + (type == SQL_C_CHAR ? " char" : " binary"));
+            char text[60];
+            SQLLEN ind = 0;
+
+            ReallocStmt();
+            ExecDirect(sql.c_str());
+            ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+            ASSERT_EQ(SQLGetData(hStmt, 1, type, text, sizeof(text), &ind), SQL_SUCCESS);
+            ASSERT_EQ(ind, (SQLLEN)c.value.size());
+            EXPECT_EQ(std::string(text, ind), c.value);
+            EXPECT_EQ(SQLGetData(hStmt, 1, type, text, sizeof(text), &ind), SQL_NO_DATA);
+
+            // Bound
+            ReallocStmt();
+            ASSERT_EQ(SQLBindCol(hStmt, 1, type, text, sizeof(text), &ind), SQL_SUCCESS);
+            ExecDirect(sql.c_str());
+            ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+            ASSERT_EQ(ind, (SQLLEN)c.value.size());
+            EXPECT_EQ(std::string(text, ind), c.value);
+
+            // In pieces
+            ReallocStmt();
+            ExecDirect(sql.c_str());
+            ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+            std::string all;
+            SQLRETURN ret;
+            while (SQL_SUCCEEDED(ret = SQLGetData(hStmt, 1, type, text, 4, &ind))) {
+                // The driver terminates text for SQL_C_BINARY too
+                all.append(text, ind < 3 ? ind : 3);
+                ASSERT_LE(all.size(), c.value.size());
+            }
+            EXPECT_EQ(ret, SQL_NO_DATA);
+            EXPECT_EQ(all, c.value);
+        }
+    }
+}

@@ -3355,6 +3355,21 @@ static inline int getTextMultiple( DescRecord * record )
 	return record->headSqlVarPtr ? record->headSqlVarPtr->getSqlMultiple() : 1;
 }
 
+// The number of bytes that belong to the value of a CHAR column. The server fills up
+// the bytes for the longest possible text with spaces, but the value only has as many
+// characters as the column.
+static int getCharLength( DescRecord * from, const char * text )
+{
+	int bytes = (int)from->length * getTextMultiple( from );
+	if ( bytes > from->length )
+	{
+		int excess = (int)from->codec.countCharacters( text, bytes ) - (int)from->length;
+		for ( ; excess > 0 && text[bytes - 1] == ' '; --excess )
+			--bytes;
+	}
+	return bytes;
+}
+
 static inline int getTextLength( const char * text, int maxLength )
 {
 	const void * end = maxLength > 0 ? memchr( text, 0, maxLength ) : NULL;
@@ -3449,7 +3464,7 @@ int OdbcConvert::convStringToString(DescRecord * from, DescRecord * to)
 	}
 
 	SQLRETURN ret = SQL_SUCCESS;
-	int length = from->length;
+	int length = getCharLength( from, pointerFrom );
 	int dataRemaining = length - from->dataOffset;
 
 	if ( !to->length )
@@ -3512,22 +3527,9 @@ int OdbcConvert::convStringToStringW(DescRecord * from, DescRecord * to)
 		from->startedReturnSQLData = false;
 		from->currentFetched = parentStmt->getCurrentFetched();
 
-		const int bytes = from->length * from->headSqlVarPtr->getSqlMultiple();
-		WideBuffer * buffer = WideBuffer::allocate( to, MAX( bytes, (int)from->length ) );
-		WideChar * text = buffer->text();
-		const int length = (int)from->codec.toWide( pointerFrom, bytes, text );
-
-		// The server fills up the bytes of the column with spaces. Only as many
-		// characters as the column has belong to the value.
-		int used = 0;
-		for ( int characters = 0; characters < from->length; ++characters )
-		{
-			if ( used >= length )
-				text[used++] = ' ';		// should not happen
-			else
-				used += used + 1 < length && isHighSurrogate( text[used] ) && isLowSurrogate( text[used + 1] ) ? 2 : 1;
-		}
-		buffer->length = used;
+		const int bytes = getCharLength( from, pointerFrom );
+		WideBuffer * buffer = WideBuffer::allocate( to, bytes );
+		buffer->length = (int)from->codec.toWide( pointerFrom, bytes, buffer->text() );
 	}
 
 	return returnWideText( from, to, WideBuffer::of( to ), pointerTo, indicatorTo, fetched, false );
@@ -3687,7 +3689,7 @@ int OdbcConvert::convStringToBinary(DescRecord * from, DescRecord * to)
 	}
 
 	SQLRETURN ret = SQL_SUCCESS;
-	int length = from->length;
+	int length = getCharLength( from, pointerFrom );
 	int dataRemaining = length - from->dataOffset;
 
 	if ( !to->length )

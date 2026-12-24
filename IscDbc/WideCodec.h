@@ -47,6 +47,9 @@ public:
 	// becomes '?' then. On Windows that is only detected for UTF8 and UNICODE_FSS.
 	size_t fromWide( const WideChar *from, size_t length, char *to, size_t size, bool *lossy = NULL ) const;
 
+	// Characters above U+FFFF, which are two code units, count as one
+	size_t countCharacters( const char *text, size_t length ) const;
+
 private:
 	int charsetCode;
 };

@@ -71,6 +71,7 @@ public:
 	int				sizeColumnExtendedFetch;
 	SQLINTEGER		dataOffset;
 	int				currentFetched;
+	int				getDataFetched;		// the row that SQLGetData has read from, in its own records
 	bool			startedReturnSQLData;
 	HeadSqlVar		*headSqlVarPtr;
 	Blob			*dataBlobPtr; // for blob or array 

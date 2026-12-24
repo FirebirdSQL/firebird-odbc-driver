@@ -115,6 +115,17 @@ TEST(WideCodecTest, NulIsACharacter) {
     EXPECT_EQ(FromWide(UTF8, {'a', 0, 0xe9}), std::string("a\0\xC3\xA9", 4));
 }
 
+TEST(WideCodecTest, CountCharacters) {
+    const WideCodec utf8(UTF8);
+    EXPECT_EQ(utf8.countCharacters("", 0), 0u);
+    EXPECT_EQ(utf8.countCharacters("abc  ", 5), 5u);
+    EXPECT_EQ(utf8.countCharacters("\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80 ", 10), 4u);
+    EXPECT_EQ(WideCodec(findCharsetsCode("WIN1252")).countCharacters("\xE9\x80 ", 3), 3u);
+#ifndef _WIN32      // there, the code page of the system decides
+    EXPECT_EQ(WideCodec(findCharsetsCode("GBK")).countCharacters("\xD6\xD0\xCE\xC4 a", 6), 4u);
+#endif
+}
+
 TEST(WideCodecTest, WideLength) {
     const WideChar text[] = {'a', 'b', 0, 'c'};
     EXPECT_EQ(wideLength(text), 2u);

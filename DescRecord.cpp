@@ -53,6 +53,7 @@ DescRecord::DescRecord()
 	sizeColumnExtendedFetch = 0;
 	dataOffset = 0;
 	currentFetched = 0;
+	getDataFetched = 0;
 	headSqlVarPtr = NULL;
 	dataBlobPtr = NULL;
 

@@ -329,6 +329,23 @@ size_t WideCodec::toWide( const char *from, size_t length, WideChar *to ) const
 	return ascii + systemToWide( charsetCode, from, length, to );
 }
 
+size_t WideCodec::countCharacters( const char *text, size_t length ) const
+{
+	size_t count = 0;
+	if ( charsetCode == CHARSET_UTF8 || charsetCode == CHARSET_UNICODE_FSS )
+	{
+		for ( size_t i = 0; i < length; ++i )
+			count += ( text[i] & 0xc0 ) != 0x80;
+		return count;
+	}
+
+	std::vector<WideChar> wide( length + 1 );
+	const size_t units = toWide( text, length, wide.data() );
+	for ( size_t i = 0; i < units; ++i )
+		count += !( i && isLowSurrogate( wide[i] ) && isHighSurrogate( wide[i - 1] ) );
+	return count;
+}
+
 size_t WideCodec::fromWide( const WideChar *from, size_t length, char *to, size_t size, bool *lossy ) const
 {
 	const size_t ascii = copyAscii( from, length, to, size );
