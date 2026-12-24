@@ -11,7 +11,7 @@
 .Parameter Architecture
 	Target architecture override for Windows. Only 'Win32' (x86) is used today;
 	all other architectures are built natively by the host runner.
-	Ignored on Linux. When set, passed to cmake as '-A <arch>'.
+	Ignored on Linux and macOS. When set, passed to cmake as '-A <arch>'.
 #>
 
 param(
@@ -28,6 +28,7 @@ param(
 # Detect OS
 $IsWindowsOS = $IsWindows -or ($PSVersionTable.PSVersion.Major -le 5)
 $IsLinuxOS = $IsLinux
+$IsMacOSX = $IsMacOS
 
 # Computed properties
 $BuildDir = Join-Path $BuildRoot 'build'
@@ -42,7 +43,7 @@ if ($IsWindowsOS) {
 	$DriverFileName = 'FirebirdODBC.dll'
 	$DriverPath = Join-Path $BuildDir $Configuration $DriverFileName
 } else {
-	$DriverFileName = 'libOdbcFb.so'
+	$DriverFileName = if ($IsMacOSX) { 'libOdbcFb.dylib' } else { 'libOdbcFb.so' }
 	$DriverPath = Join-Path $BuildDir $DriverFileName
 }
 
@@ -52,6 +53,9 @@ $FirebirdRid = switch ($Architecture) {
 	'Win32' { 'win-x86' }
 	default { '' }
 }
+
+# Where Firebird and the test databases go. The root of a macOS disk is read-only.
+$TestRoot = if ($IsMacOSX) { '/tmp/fbodbc-tests' } else { '/fbodbc-tests' }
 
 # Firebird version/branch for test databases.
 # Read from environment (set by CI matrix) or fall back to defaults.
@@ -85,7 +89,7 @@ task build {
 		exec { cmake --build $BuildDir --config $Configuration }
 	} else {
 		$jobs = 4
-		try { $jobs = [int](nproc) } catch {}
+		try { $jobs = [int]$(if ($IsMacOSX) { sysctl -n hw.ncpu } else { nproc }) } catch {}
 		exec { cmake --build $BuildDir --config $Configuration -- "-j$jobs" }
 	}
 
@@ -96,15 +100,15 @@ task build {
 task build-test-databases {
 	$fbVersion = $FirebirdVersion
 	# Env path distinguishes version builds from snapshot builds to avoid stale cache.
-	$envPath = if ($FirebirdBranch) { "/fbodbc-tests/snapshot-$FirebirdBranch" } else { "/fbodbc-tests/fb$($fbVersion -replace '\.','')" }
-	$dbPathUtf8 = '/fbodbc-tests/TEST.FB50.FDB'
-	$dbPathIso = '/fbodbc-tests/TEST-ISO.FB50.FDB'
+	$envPath = if ($FirebirdBranch) { "$TestRoot/snapshot-$FirebirdBranch" } else { "$TestRoot/fb$($fbVersion -replace '\.','')" }
+	$dbPathUtf8 = "$TestRoot/TEST.FB50.FDB"
+	$dbPathIso = "$TestRoot/TEST-ISO.FB50.FDB"
 
 	if ($IsLinuxOS) {
 		exec { sudo mkdir -p '/fbodbc-tests' }
 		exec { sudo chmod 777 '/fbodbc-tests' }
 	} else {
-		New-Item -ItemType Directory -Path '/fbodbc-tests' -Force | Out-Null
+		New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
 	}
 
 	Import-Module PSFirebird
@@ -125,6 +129,10 @@ task build-test-databases {
 	if (Test-Path (Join-Path $envPath 'firebird.msg')) {
 		$fb = Get-FirebirdEnvironment -Path $envPath
 		print Green "Reusing existing Firebird environment: $envPath"
+	} elseif ($IsMacOSX) {
+		Expand-MacFirebird -Path $envPath
+		$fb = Get-FirebirdEnvironment -Path $envPath
+		print Green "Firebird environment created: $envPath"
 	} else {
 		$fb = New-FirebirdEnvironment -Path $envPath -Force @fbExtraParams
 		print Green "Firebird environment created: $envPath"
@@ -156,9 +164,10 @@ task build-test-databases {
 	if ($IsWindowsOS) {
 		$script:ClientPath = (Resolve-Path (Join-Path $fb.Path 'fbclient.dll')).Path
 	} else {
-		$clientLib = Join-Path $fb.Path 'lib' 'libfbclient.so'
+		$clientName = if ($IsMacOSX) { 'libfbclient.dylib' } else { 'libfbclient.so' }
+		$clientLib = Join-Path $fb.Path 'lib' $clientName
 		if (-not (Test-Path $clientLib)) {
-			$clientLib = Get-ChildItem -Path $fb.Path -Recurse -Filter 'libfbclient.so*' |
+			$clientLib = Get-ChildItem -Path $fb.Path -Recurse -Filter "$clientName*" |
 				Select-Object -First 1 -ExpandProperty FullName
 		}
 		$script:ClientPath = $clientLib
@@ -196,9 +205,9 @@ task test build, build-test-databases, install, {
 	$charsetFilter = ($charsetSensitiveSuites | ForEach-Object { "$_.*" }) -join ':'
 
 	$testConfigs = @(
-		@{ Database = '/fbodbc-tests/TEST.FB50.FDB';     Charset = 'UTF8';      Label = 'UTF8 database, UTF8 charset';          Filter = $null }
-		@{ Database = '/fbodbc-tests/TEST-ISO.FB50.FDB'; Charset = 'ISO8859_1'; Label = 'ISO8859_1 database, ISO8859_1 charset'; Filter = $charsetFilter }
-		@{ Database = '/fbodbc-tests/TEST-ISO.FB50.FDB'; Charset = 'UTF8';      Label = 'ISO8859_1 database, UTF8 charset';      Filter = $charsetFilter }
+		@{ Database = "$TestRoot/TEST.FB50.FDB";     Charset = 'UTF8';      Label = 'UTF8 database, UTF8 charset';          Filter = $null }
+		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'ISO8859_1'; Label = 'ISO8859_1 database, ISO8859_1 charset'; Filter = $charsetFilter }
+		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'UTF8';      Label = 'ISO8859_1 database, UTF8 charset';      Filter = $charsetFilter }
 	)
 
 	$passed = 0
@@ -253,8 +262,10 @@ task install build, {
 		Install-WindowsDriver
 	} elseif ($IsLinuxOS) {
 		Install-LinuxDriver
+	} elseif ($IsMacOSX) {
+		Install-MacDriver
 	} else {
-		throw 'Unsupported OS. Only Windows and Linux are supported.'
+		throw 'Unsupported OS. Only Windows, Linux and macOS are supported.'
 	}
 }
 
@@ -264,8 +275,10 @@ task uninstall {
 		Uninstall-WindowsDriver
 	} elseif ($IsLinuxOS) {
 		Uninstall-LinuxDriver
+	} elseif ($IsMacOSX) {
+		Uninstall-MacDriver
 	} else {
-		throw 'Unsupported OS. Only Windows and Linux are supported.'
+		throw 'Unsupported OS. Only Windows, Linux and macOS are supported.'
 	}
 }
 
@@ -351,6 +364,83 @@ FileUsage = 0
 
 function Uninstall-LinuxDriver {
 	exec { bash -c "sudo rm -f /etc/odbcinst.ini" }
+
+	print Green "Driver '$DriverName' unregistered."
+}
+
+#endregion
+
+#region macOS
+
+# PSFirebird has no macOS support, so unpack the official package here. Nothing
+# is installed: the package would register and start a system-wide server.
+function Expand-MacFirebird([string]$Path) {
+	$arch = if ((uname -m) -eq 'arm64') { 'arm64' } else { 'x64' }
+	$repo, $tag = if ($FirebirdBranch) {
+		'FirebirdSQL/snapshots', "snapshot-$FirebirdBranch"
+	} else {
+		'FirebirdSQL/firebird', "v$FirebirdVersion"
+	}
+
+	$headers = @{}
+	if ($env:API_GITHUB_ACCESS_TOKEN) { $headers['Authorization'] = "Bearer $env:API_GITHUB_ACCESS_TOKEN" }
+	$release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers -MaximumRetryCount 3 -RetryIntervalSec 5
+	$asset = $release.assets | Where-Object name -like "*-macos-$arch.pkg" | Select-Object -First 1
+	assert $asset "No macOS $arch package in $repo $tag"
+	print Cyan "Downloading $($asset.name)"
+
+	$work = Join-Path ([IO.Path]::GetTempPath()) "firebird-pkg-$PID"
+	New-Item -ItemType Directory -Path $work -Force | Out-Null
+	try {
+		$pkg = Join-Path $work 'firebird.pkg'
+		Invoke-WebRequest $asset.browser_download_url -OutFile $pkg -MaximumRetryCount 3 -RetryIntervalSec 5
+		if ($asset.digest) {
+			$expected = $asset.digest -replace '^sha256:', ''
+			assert ((Get-FileHash $pkg -Algorithm SHA256).Hash -eq $expected) "Checksum mismatch for $($asset.name)"
+		}
+		exec { pkgutil --expand-full $pkg "$work/expanded" }
+		$resources = "$work/expanded/Firebird.pkg/Payload/Versions/A/Resources"
+		assert (Test-Path "$resources/firebird.msg") "Unexpected layout of $($asset.name)"
+		exec { ditto $resources $Path }
+
+		# The libraries of Firebird 5.0.4 do not say where the others are, so they
+		# only load into Firebird's own programs. Add the path, as Firebird 6 does.
+		foreach ($library in Get-ChildItem "$Path/lib/libfbclient.dylib", "$Path/plugins/*.dylib", "$Path/intl/*.dylib") {
+			if (-not ((otool -l $library.FullName) -match 'LC_RPATH')) {
+				if ($library.Name -eq 'libfbclient.dylib') {
+					# This one has no room for another path, only for a changed one.
+					exec { install_name_tool -change '@rpath/lib/libtommath.dylib' '@loader_path/libtommath.dylib' $library.FullName }
+				} else {
+					exec { install_name_tool -add_rpath '@loader_path/..' $library.FullName }
+				}
+				exec { codesign --force --sign - $library.FullName }
+			}
+		}
+	} finally {
+		Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+	}
+}
+
+function Install-MacDriver {
+	$driverAbsPath = (Resolve-Path $DriverPath).Path
+	$iniFile = Join-Path $BuildDir 'odbc_driver.ini'
+
+	@"
+[$DriverName]
+Description = $DriverName
+Driver = $driverAbsPath
+Setup = $driverAbsPath
+Threading = 0
+"@ | Set-Content -Path $iniFile
+
+	# Homebrew's odbcinst.ini belongs to the user and may list other drivers.
+	exec { odbcinst -i -d -r -f $iniFile }
+
+	print Green "Driver '$DriverName' registered: $driverAbsPath"
+}
+
+function Uninstall-MacDriver {
+	exec { odbcinst -u -d -n $DriverName }
 
 	print Green "Driver '$DriverName' unregistered."
 }

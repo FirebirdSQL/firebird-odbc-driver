@@ -112,8 +112,9 @@ void Attachment::loadClientLiblary( Properties *properties )
 		client = "gds32.dll",
 		clientDefault = "fbclient.dll";
 #elif defined (__APPLE__)
-		client = "libgds.dylib",
-		clientDefault = "libfbclient.dylib";
+		// The Firebird installer puts the library where the loader does not look.
+		client = "libfbclient.dylib",
+		clientDefault = "/Library/Frameworks/Firebird.framework/Libraries/libfbclient.dylib";
 #else
 		client = "libgds.so",
 		clientDefault = "libfbclient.so";

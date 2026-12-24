@@ -144,6 +144,11 @@ protected:
 
     static void SetUpTestSuite() {
         const char* paths[] = {
+#ifdef __APPLE__
+            "./libOdbcFb.dylib",
+            "../libOdbcFb.dylib",
+            "../../libOdbcFb.dylib",
+#endif
             "./libOdbcFb.so",
             "../libOdbcFb.so",
             "../../libOdbcFb.so",
@@ -156,7 +161,7 @@ protected:
             if (hDriver_) break;
         }
         ASSERT_NE(hDriver_, nullptr)
-            << "Could not load libOdbcFb.so. "
+            << "Could not load the driver library. "
             << "Ensure the driver is built and in the search path. "
             << "dlerror: " << dlerror();
     }
