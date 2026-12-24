@@ -196,12 +196,14 @@ void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation,
 
 int CAttrArray::getDecimals()
 {
+	const signed char scale = (signed char)arrDesc.array_desc_scale;	// a char, unsigned on ARM
+
 	switch ( arrTypeElement )
 	{
 	case blr_short:
 	case blr_long:
 	case blr_int64:
-		return arrDesc.array_desc_scale < 0 ? -arrDesc.array_desc_scale : 0;
+		return scale < 0 ? -scale : 0;
 	}
 
 	return 0;
@@ -260,7 +262,7 @@ JString CAttrArray::getFbSqlType()
 	char temp [30];
 	char name [80];
 	char * ch = temp;
-	char sqlscale = arrDesc.array_desc_scale;
+	signed char sqlscale = (signed char)arrDesc.array_desc_scale;
 	unsigned short sqllen = arrDesc.array_desc_length;
 
 	switch ( arrTypeElement )

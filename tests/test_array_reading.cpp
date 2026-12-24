@@ -204,6 +204,15 @@ TEST_F(ArrayReadingTest, DecimalElementsAtTheLimits) {
         const std::string select = std::string("SELECT ") + c[0] + " FROM ODBC_TEST_ARR";
         EXPECT_EQ(FirstColumn(select.c_str()), c[1]);
 
+        // The catalog names the type with its scale.
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLColumns(hStmt, nullptr, 0, nullptr, 0,
+            (SQLCHAR*)"ODBC_TEST_ARR", SQL_NTS, (SQLCHAR*)c[0], SQL_NTS)));
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        char typeName[64] = "";
+        SQLGetData(hStmt, 6, SQL_C_CHAR, typeName, sizeof(typeName), nullptr);
+        EXPECT_NE(std::string(typeName).find(c[0][0] == 'S' ? ",4)[1:2]" : ",2)[1:2]"), std::string::npos) << typeName;
+
         // The described size is enough for the text.
         ASSERT_TRUE(SQL_SUCCEEDED(Run(select.c_str())));
         SQLCHAR name[32];
