@@ -151,7 +151,6 @@ TEST_F(ServerVersionTest, DBMSVerSuffixContainsDBMSName) {
 }
 
 TEST_F(ServerVersionTest, SQLGetTypeInfoShowsAllBaseTypes) {
-    GTEST_SKIP() << "Requires Phase 4: server version detection for type count";
     // SQLGetTypeInfo(SQL_ALL_TYPES) should return at least the 22 base types
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
     ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);

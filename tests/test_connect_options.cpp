@@ -219,7 +219,6 @@ TEST_F(ConnectOptionsTest, ToggleAutocommit) {
 
 // Test connection timeout attribute
 TEST_F(ConnectOptionsTest, ConnectionTimeoutAttribute) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-3): SQL_ATTR_CONNECTION_TIMEOUT support";
     AllocEnvAndDbc();
 
     // Set connection timeout before connect
@@ -314,7 +313,6 @@ TEST_F(ConnectionTimeoutTest, SetAndGetConnectionTimeout) {
 }
 
 TEST_F(ConnectionTimeoutTest, LoginTimeoutGetterWorks) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-3): SQL_ATTR_LOGIN_TIMEOUT getter fix";
     AllocHandles();
 
     // Set login timeout
@@ -359,7 +357,6 @@ TEST_F(AsyncEnableTest, ConnectionLevelRejectsAsyncOn) {
 }
 
 TEST_F(AsyncEnableTest, ConnectionLevelAcceptsAsyncOff) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-4): SQL_ATTR_ASYNC_ENABLE support";
     // Setting SQL_ASYNC_ENABLE_OFF should succeed (it's the default)
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_ASYNC_ENABLE,
         (SQLPOINTER)SQL_ASYNC_ENABLE_OFF, SQL_IS_UINTEGER);
@@ -367,7 +364,6 @@ TEST_F(AsyncEnableTest, ConnectionLevelAcceptsAsyncOff) {
 }
 
 TEST_F(AsyncEnableTest, ConnectionLevelGetReturnsOff) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-4): SQL_ATTR_ASYNC_ENABLE support";
     SQLULEN value = 999;
     SQLRETURN ret = SQLGetConnectAttr(hDbc, SQL_ATTR_ASYNC_ENABLE, &value, 0, NULL);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -386,7 +382,6 @@ TEST_F(AsyncEnableTest, StatementLevelRejectsAsyncOn) {
 }
 
 TEST_F(AsyncEnableTest, StatementLevelGetReturnsOff) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-4): SQL_ATTR_ASYNC_ENABLE support";
     SQLULEN value = 999;
     SQLRETURN ret = SQLGetStmtAttr(hStmt, SQL_ATTR_ASYNC_ENABLE, &value, 0, NULL);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -629,7 +624,9 @@ TEST_F(ConnectionResetTest, ResetRollsBackPendingTransaction) {
 
 // Connection should be reusable after reset
 TEST_F(ConnectionResetTest, ConnectionReusableAfterReset) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_ATTR_RESET_CONNECTION support";
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     // Reset
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION,
                                       (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0);
@@ -652,7 +649,9 @@ TEST_F(ConnectionResetTest, ConnectionReusableAfterReset) {
 
 // Open cursor should be closed after reset
 TEST_F(ConnectionResetTest, ResetClosesOpenCursors) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_ATTR_RESET_CONNECTION support";
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     // Open a cursor
     SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));

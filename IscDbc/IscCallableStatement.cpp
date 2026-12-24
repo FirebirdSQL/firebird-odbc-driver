@@ -267,10 +267,10 @@ void IscCallableStatement::getToken(const char **ptr, char *token)
 
 	if (*p)
 		{
-		char c = charTable [*p];
+		char c = charTable [(unsigned char)*p];
 		*q++ = *p++;
 		if (c & IDENT)
-			while (charTable [*p] & IDENT)
+			while (charTable [(unsigned char)*p] & IDENT)
 				*q++ = *p++;
 		else if (c & QUOTE)
 			{

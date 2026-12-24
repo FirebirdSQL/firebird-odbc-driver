@@ -77,7 +77,6 @@ TEST_F(ConnSettingsTest, ConnSettingsExecutesSQL) {
 }
 
 TEST_F(ConnSettingsTest, EmptyConnSettingsIsIgnored) {
-    GTEST_SKIP() << "Requires Phase 4 (Task 4.6): ConnSettings DSN attribute (not yet merged)";
     // An empty ConnSettings should not cause any issues
     std::string connStr = baseConnStr + ";ConnSettings=";
 

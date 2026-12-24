@@ -86,13 +86,9 @@ jobs:
             firebird-branch: master
 
           # ── Linux x64 sanitizers (Debug, Firebird 5.0.4) ─────────────────────
-          # ASAN is temporarily disabled — re-enable once the Linux widechar
-          # conversion paths in MainUnicode.cpp are rewritten (#287 Tier 1b,
-          # draft PR #291). Until then it fails on a heap-buffer-overflow in
-          # SQLGetDiagRecW.
-          # - os: ubuntu-26.04
-          #   sanitizer: Asan
-          #   firebird-version: '5.0.4'
+          - os: ubuntu-26.04
+            sanitizer: Asan
+            firebird-version: '5.0.4'
           - os: ubuntu-26.04
             sanitizer: Valgrind
             firebird-version: '5.0.4'

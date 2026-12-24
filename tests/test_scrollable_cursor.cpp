@@ -138,7 +138,6 @@ TEST_F(ScrollableCursorTest, FetchNextInScrollable) {
 }
 
 TEST_F(ScrollableCursorTest, ForwardOnlyRejectsPrior) {
-    GTEST_SKIP() << "Requires Phase 4: forward-only cursor SQLSTATE HY106 enforcement";
     // With forward-only cursor, SQL_FETCH_PRIOR should fail with HY106
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE,
                                     (SQLPOINTER)(intptr_t)SQL_CURSOR_FORWARD_ONLY, 0);
@@ -158,7 +157,6 @@ TEST_F(ScrollableCursorTest, ForwardOnlyRejectsPrior) {
 }
 
 TEST_F(ScrollableCursorTest, FetchBeyondEndReturnsNoData) {
-    GTEST_SKIP() << "Requires Phase 4: scrollable cursor edge case handling";
     OpenScrollableCursor("SELECT ID, NAME FROM SCROLL_TEST ORDER BY ID");
 
     // Fetch absolute beyond end
@@ -167,7 +165,6 @@ TEST_F(ScrollableCursorTest, FetchBeyondEndReturnsNoData) {
 }
 
 TEST_F(ScrollableCursorTest, FetchBeforeStartReturnsNoData) {
-    GTEST_SKIP() << "Requires Phase 4: scrollable cursor edge case handling";
     OpenScrollableCursor("SELECT ID, NAME FROM SCROLL_TEST ORDER BY ID");
 
     // Fetch absolute 0 (before first)
@@ -176,7 +173,6 @@ TEST_F(ScrollableCursorTest, FetchBeforeStartReturnsNoData) {
 }
 
 TEST_F(ScrollableCursorTest, RewindAfterEnd) {
-    GTEST_SKIP() << "Requires Phase 4: scrollable cursor rewind support";
     OpenScrollableCursor("SELECT ID, NAME FROM SCROLL_TEST ORDER BY ID");
 
     // Scroll to end

@@ -30,7 +30,6 @@ public:
 
 // Test: SQL_OV_ODBC3_80 is accepted as a valid ODBC version
 TEST_F(Odbc38EnvTest, AcceptsOdbcVersion380) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     SQLRETURN ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION,
                                   (SQLPOINTER)SQL_OV_ODBC3_80, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret))
@@ -39,7 +38,6 @@ TEST_F(Odbc38EnvTest, AcceptsOdbcVersion380) {
 
 // Test: After setting SQL_OV_ODBC3_80, retrieving it returns 380
 TEST_F(Odbc38EnvTest, GetOdbcVersion380) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     SQLRETURN ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION,
                                   (SQLPOINTER)SQL_OV_ODBC3_80, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -52,7 +50,6 @@ TEST_F(Odbc38EnvTest, GetOdbcVersion380) {
 
 // Test: SQL_OV_ODBC2 is still accepted
 TEST_F(Odbc38EnvTest, AcceptsOdbcVersion2) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     SQLRETURN ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION,
                                   (SQLPOINTER)SQL_OV_ODBC2, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -60,7 +57,6 @@ TEST_F(Odbc38EnvTest, AcceptsOdbcVersion2) {
 
 // Test: SQL_OV_ODBC3 is still accepted
 TEST_F(Odbc38EnvTest, AcceptsOdbcVersion3) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     SQLRETURN ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION,
                                   (SQLPOINTER)SQL_OV_ODBC3, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -68,7 +64,6 @@ TEST_F(Odbc38EnvTest, AcceptsOdbcVersion3) {
 
 // Test: Invalid ODBC version is rejected
 TEST_F(Odbc38EnvTest, RejectsInvalidOdbcVersion) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     SQLRETURN ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION,
                                   (SQLPOINTER)(intptr_t)999, 0);
     EXPECT_EQ(ret, SQL_ERROR);
@@ -76,7 +71,6 @@ TEST_F(Odbc38EnvTest, RejectsInvalidOdbcVersion) {
 
 // Test: Can allocate connection handle after setting SQL_OV_ODBC3_80
 TEST_F(Odbc38EnvTest, AllocConnectionAfter380) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     SQLRETURN ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION,
                                   (SQLPOINTER)SQL_OV_ODBC3_80, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -137,7 +131,9 @@ TEST_F(Odbc38ConnectedTest, AsyncDbcFunctionsReportsNotCapable) {
 
 // Test: SQL_ATTR_RESET_CONNECTION is accepted for connection pool reset
 TEST_F(Odbc38ConnectedTest, ResetConnectionAccepted) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     REQUIRE_FIREBIRD_CONNECTION();
 
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION,
@@ -175,7 +171,6 @@ TEST_F(Odbc38ConnectedTest, ResetConnectionRestoresAutocommit) {
 
 // Test: ODBC 3.8 ODBC_INTERFACE_CONFORMANCE reported correctly
 TEST_F(Odbc38ConnectedTest, OdbcInterfaceConformance) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     SQLUINTEGER conformance = 0;
