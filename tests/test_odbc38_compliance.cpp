@@ -89,7 +89,6 @@ class Odbc38ConnectedTest : public OdbcConnectedTest {};
 
 // Test: SQL_DRIVER_ODBC_VER returns "03.80"
 TEST_F(Odbc38ConnectedTest, DriverOdbcVerIs380) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     SQLCHAR version[32] = {};

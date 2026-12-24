@@ -223,7 +223,8 @@ SQLRETURN OdbcEnv::sqlSetEnvAttr(int attribute, SQLPOINTER value, int length)
 			break;
 
 		case SQL_ATTR_ODBC_VERSION:
-			useAppOdbcVersion = (intptr_t)value;
+			// The driver does the same for programs of ODBC 3.8 as for those of ODBC 3
+			useAppOdbcVersion = (intptr_t)value == SQL_OV_ODBC2 ? SQL_OV_ODBC2 : SQL_OV_ODBC3;
 			break;
 
 		default:
