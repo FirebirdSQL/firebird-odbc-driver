@@ -103,6 +103,7 @@ public:
 	EnvironmentShare* getEnvironmentShare();
 	virtual void connectionToEnvShare();
 	virtual void connectionFromEnvShare();
+	virtual void resetTransactions( int isolation, int optTpb );
 	int	getUseAppOdbcVersion () { return useAppOdbcVersion; }
 	void setUseAppOdbcVersion ( int appOdbcVersion ) { useAppOdbcVersion = appOdbcVersion; }
 	JString getDatabaseServerName();

@@ -2233,6 +2233,30 @@ void IscConnection::connectionFromEnvShare()
 	shareConnected = false;
 }
 
+// Rolls back everything that is not committed, and forgets the parameters of SET TRANSACTION
+void IscConnection::resetTransactions( int isolation, int optTpb )
+{
+	InfoTransaction	&tr = transactionInfo;
+
+	if ( shareConnected )
+		connectionFromEnvShare();
+
+	delete tmpParamTransaction;
+	tmpParamTransaction = NULL;
+	delete tr.nodeParamTransaction;
+	tr.nodeParamTransaction = NULL;
+	tr.transactionIsolation = isolation;
+	tr.transactionExtInit = optTpb;
+	tr.autoCommit = true;
+
+	FOR_OBJECTS (IscStatement*, statement, &statements)
+		statement->rollbackLocal();
+		statement->delActiveLocalParamTransaction();
+	END_FOR;
+
+	rollback();
+}
+
 JString IscConnection::getDatabaseServerName()
 {
 	if ( attachment->databaseServerName.IsEmpty() )

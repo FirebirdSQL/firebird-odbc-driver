@@ -98,6 +98,7 @@ public:
 	void Lock();
 	void UnLock();
 	void resetConnectParameters();
+	SQLRETURN resetConnection();
 
 #ifdef _WINDOWS
 #if _MSC_VER > 1000

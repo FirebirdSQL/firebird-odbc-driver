@@ -143,7 +143,6 @@ TEST_F(Odbc38ConnectedTest, ResetConnectionAccepted) {
 
 // Test: After reset connection, autocommit is restored to ON
 TEST_F(Odbc38ConnectedTest, ResetConnectionRestoresAutocommit) {
-    GTEST_SKIP() << "Requires Phase 8: ODBC 3.8 compliance (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     // Turn off autocommit
