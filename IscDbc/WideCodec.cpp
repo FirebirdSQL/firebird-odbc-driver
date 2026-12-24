@@ -385,6 +385,37 @@ size_t WideCodec::countCharacters( const char *text, size_t length ) const
 	return count;
 }
 
+size_t WideCodec::bytesOfCharacters( const char *text, size_t length, size_t characters ) const
+{
+	if ( length <= characters )
+		return length;
+
+	if ( charsetCode == CHARSET_UTF8 || charsetCode == CHARSET_UNICODE_FSS )
+	{
+		size_t pos = 0;
+		for ( ; pos < length && characters; --characters )
+		{
+			const unsigned char lead = (unsigned char)text[pos++];
+			for ( int more = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : lead >= 0xc0 ? 1 : 0;
+				  more && pos < length && ( text[pos] & 0xc0 ) == 0x80; --more )
+				++pos;
+		}
+		return pos;
+	}
+
+	std::vector<WideChar> wide( length + 1 );
+	const size_t units = toWide( text, length, wide.data() );
+	size_t used = 0;
+	for ( ; used < units && characters; --characters )
+		used += used + 1 < units && isHighSurrogate( wide[used] ) && isLowSurrogate( wide[used + 1] ) ? 2 : 1;
+	if ( used == units )
+		return length;
+
+	std::vector<char> bytes( used * MAX_BYTES_PER_UNIT + 1 );
+	const size_t size = fromWide( wide.data(), used, bytes.data(), bytes.size() );
+	return size < length ? size : length;
+}
+
 size_t WideCodec::fromWide( const WideChar *from, size_t length, char *to, size_t size, bool *lossy ) const
 {
 	const size_t ascii = copyAscii( from, length, to, size );
