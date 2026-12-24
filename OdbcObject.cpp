@@ -315,7 +315,7 @@ SQLRETURN OdbcObject::sqlGetDiagField(int recNumber, int diagId, SQLPOINTER ptr,
 	switch( diagId )
 	{
 	case SQL_DIAG_CURSOR_ROW_COUNT:
-		*(SQLINTEGER*)ptr = sqlDiagCursorRowCount;
+		*(SQLLEN*)ptr = sqlDiagCursorRowCount;	// an SQLLEN field, too
 		return SQL_SUCCESS;
 
 	case SQL_DIAG_DYNAMIC_FUNCTION:
