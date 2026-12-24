@@ -252,7 +252,7 @@ void OdbcDesc::defFromMetaDataIn(int recNumber, DescRecord * record)
 	record->name = metaDataIn->getColumnLabel(recNumber);
 	record->baseColumnName = metaDataIn->getColumnName(recNumber);
 	record->nullable = metaDataIn->isNullable(recNumber);
-	record->octetLength = metaDataIn->getColumnDisplaySize(recNumber);
+	record->octetLength = metaDataIn->getOctetLength(recNumber);
 	record->precision = metaDataIn->getPrecision(recNumber);
 	record->numPrecRadix = metaDataIn->getNumPrecRadix(recNumber);
 	record->scale = metaDataIn->getScale(recNumber);
@@ -295,7 +295,7 @@ void OdbcDesc::defFromMetaDataOut(int recNumber, DescRecord * record)
 	record->name = metaDataOut->getColumnLabel(recNumber);
 	record->baseColumnName = metaDataOut->getColumnName(recNumber);
 	record->nullable = metaDataOut->isNullable(recNumber);
-	record->octetLength = metaDataOut->getColumnDisplaySize(recNumber);
+	record->octetLength = metaDataOut->getOctetLength(recNumber);
 	record->precision = metaDataOut->getPrecision(recNumber);
 	record->numPrecRadix = metaDataOut->getNumPrecRadix(recNumber);
 	record->scale = metaDataOut->getScale(recNumber);

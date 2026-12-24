@@ -50,6 +50,9 @@ public:
 	// Characters above U+FFFF, which are two code units, count as one
 	size_t countCharacters( const char *text, size_t length ) const;
 
+	// The number of bytes that the first characters take, or length if there are not more
+	size_t bytesOfCharacters( const char *text, size_t length, size_t characters ) const;
+
 private:
 	int charsetCode;
 };

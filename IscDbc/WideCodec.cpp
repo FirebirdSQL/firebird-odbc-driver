@@ -23,6 +23,8 @@ namespace IscDbcLibrary {
 
 enum { CHARSET_UNICODE_FSS = 3, CHARSET_UTF8 = 4 };
 
+int getCharsetSize( int charsetCode );		// as in IscDbc.h
+
 static const WideChar REPLACEMENT = 0xfffd;
 
 static size_t copyAscii( const char *from, size_t length, WideChar *to )
@@ -383,6 +385,48 @@ size_t WideCodec::countCharacters( const char *text, size_t length ) const
 	for ( size_t i = 0; i < units; ++i )
 		count += !( i && isLowSurrogate( wide[i] ) && isHighSurrogate( wide[i - 1] ) );
 	return count;
+}
+
+// The number of bytes of a character by its first bytes, at most length. This needs no
+// converter: on Windows there is none for a character set that is not the system's.
+static size_t characterBytes( int charset, const char *text, size_t length )
+{
+	const unsigned char lead = (unsigned char)text[0];
+	size_t size = 1;
+
+	switch ( charset )
+	{
+	case CHARSET_UTF8:
+	case CHARSET_UNICODE_FSS:
+		{
+			const size_t expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+			while ( size < expected && size < length && ( text[size] & 0xc0 ) == 0x80 )
+				++size;
+			return size;
+		}
+	case 5:		// SJIS_0208
+	case 68:	// CP943C, which also has characters of one byte above ASCII
+		size = ( lead >= 0x81 && lead <= 0x9f ) || ( lead >= 0xe0 && lead <= 0xfc ) ? 2 : 1;
+		break;
+	case 69:	// GB18030
+		if ( lead >= 0x81 )
+			size = length > 1 && text[1] >= '0' && text[1] <= '9' ? 4 : 2;
+		break;
+	default:
+		size = lead >= 0x81 && getCharsetSize( charset ) == 2 ? 2 : 1;
+	}
+	return size < length ? size : length;
+}
+
+size_t WideCodec::bytesOfCharacters( const char *text, size_t length, size_t characters ) const
+{
+	if ( length <= characters )
+		return length;
+
+	size_t pos = 0;
+	for ( ; pos < length && characters; --characters )
+		pos += characterBytes( charsetCode, text + pos, length - pos );
+	return pos;
 }
 
 size_t WideCodec::fromWide( const WideChar *from, size_t length, char *to, size_t size, bool *lossy ) const

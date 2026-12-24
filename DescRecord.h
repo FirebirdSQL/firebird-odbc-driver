@@ -52,7 +52,21 @@ public:
 
 	int getBufferLength()
 	{ 
-		return ( octetLength + 1 ) * headSqlVarPtr->getSqlMultiple();
+		return octetLength + 1;
+	}
+
+	// The most characters that a text parameter can have, octetLength is the most bytes
+	int getMaxCharacters()
+	{
+		switch ( type )
+		{
+		case SQL_CHAR:
+		case SQL_VARCHAR:
+		case SQL_WCHAR:
+		case SQL_WVARCHAR:
+			return (int)length;
+		}
+		return octetLength;
 	}
 
 public:

@@ -748,6 +748,18 @@ int Sqlda::getColumnDisplaySize(int index)
 	return var->sqllen;
 }
 
+// Text is counted in bytes here, and in characters by getColumnDisplaySize() and getPrecision()
+int Sqlda::getOctetLength(int index)
+{
+	const SqlProperties *var = describedSqlProperties(index);
+	const bool tinyint = var->sqltype == SQL_TEXT && var->sqllen == 1 && var->sqlsubtype == 1;
+
+	if ( ( var->sqltype == SQL_TEXT || var->sqltype == SQL_VARYING ) && !tinyint )
+		return var->sqllen;
+
+	return getColumnDisplaySize(index);
+}
+
 const char* Sqlda::getColumnLabel(int index)
 {
 	auto * var = Var(index);

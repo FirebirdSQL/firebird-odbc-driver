@@ -187,6 +187,7 @@ public:
 	const char* getColumnLabel(int index);
 	const char* getColumnName(int index);
 	int getColumnDisplaySize(int index);
+	int getOctetLength(int index);
 	short getSubType(int index);
 	int getColumnType(int index, int& realSqlType);
 	const char* getColumnTypeName(int index);
