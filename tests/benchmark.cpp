@@ -197,7 +197,7 @@ static void Write(int rows, int perCall) {
     s.Check(SQLBindParameter(s.h, 2, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, n.data(), 0, nullptr), "SQLBindParameter");
     s.Check(SQLBindParameter(s.h, 3, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, width, 0, text.data(), width, length.data()), "SQLBindParameter");
     for (int done = 0; done < rows;) {
-        const int now = std::min(perCall, rows - done);
+        const int now = (std::min)(perCall, rows - done);
         for (int i = 0; i < now; ++i, ++done) {
             id[i] = done;
             n[i] = done * 3LL;
@@ -262,7 +262,7 @@ static int Run(int argc, char** argv) {
         std::function<void()> run;
         bool writes, autoCommit;
     };
-    const int single = std::max(1, rows / 10);     // these are slower
+    const int single = (std::max)(1, rows / 10);     // these are slower
     std::vector<Benchmark> all = {
         {"read 3 integers", rows, [&] { ReadIntegers(rows, 1); }, false, true},
         {"read 3 integers, rowset of 100", rows, [&] { ReadIntegers(rows, 100); }, false, true},
