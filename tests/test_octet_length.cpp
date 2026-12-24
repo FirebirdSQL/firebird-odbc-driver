@@ -58,7 +58,7 @@ protected:
         SQLPOINTER token = nullptr;
         while (rc == SQL_NEED_DATA && (rc = SQLParamData(hStmt, &token)) == SQL_NEED_DATA)
             for (size_t at = 0; at < text.size(); at += piece) {
-                const SQLRETURN r = SQLPutData(hStmt, &text[at], (SQLLEN)std::min(piece, text.size() - at));
+                const SQLRETURN r = SQLPutData(hStmt, &text[at], (SQLLEN)(std::min)(piece, text.size() - at));
                 EXPECT_TRUE(SQL_SUCCEEDED(r)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
                 if (r != SQL_SUCCESS) put = r;
             }
@@ -122,7 +122,9 @@ TEST_F(OctetLengthTest, Columns) {
 // What an application does with it: the longest text fits
 TEST_F(OctetLengthTest, BuffersOfThatSizeAreEnough) {
     TempTable table(this, "ODBC_TEST_OCTETS", "V VARCHAR(10) CHARACTER SET UTF8, C CHAR(10) CHARACTER SET UTF8, W VARCHAR(10) CHARACTER SET WIN1252");
-    ExecDirect(("INSERT INTO ODBC_TEST_OCTETS VALUES ('" + Times(10, EMOJI) + "', '" + Times(10, EMOJI) + "', '" + Times(10, EURO) + "')").c_str());
+    // In hexadecimal, as the driver manager of Windows converts the text of a statement
+    const std::string emojis = "_UTF8 x'" + Times(10, "F09F9880") + "'";
+    ExecDirect(("INSERT INTO ODBC_TEST_OCTETS VALUES (" + emojis + ", " + emojis + ", _WIN1252 x'" + Times(10, "80") + "')").c_str());
     Commit();
     ReallocStmt();
     ExecDirect("SELECT V, C, W FROM ODBC_TEST_OCTETS");
