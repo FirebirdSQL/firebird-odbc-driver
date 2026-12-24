@@ -50,3 +50,13 @@
    Memcheck:Cond
    obj:*/plugins/libEngine*.so*
 }
+
+# Creating an array column with two dimensions: the uninitialised bytes come
+# from the stack of the Firebird 5.0.4 engine plugin, not from the driver.
+{
+   firebird_engine_uninitialised_page_write
+   Memcheck:Param
+   pwrite64(buf)
+   ...
+   obj:*/plugins/libEngine*.so*
+}
