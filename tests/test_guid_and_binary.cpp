@@ -321,6 +321,7 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesInt128) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     ReallocStmt();
     // INT128 is mapped to SQL_NUMERIC
@@ -344,6 +345,7 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesDecfloat) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     ReallocStmt();
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
@@ -366,6 +368,7 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesTimeWithTZ) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     ReallocStmt();
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
@@ -388,6 +391,7 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesTimestampWithTZ) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     ReallocStmt();
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
@@ -410,6 +414,7 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesBinary) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     ReallocStmt();
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
@@ -433,6 +438,7 @@ TEST_F(Fb4PlusTest, Binary16MapsToGuid) {
     GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     TempTable table(this, "TEST_BINARY16",
         "ID BINARY(16) NOT NULL, "
@@ -830,6 +836,7 @@ TEST_F(GuidParamBindingTest, BindGuidAfterString) {
 TEST_F(Fb4PlusTest, DecfloatInsertAndRetrieve) {
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
+    if (IsSkipped()) return;
 
     TempTable table(this, "TEST_DECFLOAT",
         "VAL DECFLOAT(16)");

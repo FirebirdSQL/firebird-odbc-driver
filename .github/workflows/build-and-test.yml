@@ -66,6 +66,17 @@ jobs:
           - os: ubuntu-26.04
             firebird-branch: master
 
+          # ── Firebird 3 and 4 ─────────────────────────────────────────────────
+          # On Linux they need libncurses5, which only ubuntu-22.04 has.
+          - os: ubuntu-22.04
+            firebird-version: '4.0.7'
+          - os: ubuntu-22.04
+            firebird-version: '3.0.14'
+          - os: windows-2022
+            firebird-version: '4.0.7'
+          - os: windows-2022
+            firebird-version: '3.0.14'
+
           # ── Linux ARM64 native ──────────────────────────────────────────────
           - os: ubuntu-22.04-arm
             artifact-name: linux-arm64-binaries
