@@ -126,6 +126,22 @@ TEST(WideCodecTest, CountCharacters) {
 #endif
 }
 
+TEST(WideCodecTest, BytesOfCharacters) {
+    const WideCodec utf8(UTF8);
+    const std::string text = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80z";
+    const size_t ends[] = {0, 1, 3, 6, 10, 11, 11, 11};
+    for (size_t n = 0; n < 8; ++n) EXPECT_EQ(utf8.bytesOfCharacters(text.data(), text.size(), n), ends[n]) << n;
+    EXPECT_EQ(utf8.bytesOfCharacters(text.data(), 5, 3), 5u);              // ends within the third
+    EXPECT_EQ(utf8.bytesOfCharacters("a\x82\xAC", 3, 1), 1u);              // the rest of a character that was cut
+    EXPECT_EQ(utf8.bytesOfCharacters("", 0, 0), 0u);
+    EXPECT_EQ(WideCodec(findCharsetsCode("WIN1252")).bytesOfCharacters("\xE9\x80 ", 3, 2), 2u);
+#ifndef _WIN32      // there, the code page of the system decides
+    const WideCodec gbk(findCharsetsCode("GBK"));
+    const size_t gbkEnds[] = {0, 2, 4, 5, 6, 6};
+    for (size_t n = 0; n < 6; ++n) EXPECT_EQ(gbk.bytesOfCharacters("\xD6\xD0\xCE\xC4 a", 6, n), gbkEnds[n]) << n;
+#endif
+}
+
 TEST(WideCodecTest, WideLength) {
     const WideChar text[] = {'a', 'b', 0, 'c'};
     EXPECT_EQ(wideLength(text), 2u);

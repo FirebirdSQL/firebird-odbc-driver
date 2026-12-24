@@ -576,6 +576,7 @@ public:
 	virtual void		getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar *& ptHeadSqlVar) = 0;
 	virtual void		createBlobDataTransfer(int index, Blob *& ptDataBlob) = 0;
 	virtual WideCodec	getCodec( int index ) = 0;
+	virtual int			getOctetLength( int index ) = 0;
 
 	virtual int			objectVersion() = 0;
 };

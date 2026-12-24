@@ -3869,13 +3869,14 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 
 	if ( !from->data_at_exec )
 	{
-		if ( len > to->octetLength )
+		const int fits = (int)to->codec.bytesOfCharacters( pointerFrom, MAX( 0, MIN( len, to->octetLength ) ), to->getMaxCharacters() );
+		if ( len > fits )
 		{
-			OdbcError *error = parentStmt->postError (new OdbcError (0, "01004", "Data truncated"));
+			parentStmt->postError (new OdbcError (0, "01004", "Data truncated"));
 			ret = SQL_SUCCESS_WITH_INFO;
 		}
 
-		len = MIN( len, to->octetLength );
+		len = fits;
 		to->headSqlVarPtr->setSqlLen( (short)len );
 		to->headSqlVarPtr->setSqlData( pointerFrom );
 	}
@@ -3887,15 +3888,18 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 		// an execution without data-at-execution leaves the application's buffer here
 		to->headSqlVarPtr->setSqlData( to->localDataPtr );
 
-		if ( len + from->dataOffset > to->length )
+		// A piece can end within a character, so the characters of all pieces are counted
+		const int bytes = MAX( 0, MIN( len, to->octetLength - (int)from->dataOffset ) );
+		memcpy(to->localDataPtr + from->dataOffset, pointerFrom, bytes);
+		const int total = (int)from->dataOffset + bytes;
+		const int fits = (int)to->codec.bytesOfCharacters( to->localDataPtr, total, to->getMaxCharacters() );
+		if ( bytes < len || fits < total )
 		{
-			OdbcError *error = parentStmt->postError (new OdbcError (0, "01004", "Data truncated"));
+			parentStmt->postError (new OdbcError (0, "01004", "Data truncated"));
 			ret = SQL_SUCCESS_WITH_INFO;
 		}
 
-		len = MIN( len, MAX( 0, to->octetLength - from->dataOffset) );
-		memcpy(to->localDataPtr + from->dataOffset, pointerFrom, len);
-		from->dataOffset += len;
+		from->dataOffset = fits;
 		to->headSqlVarPtr->setSqlLen( (short)from->dataOffset );
 	}
 
@@ -3919,7 +3923,11 @@ int OdbcConvert::transferBinaryToText(DescRecord * from, DescRecord * to)
 
 	const int dataOffset = from->data_at_exec ? (int)from->dataOffset : 0;	// pieces from SQLPutData
 
-	if ( len < 0 || len > (int)to->octetLength - dataOffset )
+	bool tooLong = len < 0 || len > (int)to->octetLength - dataOffset;
+	if ( !tooLong && !from->data_at_exec )
+		tooLong = (int)to->codec.bytesOfCharacters( pointerFrom, len, to->getMaxCharacters() ) < len;
+
+	if ( tooLong )
 	{
 		parentStmt->postError( new OdbcError( 0, "22001", "String data, right truncation" ) );
 		return SQL_ERROR;
@@ -3933,11 +3941,18 @@ int OdbcConvert::transferBinaryToText(DescRecord * from, DescRecord * to)
 	}
 
 	if ( !to->isLocalDataPtr )
-		to->allocateLocalDataPtr( MAX( 1, (int)to->octetLength ) );
+		to->allocateLocalDataPtr();
 	to->headSqlVarPtr->setSqlData( to->localDataPtr );
 
 	memcpy( to->localDataPtr + dataOffset, pointerFrom, len );
-	from->dataOffset = dataOffset + len;
+	const int total = dataOffset + len;
+	if ( (int)to->codec.bytesOfCharacters( to->localDataPtr, total, to->getMaxCharacters() ) < total )
+	{
+		parentStmt->postError( new OdbcError( 0, "22001", "String data, right truncation" ) );
+		return SQL_ERROR;
+	}
+
+	from->dataOffset = total;
 	to->headSqlVarPtr->setSqlLen( (short)from->dataOffset );
 
 	return SQL_SUCCESS;
@@ -3975,7 +3990,7 @@ int OdbcConvert::transferStringWToAllowedType(DescRecord * from, DescRecord * to
 		to->dataOffset = 0;
 
 	// The size of the parameter is a number of characters
-	const int room = MAX( 0, (int)to->octetLength - (int)from->dataOffset );
+	const int room = MAX( 0, to->getMaxCharacters() - (int)from->dataOffset );
 	int used = 0, characters = 0;
 	while ( used < len && characters < room )
 	{
@@ -3991,7 +4006,7 @@ int OdbcConvert::transferStringWToAllowedType(DescRecord * from, DescRecord * to
 
 	bool lossy = false;
 	const int bytes = (int)to->codec.fromWide( pointerFrom, used, to->localDataPtr + to->dataOffset,
-								room * to->headSqlVarPtr->getSqlMultiple(), &lossy );
+								MAX( 0, (int)to->octetLength - (int)to->dataOffset ), &lossy );
 	if ( lossy )
 		return postCharacterError();
 
