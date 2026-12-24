@@ -363,7 +363,6 @@ TEST_F(DiagRowCountCallsTest, ParameterArray) {
 
 // The sets that ran before the driver asked for data count, too
 TEST_F(DiagRowCountCallsTest, ParameterArrayWithDataAtExecution) {
-    SKIP_ON_FIREBIRD6();
     TempTable table(this, "ODBC_TEST_DIAGRC", "A VARCHAR(20)");
     ReallocStmt();
     char a[4][8] = {"a0", "a1", "a2", "a3"};
