@@ -80,7 +80,7 @@ void IscProcedureColumnsResultSet::getProcedureColumns(const char * catalog,
 													   const char * procedureNamePattern, 
 													   const char * columnNamePattern)
 {
-	char sql[4096] = "";
+	char sql[8192] = "";
 	char * pt = sql;
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)

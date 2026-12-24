@@ -78,7 +78,7 @@ void IscColumnsResultSet::initResultSet(IscStatement *stmt)
 
 void IscColumnsResultSet::getColumns(const char * catalog, const char * schemaPattern, const char * tableNamePattern, const char * fieldNamePattern)
 {
-	char sql[4096] = "";
+	char sql[8192] = "";
 	char * pt = sql;
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)

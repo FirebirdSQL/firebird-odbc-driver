@@ -45,7 +45,7 @@ IscProceduresResultSet::IscProceduresResultSet(IscDatabaseMetaData *metaData)
 
 void IscProceduresResultSet::getProcedures(const char * catalog, const char * schemaPattern, const char * procedureNamePattern)
 {
-	char sql[2048] = "";
+	char sql[8192] = "";
 	char * pt = sql;
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)

@@ -58,7 +58,7 @@ IscSpecialColumnsResultSet::IscSpecialColumnsResultSet(IscDatabaseMetaData *meta
 
 void IscSpecialColumnsResultSet::specialColumns (const char * catalog, const char * schema, const char * table, int scope, int nullable)
 {
-	char sql[2048] =
+	char sql[8192] =
 		"select distinct f.rdb$field_type as scope,\n"				// 1 
 				"\tcast (rfr.rdb$field_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as column_name, \n"	// 2
 				"\tf.rdb$field_type as data_type,\n"				// 3

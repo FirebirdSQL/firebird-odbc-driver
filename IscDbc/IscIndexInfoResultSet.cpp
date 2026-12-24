@@ -67,7 +67,7 @@ void IscIndexInfoResultSet::getIndexInfo(const char * catalog,
 {
 	const char *szWhere = " where ";
 	const char *szAnd = " and ";
-	char sqlQuery[4096] =
+	char sqlQuery[16384] =
 		"select cast('' as varchar(7)) as table_cat,\n"						// 1
 				"\tcast(rl.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_schem,\n"		// 2
 				"\tcast(rl.rdb$relation_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_name,\n"	// 3
@@ -85,7 +85,7 @@ void IscIndexInfoResultSet::getIndexInfo(const char * catalog,
 				"\tcast(NULL as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as constraint_type\n"				// 15
 		"from rdb$relations rl\n";
 
-	char sql[2048] =
+	char sql[8192] =
 		"\tunion\n" 
 		"select cast('' as varchar(7)) as table_cat,\n"						// 1
 				"\tcast(tbl.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_schem,\n"		// 2
