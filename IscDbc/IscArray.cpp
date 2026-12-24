@@ -26,6 +26,8 @@
 #include "stdio.h"
 #include <stdlib.h>
 #include <ctype.h>
+#include <limits.h>
+#include <string>
 
 #include "IscDbc.h"
 #include "IscArray.h"
@@ -42,6 +44,88 @@ namespace IscDbcLibrary {
 
 extern char charTable [];
 
+// NUMERIC and DECIMAL elements are integers with a scale: 1.25 in a
+// NUMERIC(9,2) is 125, with decimals = 2.
+
+static void appendScaled( std::string &text, long long value, int decimals )
+{
+	std::string digits = std::to_string( value );
+	const size_t sign = value < 0 ? 1 : 0;
+
+	if ( decimals > 0 )
+	{
+		if ( digits.size() - sign <= (size_t)decimals )
+			digits.insert( sign, decimals + 1 - (digits.size() - sign), '0' );
+		digits.insert( digits.size() - decimals, 1, '.' );
+	}
+	text += digits;
+}
+
+// Excess decimals are rounded half away from zero, as the server does.
+// Like atoi(), this stops at the first character that is not part of a number.
+static long long parseScaled( const char *text, int length, int decimals, long long maxValue )
+{
+	const char *end = text + length;
+	std::string digits;
+	long long point = -1;	// digits before the decimal point
+
+	while ( text < end && isspace( (unsigned char)*text ) )
+		++text;
+
+	const bool negative = text < end && *text == '-';
+	if ( text < end && ( *text == '-' || *text == '+' ) )
+		++text;
+
+	for ( ; text < end; ++text )
+	{
+		if ( isdigit( (unsigned char)*text ) )
+			digits += *text;
+		else if ( *text == '.' && point < 0 )
+			point = digits.size();
+		else
+			break;
+	}
+	if ( point < 0 )
+		point = digits.size();
+
+	if ( !digits.empty() && text < end && ( *text == 'e' || *text == 'E' ) )
+	{
+		const bool negativeExponent = ++text < end && *text == '-';
+		if ( text < end && ( *text == '-' || *text == '+' ) )
+			++text;
+
+		int exponent = 0;
+		for ( ; text < end && isdigit( (unsigned char)*text ); ++text )
+			if ( exponent < 100000000 )
+				exponent = exponent * 10 + ( *text - '0' );
+		point += negativeExponent ? -exponent : exponent;
+	}
+
+	const unsigned long long limit = (unsigned long long)maxValue + ( negative ? 1 : 0 );
+	const long long wanted = point + decimals;	// digits of the scaled integer
+	const size_t first = digits.find_first_not_of( '0' );
+	unsigned long long value = 0;
+	bool overflow = false;
+
+	if ( first != std::string::npos )
+	{
+		for ( long long n = first; n < wanted && !overflow; ++n )
+		{
+			const unsigned digit = n < (long long)digits.size() ? digits[(size_t)n] - '0' : 0;
+			overflow = value > ( limit - digit ) / 10;
+			value = value * 10 + digit;
+		}
+
+		if ( !overflow && wanted >= 0 && wanted < (long long)digits.size() && digits[(size_t)wanted] >= '5' )
+			overflow = ++value > limit;
+	}
+
+	if ( overflow )
+		throw SQLEXCEPTION (CONVERSION_ERROR, "Numeric value out of range in an array element");
+
+	return negative ? (long long)( 0 - value ) : (long long)value;
+}
+
 void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation, const char * nameFields, int sqlsubtype )
 {
 	ISC_STATUS statusVector [20];
@@ -56,14 +140,20 @@ void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation,
 	    !connection->GDS->_array_lookup_bounds(statusVector, &dbHandle, &transactionHandle,
 						(char*)nameRelation, (char*)nameFields, &arrDesc) )
 	{
-		arrCountElement = 1;
+		// Counted in 64 bits, and never past INT_MAX: see checkBufData()
+		long long count = 1;
 		for(int i = 0; i < arrDesc.array_desc_dimensions; i++)
-			arrCountElement = arrCountElement *	(arrDesc.array_desc_bounds[i].array_bound_upper -
-					arrDesc.array_desc_bounds[i].array_bound_lower + 1);
+		{
+			count *= (long long)arrDesc.array_desc_bounds[i].array_bound_upper -
+					arrDesc.array_desc_bounds[i].array_bound_lower + 1;
+			if ( count > INT_MAX )
+				count = INT_MAX;
+		}
+		arrCountElement = (int)count;
 
 // Examples array long: 1,2,3,4 to string '{1,2,3,4}' octetLength = 45
 //          array varchar(15): aa,sa,dsd,ww to string '{'aa','sa','dsd','ww'}' octetLength = 73
-		arrOctetLength = (arrCountElement - 1)  // + (',' * (count elements - 1) )
+		long long octetLength = (count - 1)  // + (',' * (count elements - 1) )
 						 + 2; // + ( '{','}' ) - size 2
 
 		arrSizeElement = arrDesc.array_desc_length;
@@ -74,21 +164,26 @@ void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation,
 		case blr_varying:
 		case blr_varying2:
 			arrSizeElement += 2;
-			arrOctetLength += 2 * arrCountElement; // + ''
+			octetLength += 2 * count; // + ''
 			break;
 		case blr_cstring:
 		case blr_cstring2:
 			arrSizeElement += 1;
-			arrOctetLength += 2 * arrCountElement; // + ''
+			octetLength += 2 * count; // + ''
 			break;
 		case blr_text:
 		case blr_text2:
-			arrOctetLength += 2 * arrCountElement; // + ''
+			octetLength += 2 * count; // + ''
 			break;
 		}
 
-		arrOctetLength += getPrecisionInternal() * arrCountElement;
-		arrBufDataSize = arrSizeElement * arrCountElement;
+		octetLength += getPrecisionInternal() * count;
+		if ( getDecimals() )
+			octetLength += 3 * count; // + '-', '.' and the zero in 0.01
+		arrOctetLength = octetLength > INT_MAX ? INT_MAX : (int)octetLength;
+
+		const long long dataSize = arrSizeElement * count;
+		arrBufDataSize = dataSize > INT_MAX ? 0 : (int)dataSize;	// 0: too large for the API
 		arrBufData = NULL;
 		arrSubTypeElement = sqlsubtype;
 	}
@@ -97,6 +192,21 @@ void CAttrArray::loadAttributes ( IscStatement *stmt, const char * nameRelation,
 		memset( this, 0, sizeof ( *this) );
 		THROW_ISC_EXCEPTION_LEGACY (connection, statusVector);
 	}
+}
+
+int CAttrArray::getDecimals()
+{
+	const signed char scale = (signed char)arrDesc.array_desc_scale;	// a char, unsigned on ARM
+
+	switch ( arrTypeElement )
+	{
+	case blr_short:
+	case blr_long:
+	case blr_int64:
+		return scale < 0 ? -scale : 0;
+	}
+
+	return 0;
 }
 
 int CAttrArray::getPrecisionInternal()
@@ -152,7 +262,7 @@ JString CAttrArray::getFbSqlType()
 	char temp [30];
 	char name [80];
 	char * ch = temp;
-	char sqlscale = arrDesc.array_desc_scale;
+	signed char sqlscale = (signed char)arrDesc.array_desc_scale;
 	unsigned short sqllen = arrDesc.array_desc_length;
 
 	switch ( arrTypeElement )
@@ -338,7 +448,16 @@ void IscArray::bind(IscStatement *stmt, CAttrSqlVar * var)
 	enType = enTypeArray;
 
 	loadAttributes ( statement, var->relname, var->sqlname, var->sqlsubtype );
-	arrBufData = (void*)malloc(arrBufDataSize);
+	// Zeroed: the server may return less than the whole array
+	arrBufData = arrBufDataSize ? calloc(1, arrBufDataSize) : NULL;
+}
+
+// Describing a column must work for any array, so a size that cannot be
+// handled is reported when the data is needed.
+void IscArray::checkBufData()
+{
+	if ( !arrBufData )
+		throw SQLEXCEPTION (RUNTIME_ERROR, "The array is too large to be read or written whole");
 }
 
 void IscArray::bind(Statement *stmt, char * sqldata)
@@ -368,6 +487,8 @@ int IscArray::length()
 
 void IscArray::getBytesFromArray()
 {
+	checkBufData();
+
 	ISC_STATUS statusVector [20];
 	IscConnection * connection = statement->connection;
 	ISC_LONG lenbuf = arrBufDataSize;
@@ -421,83 +542,73 @@ void IscArray::fetchArrayToString()
 
 	fetched = true;
 
-	int i, len;
-	char * buf = (char*)malloc(65535u);
-
-	char * ptSrc = (char*)arrBufData;
-	char * ptDst = buf;
+	const char * ptSrc = (const char*)arrBufData;
+	std::string text;
+	// An apostrophe inside a quoted element is written twice.
+	auto appendQuoted = [&text](const char* value, size_t length)
+	{
+		for (size_t n = 0; n < length; ++n)
+		{
+			text += value[n];
+			if (value[n] == '\'')
+				text += '\'';
+		}
+	};
+	char number [64];
+	const int decimals = getDecimals();
+	const bool quoted = arrTypeElement == blr_text || arrTypeElement == blr_cstring ||
+						arrTypeElement == blr_varying;
 
 	switch (arrTypeElement)
 	{
 	case blr_text :
 	case blr_cstring :
-		for(i = 0; i < arrCountElement; i++)
-		{
-			if(!i)memcpy(ptDst,"{\'",2),ptDst+=2;
-			else memcpy(ptDst,"\',\'",3),ptDst+=3;
-			memcpy(ptDst, ptSrc, arrSizeElement);
-			ptDst+=arrSizeElement;
-			ptSrc += arrSizeElement;
-		}
-		if(i)memcpy(ptDst,"\'}",2),ptDst+=2;
-		*ptDst='\0';
-		break;
-
 	case blr_varying :
-		for(i = 0; i < arrCountElement; i++)
-		{
-			if(!i)memcpy(ptDst,"{\'",2),ptDst+=2;
-			else memcpy(ptDst,"\',\'",3),ptDst+=3;
-			len = (int)strlen(ptSrc);
-			if(len > arrSizeElement-2)
-				len = arrSizeElement - 2;
-			memcpy(ptDst, ptSrc, len);
-			ptDst+=len;
-			ptSrc += arrSizeElement;
-		}
-		if(i)memcpy(ptDst,"\'}",2),ptDst+=2;
-		*ptDst='\0';
-		break;
-
 	case blr_short :
 	case blr_float :
 	case blr_long :
 	case blr_int64 :
 	case blr_double :
-		for(i = 0; i < arrCountElement; i++)
+		for (int i = 0; i < arrCountElement; i++, ptSrc += arrSizeElement)
 		{
-			if(!i)*ptDst++='{';
-			else *ptDst++=',';
-			switch(arrTypeElement)
+			if (quoted)
+				text += i ? "','" : "{'";
+			else
+				text += i ? ',' : '{';
+
+			switch (arrTypeElement)
 			{
+			case blr_text :
+			case blr_cstring :
+				appendQuoted(ptSrc, arrSizeElement);
+				break;
+			case blr_varying :
+				appendQuoted(ptSrc, strnlen(ptSrc, arrSizeElement - 2));
+				break;
 			case blr_short :
-				len=sprintf(ptDst,"%i",*(short*)ptSrc);
+				appendScaled(text, *(const short*)ptSrc, decimals);
 				break;
 			case blr_long :
-				len=sprintf(ptDst,"%ld",*(int*)ptSrc);
+				appendScaled(text, *(const int*)ptSrc, decimals);
 				break;
 			case blr_int64 :
-				len=sprintf(ptDst,"%lld",*(__int64*)ptSrc);
+				appendScaled(text, *(const long long*)ptSrc, decimals);
 				break;
 			case blr_float :
-				len=sprintf(ptDst,"%.4g",*(float*)ptSrc);
+				snprintf(number, sizeof(number), "%.4g", *(const float*)ptSrc);
+				text += number;
 				break;
 			case blr_double :
-				len=sprintf(ptDst,"%.8g",*(double*)ptSrc);
+				snprintf(number, sizeof(number), "%.8g", *(const double*)ptSrc);
+				text += number;
 				break;
-			default:
-				len=0;
 			}
-			ptDst+=len;
-			ptSrc += arrSizeElement;
 		}
-		if(i)*ptDst++='}';
-		*ptDst='\0';
+		if (!text.empty())
+			text += quoted ? "'}" : "}";
 	}
 
-	len = ptDst - buf;
-	putSegment(len, buf, true);
-	free(buf);
+	putSegment((int)text.size(), text.c_str(), true);
 }
 
 void IscArray::writeBlob(char * sqldata)
@@ -551,6 +662,13 @@ void IscArray::writeBlob(char * sqldata, char *data, ISC_LONG length)
 
 void IscArray::convStringToArray( char *data, int length )
 {
+	checkBufData();
+
+	// Parse a terminated copy: the caller's text is neither bounded nor ours to write.
+	std::string copy(data, length > 0 ? length : 0);
+	data = &copy[0];
+	length = (int)copy.size();
+
 	char *ptCh, *ptSrc = data, *ptEnd = data + length;
 	char * ptDst = (char*)arrBufData;
 	int i=0;
@@ -558,12 +676,22 @@ void IscArray::convStringToArray( char *data, int length )
 	char * pt;
 	int len,lenSrc;
 	bool nextElement = false;
+	const int decimals = getDecimals();
 
 	memset ( arrBufData, 0, arrBufDataSize);
 
 	SKIP_WHITE ( ptSrc );
 	if ( *ptSrc=='{' )
+	{
 		ptSrc++;
+
+		// The closing brace is not a part of the last element
+		while ( ptEnd > ptSrc && ( !ptEnd[-1] || isspace( (unsigned char)ptEnd[-1] ) ) )
+			--ptEnd;
+		if ( ptEnd > ptSrc && ptEnd[-1] == '}' )
+			--ptEnd;
+		*ptEnd = '\0';
+	}
 
 	while( ptSrc < ptEnd && i<arrCountElement && *ptSrc != '}' )
 	{
@@ -613,7 +741,15 @@ void IscArray::convStringToArray( char *data, int length )
 			if ( *ptCh != ',' )
 				nextElement = true;
 
-			lenSrc = ptCh - ptSrc;
+			// Store one apostrophe for each pair.
+			char * out = ptSrc;
+			for (const char * in = ptSrc; in < ptCh; ++in)
+			{
+				*out++ = *in;
+				if (*in == delimiter && in + 1 < ptCh && in[1] == delimiter)
+					++in;
+			}
+			lenSrc = out - ptSrc;
 		}
 		else
 		{
@@ -630,8 +766,8 @@ void IscArray::convStringToArray( char *data, int length )
 			*ptCh = '\0';
 		}
 
-		if( ptCh == ptSrc )
-			ptSrc++;
+		if( ptCh == ptSrc && delimiter == ',' )
+			ptSrc++;			// nothing between separators; '' is a value
 		else
 		{
 			switch(arrTypeElement)
@@ -648,7 +784,10 @@ void IscArray::convStringToArray( char *data, int length )
 					while ( --lenSrc );
 				}
 				else 
+				{
 					*(short*)ptDst = 0;
+					break;
+				}
 				*pt = '\0';
 				break;
 
@@ -671,16 +810,19 @@ void IscArray::convStringToArray( char *data, int length )
 				break;
 
 			case blr_short :
-				*(short*)ptDst = (short)atoi(ptSrc);
+				*(short*)ptDst = decimals ? (short)parseScaled(ptSrc, lenSrc, decimals, SHRT_MAX)
+										  : (short)atoi(ptSrc);
 				break;
 
 			case blr_long :
-				*(int*)ptDst = atol(ptSrc);
+				*(int*)ptDst = decimals ? (int)parseScaled(ptSrc, lenSrc, decimals, INT_MAX)
+										: atol(ptSrc);
 				break;
 
 			case blr_quad :
 			case blr_int64 :
-				*(__int64*)ptDst = (__int64)atol(ptSrc);
+				*(__int64*)ptDst = decimals ? (__int64)parseScaled(ptSrc, lenSrc, decimals, LLONG_MAX)
+											: (__int64)strtoll(ptSrc, NULL, 10);
 				break;
 
 			case blr_float :
@@ -739,8 +881,15 @@ void IscArray::writeArray(Value * value)
 		{
 			char * ptDst = (char*)arrBufData;
 			Blob *blob = value->data.blob;
+
+			checkBufData();
+			memset(ptDst, 0, arrBufDataSize);
 			for (int offset = 0, len; (len = blob->getSegmentLength(offset)); offset += len)
+			{
+				if (len > arrBufDataSize - offset)
+					throw SQLEXCEPTION (RUNTIME_ERROR, "The data is longer than the array");
 				memcpy(&ptDst[offset],(char*) blob->getSegment (offset),len);
+			}
 		}
 		break;
 

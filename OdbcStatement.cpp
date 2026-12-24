@@ -408,7 +408,7 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 		if ( noscanSQL == SQL_NOSCAN_OFF )
 		{
 			int lenstrSQL = (int)strlen(string);
-			int lennewstrSQL = lenstrSQL + 4096;
+			int lennewstrSQL = nativeSqlBufferSize( string, lenstrSQL );
 			
 			retNativeSQL = connection->connection->getNativeSql( string, lenstrSQL, tempNative. getBuffer( lennewstrSQL ), lennewstrSQL, &lenstrSQL );
 
@@ -1806,6 +1806,9 @@ SQLRETURN OdbcStatement::sqlDescribeCol(int col,
 									  SWORD * nullable)
 {
 	clearErrors();
+
+	if (nameSize < 0)
+		return sqlReturn (SQL_ERROR, "HY090", "Invalid string or buffer length");
 
 	try
 	{
@@ -4180,7 +4183,11 @@ SQLRETURN OdbcStatement::sqlColAttribute( int column, int fieldId, SQLPOINTER at
 	}
 
 	if (string)
+	{
+		if (bufferLength < 0)
+			return sqlReturn (SQL_ERROR, "HY090", "Invalid string or buffer length");
 		setString (string, (SQLCHAR*) attributePtr, bufferLength, strLengthPtr);
+	}
 	else if (numericAttributePtr)
 	{
 		*(SQLLEN*) numericAttributePtr = value;

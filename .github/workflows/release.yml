@@ -222,7 +222,7 @@ jobs:
         }
         Write-Host "PASS: Driver cleanly uninstalled"
 
-  package-linux:
+  package-unix:
     needs: [build-and-test, version]
     timeout-minutes: 15
     runs-on: ubuntu-latest
@@ -232,8 +232,16 @@ jobs:
         include:
           - artifact: linux-x64-binaries
             suffix: linux-x64
+            library: libOdbcFb.so
           - artifact: linux-arm64-binaries
             suffix: linux-arm64
+            library: libOdbcFb.so
+          - artifact: macos-arm64-binaries
+            suffix: macos-arm64
+            library: libOdbcFb.dylib
+          - artifact: macos-x64-binaries
+            suffix: macos-x64
+            library: libOdbcFb.dylib
 
     steps:
     - uses: actions/checkout@v7
@@ -241,27 +249,27 @@ jobs:
         persist-credentials: false
         sparse-checkout: README.md
 
-    - name: Download Linux artifacts
+    - name: Download artifacts
       uses: actions/download-artifact@v8
       with:
         name: ${{ matrix.artifact }}
         path: artifacts
 
-    - name: Package Linux build
+    - name: Package build
       run: |
         version="${{ needs.version.outputs.version }}"
-        packageDir="package-linux"
+        packageDir="package"
         mkdir -p "$packageDir"
 
-        cp artifacts/libOdbcFb.so "$packageDir/"
+        cp "artifacts/${{ matrix.library }}" "$packageDir/"
 
         cp README.md "$packageDir/" 2>/dev/null || true
 
-        cat > "$packageDir/odbcinst.ini.sample" << 'EOF'
+        cat > "$packageDir/odbcinst.ini.sample" << EOF
         [Firebird ODBC Driver]
         Description = Firebird ODBC Driver
-        Driver = /usr/local/lib/odbc/libOdbcFb.so
-        Setup = /usr/local/lib/odbc/libOdbcFb.so
+        Driver = /usr/local/lib/odbc/${{ matrix.library }}
+        Setup = /usr/local/lib/odbc/${{ matrix.library }}
         FileUsage = 1
         EOF
 
@@ -279,7 +287,7 @@ jobs:
   # and the installers have been tested.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, package-windows, package-linux, test-installer]
+    needs: [version, package-windows, package-unix, test-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

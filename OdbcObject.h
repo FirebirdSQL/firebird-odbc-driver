@@ -63,7 +63,6 @@ public:
 	void clearErrors();
 	OdbcError* postError (OdbcError *error);
 	virtual SQLRETURN sqlError (UCHAR *stateBuffer, SQLINTEGER *nativeCode, UCHAR *msgBuffer, int msgBufferLength, SWORD *msgLength);
-	bool appendString(const char * string, int stringLength, SQLCHAR * target, int targetSize, SQLSMALLINT * targetLength);
 	bool setString(const char * string, SQLCHAR * target, int targetSize, SQLSMALLINT * targetLength);
 	bool setString (const SQLCHAR *string, int stringLength, SQLCHAR *target, int targetSize, SQLSMALLINT *targetLength);
 	int stringLength (const SQLCHAR *string, int givenLength);

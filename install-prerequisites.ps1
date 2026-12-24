@@ -17,7 +17,7 @@ Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
 
 Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser -ForceBootstrap -ErrorAction Continue
 
-if ($IsLinux) {
+if (-not $IsWindows) {
     Register-PackageSource -Name 'NuGet' -Location 'https://api.nuget.org/v3/index.json' -ProviderName NuGet -Force
 }
 
