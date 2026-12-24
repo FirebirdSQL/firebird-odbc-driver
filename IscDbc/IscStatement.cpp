@@ -786,6 +786,252 @@ void IscStatement::rollbackAutoProcedure()
 		connection->rollbackAuto();
 }
 
+//////////////////////////////////////////////////////////////////////
+// Batches: the sets of a parameter array go to the server together instead of
+// with one round trip each. The values are collected here first, because the
+// conversions give every text parameter the length of its current value, while
+// all sets of a batch share one message format.
+//////////////////////////////////////////////////////////////////////
+
+static const size_t MAX_BATCH_BYTES = 8 * 1024 * 1024;	// the server accepts 16 MB by default
+static const unsigned MAX_VARYING_LENGTH = 32765;
+static const short BATCH_NULL = -1;
+
+static unsigned getDataLength( const SqlProperties& properties )
+{
+	return properties.sqllen + ( properties.sqltype == SQL_VARYING ? sizeof( short ) : 0 );
+}
+
+bool IscStatement::canBatch()
+{
+	if ( connection->batchUnsupported || !isActiveModify() || outputSqlda.getColumnCount() || !inputSqlda.getColumnCount() )
+		return false;
+
+	for ( const auto& var : inputSqlda.sqlvar )
+	{
+		const short type = var.orgSqlProperties.sqltype;
+		if ( type == SQL_BLOB || type == SQL_ARRAY || type == SQL_QUAD || var.replaceForParamArray )
+			return false;
+	}
+
+	return true;
+}
+
+void IscStatement::clearBatch()
+{
+	batchColumns.clear();
+	batchValues.clear();
+	batchData.clear();
+}
+
+// Takes over the current input values. Returns false, and changes nothing, if they
+// don't fit to the sets that are already there.
+bool IscStatement::addBatchSet()
+{
+	const auto& vars = inputSqlda.sqlvar;
+	const size_t numberSets = batchValues.size() / vars.size();
+	std::vector<BatchColumn> columns = batchColumns;
+	size_t messageLength = 0;
+
+	columns.resize( vars.size() );
+
+	for ( size_t n = 0; n < vars.size(); ++n )
+	{
+		const auto& var = vars[n];
+		BatchColumn& column = columns[n];
+
+		if ( *var.sqlind != BATCH_NULL )
+		{
+			if ( var.sqltype == SQL_BLOB || var.sqltype == SQL_ARRAY || var.sqltype == SQL_QUAD )
+				return false;
+
+			if ( !column.hasValue )
+			{
+				column.properties = var;
+				column.hasValue = true;
+			}
+			else if ( !( column.properties == var ) )
+			{
+				SqlProperties& common = column.properties;
+
+				if ( common.sqltype != SQL_TEXT || var.sqltype != SQL_TEXT || common.sqlsubtype != var.sqlsubtype
+					|| common.sqlcharset != var.sqlcharset )
+					return false;
+
+				common.sqllen = MAX( common.sqllen, var.sqllen );
+				column.varying = true;
+				if ( common.sqllen > MAX_VARYING_LENGTH )
+					return false;
+			}
+		}
+
+		// with room for the length, the NULL flag and the alignment
+		messageLength += ( column.hasValue ? column.properties.sqllen : var.orgSqlProperties.sqllen ) + 16;
+	}
+
+	if ( numberSets && ( numberSets + 1 ) * messageLength > MAX_BATCH_BYTES )
+		return false;
+
+	batchColumns.swap( columns );
+
+	for ( const auto& var : vars )
+	{
+		BatchValue value { batchData.size(), 0, *var.sqlind == BATCH_NULL };
+		if ( !value.isNull )
+		{
+			value.length = getDataLength( var );
+			batchData.insert( batchData.end(), var.sqldata, var.sqldata + value.length );
+		}
+		batchValues.push_back( value );
+	}
+
+	return true;
+}
+
+// Executes the collected sets in their order, up to the first one that fails. Its
+// error is thrown. batchCounts then has an entry for each set before it.
+// The caller commits.
+void IscStatement::executeBatch()
+{
+	struct Resources
+	{
+		IMetadataBuilder*		builder = nullptr;
+		IMessageMetadata*		metadata = nullptr;
+		IXpbBuilder*			options = nullptr;
+		IBatch*					batch = nullptr;
+		IBatchCompletionState*	result = nullptr;
+		IStatus*				setStatus = nullptr;
+
+		~Resources()
+		{
+			if ( setStatus ) setStatus->dispose();
+			if ( result ) result->dispose();
+			if ( batch ) batch->release();
+			if ( options ) options->dispose();
+			if ( metadata ) metadata->release();
+			if ( builder ) builder->release();
+		}
+	} use;
+
+	const size_t numberColumns = batchColumns.size();
+	const size_t numberSets = numberColumns ? batchValues.size() / numberColumns : 0;
+
+	batchCounts.clear();
+	if ( !numberSets )
+		return;
+
+	ThrowStatusWrapper status( connection->GDS->_status );
+
+	try
+	{
+		ITransaction* transaction = startTransaction();
+
+		// The message format for all sets
+		use.builder = inputSqlda.meta->getBuilder( &status );
+		for ( unsigned n = 0; n < numberColumns; ++n )
+		{
+			BatchColumn& column = batchColumns[n];
+			SqlProperties& properties = column.properties;
+
+			if ( !column.hasValue )
+				properties = inputSqlda.sqlvar[n].orgSqlProperties;
+			if ( column.varying )
+				properties.sqltype = SQL_VARYING;
+
+			const bool isText = properties.sqltype == SQL_TEXT || properties.sqltype == SQL_VARYING;
+			use.builder->setType( &status, n, properties.sqltype );
+			use.builder->setSubType( &status, n, isText ? 0 : properties.sqlsubtype );
+			use.builder->setCharSet( &status, n, properties.sqlcharset );
+			use.builder->setScale( &status, n, properties.sqlscale );
+			use.builder->setLength( &status, n, properties.sqllen );
+		}
+		use.metadata = use.builder->getMetadata( &status );
+
+		const size_t messageLength = use.metadata->getAlignedLength( &status );
+		std::vector<char> messages( messageLength * numberSets );
+
+		for ( unsigned n = 0; n < numberColumns; ++n )
+		{
+			const unsigned offset = use.metadata->getOffset( &status, n );
+			const unsigned offsetNull = use.metadata->getNullOffset( &status, n );
+
+			for ( size_t set = 0; set < numberSets; ++set )
+			{
+				const BatchValue& value = batchValues[set * numberColumns + n];
+				char *message = &messages[set * messageLength];
+				const short nullFlag = value.isNull ? BATCH_NULL : 0;
+
+				memcpy( message + offsetNull, &nullFlag, sizeof( nullFlag ) );
+				if ( value.isNull || !value.length )
+					continue;
+
+				char *to = message + offset;
+				if ( batchColumns[n].varying )
+				{
+					const unsigned short length = (unsigned short)value.length;
+					memcpy( to, &length, sizeof( length ) );
+					to += sizeof( length );
+				}
+				memcpy( to, &batchData[value.offset], value.length );
+			}
+		}
+
+		try
+		{
+			use.options = connection->GDS->_master->getUtilInterface()->getXpbBuilder( &status, IXpbBuilder::BATCH, NULL, 0 );
+			use.options->insertInt( &status, IBatch::TAG_RECORD_COUNTS, 1 );
+			use.batch = statementHandle->createBatch( &status, use.metadata,
+				use.options->getBufferLength( &status ), use.options->getBuffer( &status ) );
+		}
+		catch ( const FbException& error )
+		{
+			// Batches need Firebird 4 on both sides. Other reasons concern this statement only.
+			const ISC_STATUS code = error.getStatus()->getErrors()[1];
+			if ( code == isc_wish_list || code == isc_interface_version_too_old )
+				connection->batchUnsupported = true;
+		}
+
+		if ( !use.batch )
+		{
+			for ( size_t set = 0; set < numberSets; ++set )
+			{
+				statementHandle->execute( &status, transaction, use.metadata, &messages[set * messageLength], NULL, NULL );
+				getUpdateCounts();
+				batchCounts.push_back( summaryUpdateCount );
+			}
+		}
+		else
+		{
+			use.batch->add( &status, (unsigned)numberSets, messages.data() );
+			use.result = use.batch->execute( &status, transaction );
+
+			const unsigned failed = use.result->findError( &status, 0 );
+			const size_t finished = failed == IBatchCompletionState::NO_MORE_ERRORS ? numberSets : failed;
+
+			for ( size_t set = 0; set < finished; ++set )
+				batchCounts.push_back( use.result->getState( &status, (unsigned)set ) );
+
+			if ( finished < numberSets )
+			{
+				use.setStatus = connection->GDS->_master->getStatus();
+				use.result->getStatus( &status, use.setStatus, failed );
+				THROW_ISC_EXCEPTION( connection, use.setStatus );
+			}
+
+			use.batch->close( &status );
+			use.batch = nullptr;
+		}
+	}
+	catch ( const FbException& error )
+	{
+		THROW_ISC_EXCEPTION( connection, error.getStatus() );
+	}
+
+	resultsCount = 1;
+	resultsSequence = 0;
+	clearBatch();
+}
+
 void IscStatement::clearResults()
 {
 #if 0

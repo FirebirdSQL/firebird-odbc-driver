@@ -3181,6 +3181,94 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 		convert->setBindOffsetPtrFrom ( applicationParamDescriptor->headBindOffsetPtr, applicationParamDescriptor->headBindOffsetPtr );
 	};
 
+	// The sets of an INSERT, UPDATE or DELETE are collected and executed together.
+	// The results are those of an execution set by set. In autocommit mode the
+	// sets are committed at the end, or when one fails.
+	struct CollectedSet
+	{
+		int			row;
+		SQLULEN		processed;
+		SQLUSMALLINT status;
+	};
+	std::vector<CollectedSet> collected;
+	bool useBatch = !resume && !isProcedureArray && nCountRow > 1 && statement->canBatch();
+	bool isBatchCommitted = true;
+	bool isBatchError = false;		// the status of the sets is already right
+
+	auto commitBatch = [&]()
+	{
+		if ( isBatchCommitted )
+			return;
+		isBatchCommitted = true;
+
+		try
+		{
+			statement->commitAutoProcedure();
+		}
+		catch ( ... )
+		{
+			// Everything since the last commit is lost
+			isBatchError = true;
+			restoreBindOffset();
+			updateCountParamArray = 0;
+			sqlDiagRowCount = 0;
+			if ( statusPtr )
+				for ( int n = 0; n < nCountRow; ++n )
+					if ( statusPtr[n] == SQL_PARAM_SUCCESS || statusPtr[n] == SQL_PARAM_SUCCESS_WITH_INFO )
+						statusPtr[n] = SQL_PARAM_ERROR;
+			throw;
+		}
+	};
+
+	auto executeBatch = [&]()
+	{
+		if ( collected.empty() )
+			return;
+
+		std::vector<CollectedSet> sets;
+		sets.swap( collected );
+		isBatchCommitted = false;
+
+		auto report = [&]()
+		{
+			const std::vector<int>& counts = statement->getBatchCounts();
+			for ( size_t n = 0; n < counts.size(); ++n )
+			{
+				if ( counts[n] > 0 )
+					updateCountParamArray += counts[n];
+				if ( statusPtr )
+					statusPtr[sets[n].row] = sets[n].status;
+			}
+			sqlDiagRowCount = updateCountParamArray;
+			return counts.size();
+		};
+
+		try
+		{
+			statement->executeBatch();
+		}
+		catch ( ... )
+		{
+			isBatchError = true;
+			restoreBindOffset();
+			const size_t failed = report();
+			statement->clearBatch();
+			if ( failed < sets.size() )
+			{
+				*rowCountPt = sets[failed].processed;
+				if ( statusPtr )
+					statusPtr[sets[failed].row] = SQL_PARAM_ERROR;
+			}
+			commitBatch();		// the sets before it
+			throw;
+		}
+
+		report();
+	};
+
+	if ( useBatch )
+		statement->clearBatch();
+
 	headBindOffsetPtr = &bindOffsetPtrTmp;
 	needDataParamArray = false;
 	bool isProcedureSetDone = false;
@@ -3229,12 +3317,48 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 
 			if ( (ret = inputParam( arrayColumnWiseBinding, newParamSet ), ret) && ret != SQL_SUCCESS_WITH_INFO )
 			{
+				try
+				{
+					executeBatch();
+					commitBatch();
+				}
+				catch ( ... )
+				{
+					// An earlier set failed, so this one was not reached
+					const SQLLEN rowCountBefore = sqlDiagRowCount;
+					clearErrors();
+					sqlDiagRowCount = rowCountBefore;
+					throw;
+				}
+				useBatch = false;
 				restoreBindOffset( ret == SQL_NEED_DATA );
 				if ( ret == SQL_NEED_DATA )
 					return ret;		// SQLParamData comes back for this set
 				if ( statusPtr )
 					statusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
 				return ret;
+			}
+
+			if ( useBatch )
+			{
+				bool isAdded = statement->addBatchSet();
+				if ( !isAdded )
+				{
+					executeBatch();
+					isAdded = statement->addBatchSet();
+				}
+
+				if ( isAdded )
+				{
+					const SQLUSMALLINT status = ret == SQL_SUCCESS_WITH_INFO ? SQL_PARAM_SUCCESS_WITH_INFO : SQL_PARAM_SUCCESS;
+					collected.push_back( { rowNumberParamArray, *rowCountPt, status } );
+					bindOffsetPtrTmp += rowSize;
+					parameterNeedData = 1;
+					++rowNumberParamArray;
+					continue;
+				}
+
+				commitBatch();	// this set is executed alone
 			}
 
 			if ( !isProcedureArray )
@@ -3249,9 +3373,14 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 		}
 		catch ( ... )
 		{
-			restoreBindOffset();
-			if ( statusPtr )
-				statusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
+			if ( !isBatchError )
+			{
+				executeBatch();		// the values of this set could not be converted
+				commitBatch();
+				restoreBindOffset();
+				if ( statusPtr )
+					statusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
+			}
 			throw;
 		}
 
@@ -3268,6 +3397,8 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 		++rowNumberParamArray;
 	}
 
+	executeBatch();
+	commitBatch();
 	restoreBindOffset();
 
 	if ( isProcedureArray )

@@ -154,6 +154,7 @@ public:
 	CFbDll			*GDS;
 	Firebird::IAttachment* databaseHandle;
 	InfoTransaction	transactionInfo;
+	bool			batchUnsupported = false;	// by the client library or the server
 	LinkedList		statements;
 	IscDatabaseMetaData	*metaData;
 	IscUserEvents	*userEvents;

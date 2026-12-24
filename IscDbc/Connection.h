@@ -131,6 +131,8 @@ typedef void (*callbackEvent)( void *interfaseUserEvents, short length, char *up
 typedef size_t (*WCSTOMBS)( char *mbstr,  const wchar_t *wcstr, size_t count );
 typedef size_t (*MBSTOWCS)( wchar_t *wcstr, const char *mbstr, size_t count );
 
+#include <vector>
+
 namespace IscDbcLibrary {
 
 class ServiceManager;
@@ -846,6 +848,13 @@ public:
 	virtual bool		executeProcedure() = 0;
 	virtual void		commitAutoProcedure() = 0;
 	virtual void		rollbackAutoProcedure() = 0;
+	// Many sets of input values for one INSERT, UPDATE or DELETE, sent together.
+	virtual bool		canBatch() = 0;
+	virtual bool		addBatchSet() = 0;		// false: execute the collected sets first
+	virtual void		executeBatch() = 0;		// stops at the first set that fails
+	virtual const std::vector<int>&
+						getBatchCounts() = 0;	// the records changed by each finished set
+	virtual void		clearBatch() = 0;
 	virtual void		rollbackLocal() = 0;
 	virtual void		commitLocal() = 0;
 	virtual StatementMetaData*	

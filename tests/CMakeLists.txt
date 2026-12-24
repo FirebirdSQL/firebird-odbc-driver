@@ -76,6 +76,7 @@ add_executable(firebird_odbc_tests
     test_data_at_execution.cpp
     test_array_binding.cpp
     test_array_reading.cpp
+    test_batch_arrays.cpp
     test_silent_data_loss.cpp
     test_bindcol.cpp
     test_descrec.cpp
