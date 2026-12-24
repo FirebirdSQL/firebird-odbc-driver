@@ -83,7 +83,6 @@ TEST_F(GuidTest, InsertAndRetrieveUuidBinary) {
 
 // Test: Retrieve UUID as text via UUID_TO_CHAR
 TEST_F(GuidTest, UuidToCharReturnsValidFormat) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     TempTable table(this, "TEST_UUID_TEXT",
@@ -118,7 +117,6 @@ TEST_F(GuidTest, UuidToCharReturnsValidFormat) {
 
 // Test: CHAR_TO_UUID roundtrip
 TEST_F(GuidTest, CharToUuidRoundtrip) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     TempTable table(this, "TEST_UUID_RT",
@@ -152,7 +150,6 @@ TEST_F(GuidTest, CharToUuidRoundtrip) {
 
 // Test: Multiple UUID inserts produce unique values
 TEST_F(GuidTest, GenUuidProducesUniqueValues) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     TempTable table(this, "TEST_UUID_UNIQUE",
@@ -197,7 +194,6 @@ TEST_F(GuidTest, GenUuidProducesUniqueValues) {
 
 // Test: SQLGUID struct retrieval via SQL_C_GUID (when fetching binary UUID)
 TEST_F(GuidTest, RetrieveAsSqlGuidStruct) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     TempTable table(this, "TEST_UUID_STRUCT",
@@ -832,7 +828,6 @@ TEST_F(GuidParamBindingTest, BindGuidAfterString) {
 
 // Test: DECFLOAT column insertion and retrieval on Firebird 4+
 TEST_F(Fb4PlusTest, DecfloatInsertAndRetrieve) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
 

@@ -593,7 +593,6 @@ TEST_F(TypeInfoTest, GuidSearchabilityIsAllExceptLike) {
 
 // On FB4+ servers, BINARY/VARBINARY should not have duplicate entries
 TEST_F(TypeInfoTest, NoDuplicateBinaryTypesOnFB4Plus) {
-    GTEST_SKIP() << "Requires Phase 11: no-duplicate BINARY type entries";
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
 

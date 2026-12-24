@@ -836,7 +836,6 @@ TEST_F(NullHandleTests, SQLFreeHandleNullDesc)
 
 TEST_F(NullHandleTests, SQLFreeHandleInvalidType)
 {
-    GTEST_SKIP() << "Requires Phase 0: crash prevention (NULL handle checks not yet merged)";
     auto fn = getDriverFunc<SQLFreeHandle_t>("SQLFreeHandle");
     if (!fn) return;
     SQLRETURN rc = fn(999, SQL_NULL_HANDLE);

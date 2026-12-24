@@ -64,11 +64,11 @@ ctest --test-dir build-tests --output-on-failure
 
 ## Test categories
 
-Tests are organized into three categories based on their expected behavior against the **current upstream driver** (vanilla master):
+Tests are organized into two categories, by what is expected of the driver in master:
 
 ### Category A — Pass (~166 tests)
 
-Standard ODBC functionality that the current driver supports. These tests are expected to **pass** on vanilla master.
+Standard ODBC functionality that the current driver supports. These tests are expected to **pass**.
 
 | File | Tests | Description |
 |------|-------|-------------|
@@ -89,33 +89,21 @@ Standard ODBC functionality that the current driver supports. These tests are ex
 | `test_wchar.cpp` | ~8 | SQL_C_WCHAR bind/fetch, truncation |
 | `test_escape_sequences.cpp` | ~6 | Escape sequence passthrough |
 
-### Category B — Mixed pass/skip (~109 tests)
+### Category B — Some tests skipped
 
-Files containing a mix of passing tests and tests that require driver improvements. Individual tests that depend on future fixes are marked with `GTEST_SKIP()`.
+Tests of behaviour that the driver doesn't have yet are marked with `GTEST_SKIP()` and the reason. Issue #356 lists what is left. When the driver has it, remove the skip.
 
-| File | Total | Pass | Skip | Reason for skip |
-|------|-------|------|------|-----------------|
-| `test_descriptor.cpp` | ~13 | ~6 | ~7 | Phase 7 (OC-1): SQLCopyDesc crash, SetDescCount allocation |
-| `test_connect_options.cpp` | ~36 | ~6 | ~30 | Phase 7/11: CONNECTION_TIMEOUT, ASYNC_ENABLE, QUERY_TIMEOUT, RESET_CONNECTION |
-| `test_errors.cpp` | ~18 | ~11 | ~7 | Phase 7 (OC-2/OC-5): DiagRowCount, TruncationIndicator |
-| `test_catalogfunctions.cpp` | ~29 | ~26 | ~3 | Phase 11: TypeInfo ordering, GUID searchability, BINARY dedup |
-| `test_server_version.cpp` | ~6 | ~4 | ~2 | Phase 4: FB4+ type count in SQLGetTypeInfo |
-| `test_scrollable_cursor.cpp` | ~9 | ~5 | ~4 | Phase 4: Scrollable cursor edge cases |
+| File | What is still skipped |
+|------|-----------------------|
+| `test_null_handles.cpp` | Nearly all: calls with a null handle that reach the driver directly |
+| `test_connect_options.cpp` | `SQL_ATTR_CONNECTION_TIMEOUT`, `SQL_ATTR_ASYNC_ENABLE`, `SQL_ATTR_RESET_CONNECTION` |
+| `test_guid_and_binary.cpp` | `SQL_GUID` as a column type, and types of Firebird 4 and later in `SQLGetTypeInfo` |
+| `test_escape_sequences.cpp` | Tests that expect no support for escape sequences |
+| `test_odbc38_compliance.cpp` | Information types of ODBC 3.8, connection reset |
+| `test_conn_settings.cpp` | `ConnSettings` in the connection string |
+| `test_catalogfunctions.cpp`, `test_cursor_name.cpp`, `test_errors.cpp`, `test_server_version.cpp`, `test_descriptor.cpp` | Single tests |
 
-### Category C — All skipped (~167 tests)
-
-These files test features that don't exist on vanilla master. Every test is marked with `GTEST_SKIP()`.
-
-| File | Tests | Reason |
-|------|-------|--------|
-| `test_null_handles.cpp` | ~65 | Phase 0: NULL handle crash prevention |
-| `test_savepoint.cpp` | ~4 | Phase 4: Savepoint isolation |
-| `test_conn_settings.cpp` | ~3 | Phase 4: ConnSettings DSN attribute |
-| `test_odbc38_compliance.cpp` | ~12 | Phase 8: ODBC 3.8 features |
-| `test_guid_and_binary.cpp` | ~14 | Phase 8: SQL_GUID and FB4+ types |
-| `test_odbc_string.cpp` | ~26 | Phase 12: OdbcString class (guarded with `__has_include`) |
-| `test_phase7_crusher_fixes.cpp` | ~22 | Phase 7: ODBC Crusher bug fixes |
-| `test_phase11_typeinfo_timeout_pool.cpp` | ~21 | Phase 11: TypeInfo, timeout, connection pool |
+`test_phase7_crusher_fixes.cpp` and `test_phase11_typeinfo_timeout_pool.cpp` are not compiled. Their tests are in the files above.
 
 ### Excluded
 
@@ -125,7 +113,7 @@ These files test features that don't exist on vanilla master. Every test is mark
 
 ## Expected output
 
-When running against vanilla master, you should see output like:
+You should see output like:
 
 ```
 [==========] N tests from M test suites ran.
@@ -134,7 +122,7 @@ When running against vanilla master, you should see output like:
 [  FAILED  ] 0 tests.
 ```
 
-**Zero failures** are expected. Tests that would fail on vanilla master are pre-emptively SKIP'd. As driver improvements are merged in future PRs, the corresponding `GTEST_SKIP()` markers will be removed, turning those tests into actual pass/fail tests.
+**Zero failures** are expected.
 
 ## Connection string format
 

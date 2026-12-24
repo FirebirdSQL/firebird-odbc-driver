@@ -70,9 +70,6 @@ TEST_F(EscapeSequenceTest, SQLNativeSqlBufferLengths) {
 class NativeSqlWideTest : public OdbcConnectedTest {
 protected:
     void SetUp() override {
-#ifndef _WIN32
-        GTEST_SKIP() << "Widechar conversion paths broken on Linux, see issue #287 Tier 1b.";
-#endif
         OdbcConnectedTest::SetUp();
     }
 

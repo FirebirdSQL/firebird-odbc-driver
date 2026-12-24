@@ -175,8 +175,8 @@ char* Stream::convStrHexToBinary (char * orgptr, int len)
 	int n = len/2;
 
 	while ( n-- )
-		*binstr =	charTableHexToDigit[ *ptr++ ] << 4,
-		*binstr++ += charTableHexToDigit[ *ptr++ ];
+		*binstr =	charTableHexToDigit[ (unsigned char)*ptr++ ] << 4,
+		*binstr++ += charTableHexToDigit[ (unsigned char)*ptr++ ];
 	
 	return orgptr;
 }

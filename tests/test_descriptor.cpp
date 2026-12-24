@@ -170,7 +170,6 @@ TEST_F(DescriptorTest, IPDAfterBindParameter) {
 class CopyDescCrashTest : public OdbcConnectedTest {};
 
 TEST_F(CopyDescCrashTest, CopyEmptyARDDoesNotCrash) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SQLCopyDesc null records crash fix";
     // Allocate two statements with no bindings (empty ARDs)
     SQLHSTMT stmt1 = AllocExtraStmt();
     SQLHSTMT stmt2 = AllocExtraStmt();
@@ -207,7 +206,6 @@ TEST_F(CopyDescCrashTest, CopyEmptyARDDoesNotCrash) {
 }
 
 TEST_F(CopyDescCrashTest, CopyEmptyToExplicitDescriptor) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SQLCopyDesc null records crash fix";
     // Allocate an explicit descriptor
     SQLHDESC hExplicit = SQL_NULL_HDESC;
     SQLRETURN ret = SQLAllocHandle(SQL_HANDLE_DESC, hDbc, &hExplicit);
@@ -228,7 +226,6 @@ TEST_F(CopyDescCrashTest, CopyEmptyToExplicitDescriptor) {
 }
 
 TEST_F(CopyDescCrashTest, CopyPopulatedThenEmpty) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SQLCopyDesc null records crash fix";
     // First, populate an explicit descriptor by copying a populated ARD
     SQLINTEGER val = 0;
     SQLLEN ind = 0;
@@ -269,7 +266,6 @@ TEST_F(CopyDescCrashTest, CopyPopulatedThenEmpty) {
 
 // OC-1 Root Cause 1: SQLSetDescField(SQL_DESC_COUNT) must allocate records
 TEST_F(CopyDescCrashTest, SetDescCountAllocatesRecords) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SetDescCount record allocation fix";
     // Allocate an explicit descriptor
     SQLHDESC hDesc = SQL_NULL_HDESC;
     SQLRETURN ret = SQLAllocHandle(SQL_HANDLE_DESC, hDbc, &hDesc);
@@ -298,7 +294,6 @@ TEST_F(CopyDescCrashTest, SetDescCountAllocatesRecords) {
 }
 
 TEST_F(CopyDescCrashTest, SetDescCountThenCopyDesc) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SetDescCount record allocation fix";
     // This is the exact odbc-crusher scenario: set SQL_DESC_COUNT then SQLCopyDesc
     SQLHDESC hSrc = SQL_NULL_HDESC;
     SQLHDESC hDst = SQL_NULL_HDESC;
@@ -326,7 +321,6 @@ TEST_F(CopyDescCrashTest, SetDescCountThenCopyDesc) {
 }
 
 TEST_F(CopyDescCrashTest, SetDescCountReduceFreesRecords) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SetDescCount record allocation fix";
     // Allocate explicit descriptor and set up 3 records
     SQLHDESC hDesc = SQL_NULL_HDESC;
     SQLAllocHandle(SQL_HANDLE_DESC, hDbc, &hDesc);
@@ -349,7 +343,6 @@ TEST_F(CopyDescCrashTest, SetDescCountReduceFreesRecords) {
 }
 
 TEST_F(CopyDescCrashTest, SetDescCountToZeroUnbindsAll) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-1): SetDescCount record allocation fix";
     // Allocate explicit descriptor and set up records
     SQLHDESC hDesc = SQL_NULL_HDESC;
     SQLAllocHandle(SQL_HANDLE_DESC, hDbc, &hDesc);
