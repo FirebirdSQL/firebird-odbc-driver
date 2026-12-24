@@ -75,7 +75,7 @@ elseif(NOT MSVC)
         message(STATUS "Valgrind memcheck: ENABLED (${VALGRIND_COMMAND})")
         set(MEMORYCHECK_COMMAND ${VALGRIND_COMMAND})
         set(MEMORYCHECK_COMMAND_OPTIONS
-            "--leak-check=full --keep-debuginfo=yes --error-exitcode=1 --suppressions=${CMAKE_SOURCE_DIR}/valgrind.supp")
+            "--leak-check=full --fair-sched=yes --keep-debuginfo=yes --error-exitcode=1 --suppressions=${CMAKE_SOURCE_DIR}/valgrind.supp")
     endif()
 endif()
 

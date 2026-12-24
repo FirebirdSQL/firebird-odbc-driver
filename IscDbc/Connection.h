@@ -127,6 +127,8 @@ enum tra_flags_vals {
 
 typedef void (*callbackEvent)( void *interfaseUserEvents, short length, char *updated );
 
+#include <vector>
+
 namespace IscDbcLibrary {
 
 class ServiceManager;
@@ -217,6 +219,8 @@ public:
 //}}} specification jdbc
 
 	virtual bool		isConnected() = 0;
+	virtual bool		cancelOperation() = 0;	// may be called from any thread; false: not now
+	virtual void		absorbCancel() = 0;		// a cancel that came too late stops nothing else
 	virtual void		prepareTransaction() = 0;
 	virtual void		commitAuto() = 0;
 	virtual void		rollbackAuto() = 0;
@@ -839,6 +843,13 @@ public:
 	virtual bool		executeProcedure() = 0;
 	virtual void		commitAutoProcedure() = 0;
 	virtual void		rollbackAutoProcedure() = 0;
+	// Many sets of input values for one INSERT, UPDATE or DELETE, sent together.
+	virtual bool		canBatch() = 0;
+	virtual bool		addBatchSet() = 0;		// false: execute the collected sets first
+	virtual void		executeBatch() = 0;		// stops at the first set that fails
+	virtual const std::vector<int>&
+						getBatchCounts() = 0;	// the records changed by each finished set
+	virtual void		clearBatch() = 0;
 	virtual void		rollbackLocal() = 0;
 	virtual void		commitLocal() = 0;
 	virtual StatementMetaData*	
