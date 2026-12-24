@@ -131,6 +131,9 @@ TEST_F(Odbc38ConnectedTest, AsyncDbcFunctionsReportsNotCapable) {
 
 // Test: SQL_ATTR_RESET_CONNECTION is accepted for connection pool reset
 TEST_F(Odbc38ConnectedTest, ResetConnectionAccepted) {
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
     REQUIRE_FIREBIRD_CONNECTION();
 
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION,

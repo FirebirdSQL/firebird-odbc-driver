@@ -478,6 +478,9 @@ TEST_F(TruncationIndicatorTest, GetConnectAttrTruncationReportsFullLength) {
 }
 
 TEST_F(TruncationIndicatorTest, GetInfoStringTruncationReportsFullLength) {
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows calls SQLGetInfoW, and returns its length in bytes";
+#endif
     // Use SQL_DBMS_NAME which is always available
     char fullBuf[256] = {};
     SQLSMALLINT fullLen = 0;
