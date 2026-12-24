@@ -137,6 +137,66 @@ IscConnection::~IscConnection()
 		userEvents->release();
 }
 
+// Interrupts what the server is doing for this connection. The thread that
+// waits for the server gets isc_cancelled. This runs in another thread, so it
+// must not use the connection's own status object. Returns false while something
+// runs that must not be interrupted.
+bool IscConnection::cancelOperation()
+{
+	std::lock_guard<std::mutex> lock( cancelMutex );
+
+	if ( uninterruptible )
+		return false;
+
+	if ( databaseHandle )
+	{
+		cancelSent = true;
+
+		IStatus* ownStatus = GDS->_master->getStatus();
+		CheckStatusWrapper status( ownStatus );
+		databaseHandle->cancelOperation( &status, fb_cancel_raise );
+		ownStatus->dispose();	// it fails if there is nothing to cancel
+	}
+
+	return true;
+}
+
+// The server keeps a cancel that finds nothing to stop, and stops the next call
+// with it. Turning cancels off drops it.
+void IscConnection::absorbCancel()
+{
+	{
+		std::lock_guard<std::mutex> lock( cancelMutex );
+		if ( !cancelSent )
+			return;
+		cancelSent = false;
+	}
+
+	if ( databaseHandle )
+	{
+		IStatus* ownStatus = GDS->_master->getStatus();
+		CheckStatusWrapper status( ownStatus );
+		databaseHandle->cancelOperation( &status, fb_cancel_disable );
+		databaseHandle->cancelOperation( &status, fb_cancel_enable );
+		ownStatus->dispose();
+	}
+}
+
+IscConnection::Uninterruptible::Uninterruptible( IscConnection * connect ) : connection( connect )
+{
+	{
+		std::lock_guard<std::mutex> lock( connection->cancelMutex );
+		++connection->uninterruptible;
+	}
+	connection->absorbCancel();
+}
+
+IscConnection::Uninterruptible::~Uninterruptible()
+{
+	std::lock_guard<std::mutex> lock( connection->cancelMutex );
+	--connection->uninterruptible;
+}
+
 bool IscConnection::isConnected()
 {
 	return attachment != NULL;
@@ -200,6 +260,7 @@ UserEvents* IscConnection::prepareUserEvents( PropertiesEvents *context, callbac
 
 void IscConnection::commit()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -221,6 +282,7 @@ void IscConnection::commit()
 
 void IscConnection::rollback()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -2268,6 +2330,7 @@ int IscConnection::getDatabaseDialect()
 
 void IscConnection::commitRetaining()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )
@@ -2288,6 +2351,7 @@ void IscConnection::commitRetaining()
 
 void IscConnection::rollbackRetaining()
 {
+	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
 	if ( tr.transactionHandle )

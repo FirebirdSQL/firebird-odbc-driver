@@ -414,7 +414,6 @@ class QueryTimeoutTest : public OdbcConnectedTest {};
 
 // Default query timeout should be 0
 TEST_F(QueryTimeoutTest, DefaultTimeoutIsZero) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLULEN timeout = 999;
     SQLRETURN ret = SQLGetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, &timeout, 0, nullptr);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -423,7 +422,6 @@ TEST_F(QueryTimeoutTest, DefaultTimeoutIsZero) {
 
 // Setting and getting timeout
 TEST_F(QueryTimeoutTest, SetAndGetTimeout) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)5, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret))
         << "Failed to set query timeout: " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -436,7 +434,6 @@ TEST_F(QueryTimeoutTest, SetAndGetTimeout) {
 
 // Setting timeout back to 0 disables it
 TEST_F(QueryTimeoutTest, SetTimeoutToZero) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)10, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
 
@@ -451,7 +448,6 @@ TEST_F(QueryTimeoutTest, SetTimeoutToZero) {
 
 // SQLCancel succeeds even when nothing is executing
 TEST_F(QueryTimeoutTest, CancelWhenIdleSucceeds) {
-    GTEST_SKIP() << "Requires Phase 11: SQLCancel support";
     SQLRETURN ret = SQLCancel(hStmt);
     EXPECT_TRUE(SQL_SUCCEEDED(ret))
         << "SQLCancel on idle statement should succeed: " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -459,7 +455,6 @@ TEST_F(QueryTimeoutTest, CancelWhenIdleSucceeds) {
 
 // SQLCancel from another thread interrupts a long-running query
 TEST_F(QueryTimeoutTest, CancelFromAnotherThread) {
-    GTEST_SKIP() << "Requires Phase 11: SQLCancel thread support";
     // Use a cartesian product query that takes a long time
     const char* longQuery =
         "SELECT COUNT(*) FROM rdb$fields A "
@@ -489,7 +484,6 @@ TEST_F(QueryTimeoutTest, CancelFromAnotherThread) {
 
 // Timer-based timeout automatically cancels a long-running query
 TEST_F(QueryTimeoutTest, TimerFiresOnLongQuery) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT timer support";
     // Set a very short timeout (1 second)
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)1, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -518,7 +512,6 @@ TEST_F(QueryTimeoutTest, TimerFiresOnLongQuery) {
 
 // Timeout of 0 means no timeout — query should complete normally
 TEST_F(QueryTimeoutTest, ZeroTimeoutDoesNotCancel) {
-    GTEST_SKIP() << "Requires Phase 11: QUERY_TIMEOUT support";
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)0, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
 
