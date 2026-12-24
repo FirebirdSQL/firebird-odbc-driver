@@ -219,3 +219,24 @@ TEST_F(OctetLengthTest, RepeatedAndArrays) {
     Commit();
     for (int i = 0; i < rows; ++i) EXPECT_EQ(Read("SELECT V FROM ODBC_TEST_OCTETS WHERE ID = " + std::to_string(i + 100)), texts[i]) << i;
 }
+
+// The same for character sets where a character has two bytes
+TEST_F(OctetLengthTest, OtherMultibyteCharacterSets) {
+    TempTable table(this, "ODBC_TEST_OCTETS", "ID INTEGER, V VARCHAR(10) CHARACTER SET UTF8");
+    const struct { const char* charset; std::string character, utf8; } cases[] = {
+        {"SJIS_0208", "\x82\xA0", "E38182"}, {"GBK", "\xD6\xD0", "E4B8AD"}, {"BIG_5", "\xA4\x40", "E4B880"},
+        {"EUCJ_0208", "\xA4\xA2", "E38182"}, {"GB18030", "\xD6\xD0", "E4B8AD"}};
+    int id = 0;
+    for (const auto& c : cases)
+        for (size_t piece : {0, 3})
+            for (int count : {10, 11}) {
+                SCOPED_TRACE(c.charset + std::string(" pieces ") + std::to_string(piece) + " count " + std::to_string(count));
+                Reconnect(c.charset);
+                ++id;
+                EXPECT_TRUE(SQL_SUCCEEDED(Send("INSERT INTO ODBC_TEST_OCTETS VALUES (" + std::to_string(id) + ", ?)", SQL_C_CHAR,
+                                               Times(count, c.character), piece))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                EXPECT_EQ(state, count == 10 ? "" : "01004");
+                EXPECT_EQ(Read("SELECT HEX_ENCODE(CAST(V AS VARCHAR(40) CHARACTER SET OCTETS)) FROM ODBC_TEST_OCTETS WHERE ID = " + std::to_string(id)),
+                          Times(10, c.utf8));
+            }
+}
