@@ -63,7 +63,7 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | Parameter | Aliases | Description | Values | Default |
 |-----------|---------|-------------|--------|---------|
 | **DSN** | - | Data source name | Any valid DSN | (none) |
-| **CHARSET** | - | Character set for connection | `UTF8`, `WIN1252`, `ISO8859_1`, etc. | `NONE` |
+| **CHARSET** | - | Character set for connection | `UTF8`, `WIN1252`, `ISO8859_1`, `NONE`, etc. | `UTF8` |
 | **CLIENT** | - | Path to Firebird client library | Absolute path, library name, or relative path (looked for next to the application first) | (auto-detect) |
 | **DIALECT** | - | SQL dialect | `1` or `3` | `3` |
 | **READONLY** | - | Read-only transaction mode | `Y` or `N` | `N` |
@@ -102,11 +102,13 @@ The library runs inside the application, so do not accept connection strings or 
 
 #### CHARSET
 Sets the character encoding for the connection. Common values:
-- `UTF8` - Unicode (recommended)
+- `UTF8` - Unicode (default)
 - `WIN1252` - Western European (Windows)
 - `WIN1251` - Cyrillic
 - `ISO8859_1` - Latin-1
-- `NONE` - No character set translation
+- `NONE` - No character set translation. This was the default in older versions
+
+Without `CHARSET`, programs that use the functions without `W` or `SQL_C_CHAR` get and send text as UTF-8. If yours expects something else, such as the code page of Windows, set `CHARSET` to that, or to `NONE` for the old behaviour. A database that is created with `CREATE_DB` only gets a default character set if `CHARSET` is given.
 
 `SQL_C_WCHAR` and the `...W` functions use UTF-16 on every platform and convert it to and from this character set. For columns and connections with `NONE`, that is the code page of the system on Windows, and elsewhere the character set of the locale, or UTF-8 if the program has set none. On Linux and macOS, and with `UTF8` also on Windows, text with characters that the character set doesn't have is refused with SQLSTATE `22018`.
 
