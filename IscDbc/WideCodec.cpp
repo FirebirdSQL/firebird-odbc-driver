@@ -282,10 +282,36 @@ static size_t wideToSystem( int charset, const WideChar *from, size_t length, ch
 	const Converter converter( name, utf16Name() );
 	char *in = (char*)from, *out = to;
 	size_t left = length * sizeof( WideChar ), room = size;
+	bool single = false;
 
 	while ( left && room )
 	{
-		if ( converter.isOpen() )
+		const WideChar *c = (const WideChar*)in;
+		const bool pair = left > sizeof( WideChar ) && isHighSurrogate( c[0] ) && isLowSurrogate( c[1] );
+		const size_t unit = pair ? 2 * sizeof( WideChar ) : sizeof( WideChar );
+
+		if ( converter.isOpen() && single )
+		{
+			char character[16];
+			char *oneIn = in, *oneOut = character;
+			size_t oneLeft = unit, oneRoom = sizeof( character );
+			const size_t result = converter.convert( &oneIn, &oneLeft, &oneOut, &oneRoom );
+			if ( result != (size_t)-1 )
+			{
+				const size_t bytes = oneOut - character;
+				if ( bytes > room )
+					break;
+				if ( result && lossy )
+					*lossy = true;
+				memcpy( out, character, bytes );
+				out += bytes;
+				room -= bytes;
+				in += unit;
+				left -= unit;
+				continue;
+			}
+		}
+		else if ( converter.isOpen() )
 		{
 			const size_t result = converter.convert( &in, &left, &out, &room );
 			if ( result != (size_t)-1 )
@@ -295,17 +321,21 @@ static size_t wideToSystem( int charset, const WideChar *from, size_t length, ch
 				break;
 			}
 			if ( errno == E2BIG )
-				break;
+			{
+				// macOS converts nothing if there isn't enough room for everything
+				single = true;
+				continue;
+			}
+			if ( in != (const char*)c )
+				continue;		// look at the character that it stopped at
 		}
 
-		const WideChar *c = (const WideChar*)in;
-		const bool pair = left > sizeof( WideChar ) && isHighSurrogate( c[0] ) && isLowSurrogate( c[1] );
 		if ( *c >= 0x80 && lossy )
 			*lossy = true;
 		*out++ = *c < 0x80 ? (char)*c : '?';
 		--room;
-		in += pair ? 2 * sizeof( WideChar ) : sizeof( WideChar );
-		left -= pair ? 2 * sizeof( WideChar ) : sizeof( WideChar );
+		in += unit;
+		left -= unit;
 	}
 
 	return out - to;
