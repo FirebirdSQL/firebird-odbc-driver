@@ -68,7 +68,6 @@ protected:
 //    (ported from psqlodbc arraybinding-test.c test 1)
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseInsert) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 100;
     SQLRETURN ret;
 
@@ -134,7 +133,6 @@ TEST_F(ArrayBindingTest, ColumnWiseInsert) {
 // 2. Column-wise binding — using SQLPrepare + SQLExecute
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWisePrepareExecute) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 10;
     SQLRETURN ret;
 
@@ -196,7 +194,6 @@ TEST_F(ArrayBindingTest, ColumnWisePrepareExecute) {
 // 3. Row-wise binding — basic INSERT
 // ============================================================================
 TEST_F(ArrayBindingTest, RowWiseInsert) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 5;
     SQLRETURN ret;
 
@@ -257,7 +254,6 @@ TEST_F(ArrayBindingTest, RowWiseInsert) {
 // 4. Column-wise binding with NULL values
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseWithNulls) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 5;
     SQLRETURN ret;
 
@@ -316,7 +312,6 @@ TEST_F(ArrayBindingTest, ColumnWiseWithNulls) {
 // 5. SQL_ATTR_PARAM_OPERATION_PTR — skip individual rows
 // ============================================================================
 TEST_F(ArrayBindingTest, ParamOperationPtrSkipRows) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 5;
     SQLRETURN ret;
 
@@ -384,7 +379,6 @@ TEST_F(ArrayBindingTest, ParamOperationPtrSkipRows) {
 // 6. Large array — column-wise (like psqlodbc's 10000-row test)
 // ============================================================================
 TEST_F(ArrayBindingTest, LargeColumnWiseArray) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 1000;
     SQLRETURN ret;
 
@@ -442,7 +436,6 @@ TEST_F(ArrayBindingTest, LargeColumnWiseArray) {
 //    (from psqlodbc params-batch-exec-test.c)
 // ============================================================================
 TEST_F(ArrayBindingTest, ReExecuteWithDifferentData) {
-    SKIP_ON_FIREBIRD6();
     const int BATCH_SIZE = 5;
     SQLRETURN ret;
 
@@ -516,7 +509,6 @@ TEST_F(ArrayBindingTest, ReExecuteWithDifferentData) {
 //     SQLSetStmtAttr survive SQLFreeStmt")
 // ============================================================================
 TEST_F(ArrayBindingTest, NewHandleAfterArrayExec) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 3;
     SQLRETURN ret;
 
@@ -564,7 +556,6 @@ TEST_F(ArrayBindingTest, NewHandleAfterArrayExec) {
 // 9. Row-wise binding with multiple data types
 // ============================================================================
 TEST_F(ArrayBindingTest, RowWiseMultipleTypes) {
-    SKIP_ON_FIREBIRD6();
     // Drop and recreate with additional columns
     ExecIgnoreError("DROP TABLE ARRAY_BIND_TEST");
     Commit();
@@ -658,7 +649,6 @@ TEST_F(ArrayBindingTest, RowWiseMultipleTypes) {
 // 10. Column-wise binding with UPDATE statement
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseUpdate) {
-    SKIP_ON_FIREBIRD6();
     // Insert some initial data
     {
         SQLHSTMT hStmt2 = SQL_NULL_HSTMT;
@@ -717,7 +707,6 @@ TEST_F(ArrayBindingTest, ColumnWiseUpdate) {
 // 11. Column-wise binding with DELETE statement
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseDelete) {
-    SKIP_ON_FIREBIRD6();
     // Insert initial data
     {
         SQLHSTMT hStmt2 = SQL_NULL_HSTMT;
@@ -772,7 +761,6 @@ TEST_F(ArrayBindingTest, ColumnWiseDelete) {
 // 12. PARAMSET_SIZE = 1 should behave like normal single execution
 // ============================================================================
 TEST_F(ArrayBindingTest, ParamsetSizeOneIsNormal) {
-    SKIP_ON_FIREBIRD6();
     SQLRETURN ret;
 
     // Use column-wise with size=1 — should still work
@@ -828,7 +816,6 @@ TEST_F(ArrayBindingTest, GetInfoParamArraySelects) {
 // 15. Column-wise binding with integer-only (no strings)
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseIntegerOnly) {
-    SKIP_ON_FIREBIRD6();
     // Recreate table with integer-only columns
     ExecIgnoreError("DROP TABLE ARRAY_BIND_TEST");
     Commit();
@@ -894,7 +881,6 @@ TEST_F(ArrayBindingTest, ColumnWiseIntegerOnly) {
 // 16. Row-wise with SQL_ATTR_PARAM_OPERATION_PTR
 // ============================================================================
 TEST_F(ArrayBindingTest, RowWiseWithOperationPtr) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 4;
     SQLRETURN ret;
 
@@ -959,7 +945,6 @@ TEST_F(ArrayBindingTest, RowWiseWithOperationPtr) {
 // 17. Without status/processed pointers (optional per spec)
 // ============================================================================
 TEST_F(ArrayBindingTest, WithoutStatusPointers) {
-    SKIP_ON_FIREBIRD6();
     const int ARRAY_SIZE = 3;
     SQLRETURN ret;
 
@@ -994,7 +979,6 @@ TEST_F(ArrayBindingTest, WithoutStatusPointers) {
 //     so the element stride must come from the C type size.
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseFixedLengthBufferLengthZero) {
-    SKIP_ON_FIREBIRD6();
     ExecIgnoreError("DROP TABLE ARRAY_BIND_TEST");
     Commit();
     ReallocStmt();
@@ -1065,7 +1049,6 @@ TEST_F(ArrayBindingTest, ColumnWiseFixedLengthBufferLengthZero) {
 // 19. Column-wise binding, BufferLength = 0 across DOUBLE, DATE and TIMESTAMP
 // ============================================================================
 TEST_F(ArrayBindingTest, ColumnWiseFixedLengthTypesBufferLengthZero) {
-    SKIP_ON_FIREBIRD6();
     ExecIgnoreError("DROP TABLE ARRAY_BIND_TEST");
     Commit();
     ReallocStmt();
@@ -1155,7 +1138,6 @@ TEST_F(ArrayBindingTest, ColumnWiseFixedLengthTypesBufferLengthZero) {
 //     (SQL_PARC_NO_BATCH); SQLMoreResults has nothing further
 // ============================================================================
 TEST_F(ArrayBindingTest, RowCountAfterArrayInsert) {
-    SKIP_ON_FIREBIRD6();
     const int N = 5;
     SQLINTEGER ids[N] = {1, 2, 3, 4, 5};
     SQLCHAR strs[N][20] = {"a", "b", "c", "d", "e"};
@@ -1194,7 +1176,6 @@ TEST_F(ArrayBindingTest, RowCountAfterArrayInsert) {
 //     a set that matches nothing contributes zero
 // ============================================================================
 TEST_F(ArrayBindingTest, RowCountAfterArrayUpdate) {
-    SKIP_ON_FIREBIRD6();
     ExecDirect("INSERT INTO ARRAY_BIND_TEST (I, T) VALUES (1, 'one')");
     ExecDirect("INSERT INTO ARRAY_BIND_TEST (I, T) VALUES (2, 'two')");
     ExecDirect("INSERT INTO ARRAY_BIND_TEST (I, T) VALUES (2, 'two')");
@@ -1241,7 +1222,6 @@ TEST_F(ArrayBindingTest, RowCountAfterArrayUpdate) {
 //     leaves the handle usable for the next execute (#309)
 // ============================================================================
 TEST_F(ArrayBindingTest, ServerErrorInsideArray) {
-    SKIP_ON_FIREBIRD6();
     const int N = 5;
     SQLINTEGER ids[N] = {1, 2, 3, 4, 5};
     SQLCHAR strs[N][20] = {"a", "b", "c", "d", "e"};
@@ -1410,7 +1390,6 @@ protected:
     void SetUp() override {
         ParamBindOffsetTest::SetUp();
         if (::testing::Test::IsSkipped()) return;
-        SKIP_ON_FIREBIRD6();
         DropAll();
         ExecDirect("CREATE TABLE ODBC_TEST_PARR (V INTEGER NOT NULL)");
         Commit();
