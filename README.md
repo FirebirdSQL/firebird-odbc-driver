@@ -133,6 +133,19 @@ Identifier handling options:
 
 
 
+### Parameter arrays
+
+With Firebird 4 and later, client and server, the driver sends the sets of a parameter array (`SQL_ATTR_PARAMSET_SIZE`) for an `INSERT`, `UPDATE` or `DELETE` together instead of one by one. This saves most of the time over a network. If a set fails, the sets before it are kept and the ones after it are not executed. With autocommit on, the array is committed once, at its end.
+
+Arrays with BLOB or array columns, with data-at-execution parameters, with `RETURNING`, and for stored procedures are executed set by set.
+
+### Cancelling and time limits
+
+- `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected.
+- `SQL_ATTR_QUERY_TIMEOUT` limits, in seconds, how long a single call such as `SQLExecute` or `SQLFetch` may take. A call that takes longer returns `HYT00`. Time that the application spends between two calls doesn't count. The default is 0, no limit.
+
+The transaction stays usable in both cases. With autocommit off, commit or roll back what was done before.
+
 ## Build from sources
 
 ### Prerequisites
@@ -175,6 +188,17 @@ Invoke-Build test -Configuration Release
 ```
 
 This will build the driver, download Firebird 5.0, create test databases, register the ODBC driver, and run the full test suite with multiple charset configurations.
+
+### Benchmark
+
+`odbc_benchmark` is built with the tests and measures reading and writing. It uses the connection string in `FIREBIRD_ODBC_CONNECTION` and checks every result.
+
+```
+build/tests/odbc_benchmark                       # everything
+build/tests/odbc_benchmark --rows 100000 insert  # only the ones with "insert" in their name
+```
+
+Use a release build, compare on the same machine, and note whether the database is local or on a server.
 
 ### Available tasks
 

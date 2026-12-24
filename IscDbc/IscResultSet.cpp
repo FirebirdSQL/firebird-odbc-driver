@@ -266,9 +266,19 @@ void IscResultSet::close()
 
 	if (statement)
 	{
-		statement->deleteResultSet (this);
-		statement->release();
+		// Closing the cursor can fail, but the statement must be released once
+		IscStatement *closing = statement;
 		statement = NULL;
+		try
+		{
+			closing->deleteResultSet (this);
+		}
+		catch (...)
+		{
+			closing->release();
+			throw;
+		}
+		closing->release();
 	}
 }
 

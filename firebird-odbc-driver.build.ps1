@@ -231,6 +231,8 @@ task test build, build-test-databases, install, {
 				'--show-leak-kinds=definite'
 				'--errors-for-leak-kinds=definite'
 				'--num-callers=25'
+				# Without it a busy thread can keep the timer of a query timeout waiting
+				'--fair-sched=yes'
 				'--error-exitcode=1'
 				"--suppressions=$(Join-Path $BuildRoot 'valgrind.supp')"
 			)
