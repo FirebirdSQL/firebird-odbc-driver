@@ -238,6 +238,7 @@ public:
 	{
 		return iconv( converter, in, left, out, room );
 	}
+	void reset() const { iconv( converter, NULL, NULL, NULL, NULL ); }
 };
 
 static bool isUtf8( const char *name )
@@ -313,18 +314,26 @@ static size_t wideToSystem( int charset, const WideChar *from, size_t length, ch
 		}
 		else if ( converter.isOpen() )
 		{
-			const size_t result = converter.convert( &in, &left, &out, &room );
+			char *newIn = in, *newOut = out;
+			size_t newLeft = left, newRoom = room;
+			const size_t result = converter.convert( &newIn, &newLeft, &newOut, &newRoom );
+			if ( result == (size_t)-1 && errno == E2BIG )
+			{
+				// What was converted before the room ran out differs: macOS does not
+				// always write what it has taken. So start again from here.
+				converter.reset();
+				single = true;
+				continue;
+			}
+			in = newIn;
+			left = newLeft;
+			out = newOut;
+			room = newRoom;
 			if ( result != (size_t)-1 )
 			{
 				if ( result && lossy )		// something similar was used instead
 					*lossy = true;
 				break;
-			}
-			if ( errno == E2BIG )
-			{
-				// macOS converts nothing if there isn't enough room for everything
-				single = true;
-				continue;
 			}
 			if ( in != (const char*)c )
 				continue;		// look at the character that it stopped at
