@@ -101,7 +101,7 @@
 #define BUILD_ODBC_VER(zero1,major,zero2,minor,zero3,build) zero1 #major "." zero2 #minor "." zero3 #build
 #define STR_BUILD_ODBC_VER(zero1,major,zero2,minor,zero3,build) BUILD_ODBC_VER( zero1, major, zero2, minor, zero3, build )
 
-#define ODBC_DRIVER_VERSION	"03.51.0000"
+#define ODBC_DRIVER_VERSION	"03.51"		// must be ##.##, the driver manager of Windows has no room for more
 #define ODBC_VERSION_NUMBER	STR_BUILD_ODBC_VER( ZERO_MAJOR, MAJOR_VERSION, ZERO_MINOR, MINOR_VERSION, ZERO_BUILDNUM, BUILDNUM_VERSION )
 
 namespace OdbcJdbcLibrary {

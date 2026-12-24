@@ -692,3 +692,16 @@ TEST_F(WideCharactersTest, CharColumnReadAsBytes) {
         }
     }
 }
+
+// Without a version that fits, the driver manager of Windows takes the driver for an
+// old one, and refuses SQL_C_GUID
+TEST_F(WideCharactersTest, OdbcVersionFitsItsPrescribedForm) {
+    SQLWCHAR wide[6] = {};
+    SQLSMALLINT length = 0;
+    ASSERT_EQ(SQLGetInfoW(hDbc, SQL_DRIVER_ODBC_VER, wide, sizeof(wide), &length), SQL_SUCCESS);
+    EXPECT_EQ(Wide(wide), W("03.51"));
+    EXPECT_EQ(length, 5 * (int)sizeof(SQLWCHAR));
+    char narrow[6] = "";
+    ASSERT_EQ(SQLGetInfo(hDbc, SQL_DRIVER_ODBC_VER, narrow, sizeof(narrow), &length), SQL_SUCCESS);
+    EXPECT_STREQ(narrow, "03.51");
+}
