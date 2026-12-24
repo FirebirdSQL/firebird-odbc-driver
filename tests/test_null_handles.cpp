@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 #ifdef _WIN32
 #include <windows.h>
-#include <string>
 #endif
 #include <sql.h>
 #include <sqlext.h>
@@ -934,9 +936,9 @@ TEST_F(NullHandleTests, SQLFreeEnvNullEnv)
     EXPECT_EQ(rc, SQL_INVALID_HANDLE);
 }
 
-#ifdef _WIN32
 class StringHelpersTest : public NullHandleTests {
 protected:
+#ifdef _WIN32
     // FIREBIRD_ODBC_TEST_DLL names the driver; by default it is looked for in the
     // build layout (tests/<config>/ next to <config>/).
     static void SetUpTestSuite() {
@@ -953,6 +955,7 @@ protected:
         }
         hDriver_ = LoadLibraryA(path.c_str());
     }
+#endif
 
     SQLHENV env = nullptr;
     SQLHDBC dbc = nullptr;
@@ -963,7 +966,7 @@ protected:
     SQLColAttribute_t colAttribute = nullptr;
     SQLDisconnect_t disconnect = nullptr;
     static const char* const kColumnName;
-    static const SQLSMALLINT kColumnLength = 8; // "COL_NAME"
+    static constexpr int kColumnLength = 8; // "COL_NAME"
 
     void SetUp() override {
         const char* connection = std::getenv("FIREBIRD_ODBC_CONNECTION");
@@ -1025,6 +1028,7 @@ protected:
 };
 
 const char* const StringHelpersTest::kColumnName = "COL_NAME";
+constexpr int StringHelpersTest::kColumnLength;
 
 TEST_F(StringHelpersTest, DescribeColNullBufferReportsLength) {
     SQLSMALLINT length = -1;
@@ -1187,4 +1191,94 @@ TEST_F(StringHelpersTest, ColAttributeNegativeSizeRejected) {
     EXPECT_EQ(ret, SQL_ERROR);
     ExpectState("HY090");
 }
-#endif // _WIN32
+
+// The Unicode entry points convert through a buffer of their own, so they need
+// the same checks. Only the lengths that leave no room for text are tried here.
+class WideStringHelpersTest : public StringHelpersTest {
+protected:
+    using DescribeColW_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLUSMALLINT, SQLWCHAR*, SQLSMALLINT, SQLSMALLINT*,
+                                                SQLSMALLINT*, SQLULEN*, SQLSMALLINT*, SQLSMALLINT*);
+    SQLCHAR buffer[64];
+    SQLSMALLINT length = -1;
+
+    void SetUp() override {
+        StringHelpersTest::SetUp();
+        memset(buffer, 0xA5, sizeof(buffer));
+    }
+
+    SQLRETURN Describe(void* target, int size) {
+        auto fn = getDriverFunc<DescribeColW_t>("SQLDescribeColW");
+        return fn(stmt, 1, (SQLWCHAR*)target, (SQLSMALLINT)size, &length, nullptr, nullptr, nullptr, nullptr);
+    }
+
+    SQLRETURN Attribute(const char* function, void* target, int size) {
+        auto fn = getDriverFunc<SQLColAttribute_t>(function);
+        return fn(stmt, 1, SQL_DESC_NAME, target, (SQLSMALLINT)size, &length, nullptr);
+    }
+};
+
+TEST_F(WideStringHelpersTest, DescribeColNegativeSizeRejected) {
+    for (int size : {-1, SQL_NTS, -5, -32768}) {
+        SCOPED_TRACE(size);
+        EXPECT_EQ(Describe(buffer, size), SQL_ERROR);
+        ExpectState("HY090");
+        EXPECT_EQ(Describe(nullptr, size), SQL_ERROR);
+        ExpectState("HY090");
+    }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(WideStringHelpersTest, DescribeColZeroSizeLeavesBufferIntact) {
+    EXPECT_EQ(Describe(buffer, 0), SQL_SUCCESS_WITH_INFO);
+    ExpectState("01004");
+    EXPECT_EQ(length, kColumnLength);
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+
+    EXPECT_EQ(Describe(nullptr, 0), SQL_SUCCESS);
+    EXPECT_EQ(length, kColumnLength);
+}
+
+TEST_F(WideStringHelpersTest, ColAttributeNegativeSizeRejected) {
+    for (const char* function : {"SQLColAttributeW", "SQLColAttributesW"})
+        for (int size : {-1, SQL_NTS, -5, -32768}) {
+            SCOPED_TRACE(std::string(function) + " " + std::to_string(size));
+            EXPECT_EQ(Attribute(function, buffer, size), SQL_ERROR);
+            ExpectState("HY090");
+        }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+// The length is counted in bytes, also when it is only asked for
+TEST_F(WideStringHelpersTest, ColAttributeWithoutRoomReportsLengthInBytes) {
+    for (const char* function : {"SQLColAttributeW", "SQLColAttributesW"}) {
+        for (int size = 0; size < (int)sizeof(wchar_t); ++size) {
+            SCOPED_TRACE(std::string(function) + " " + std::to_string(size));
+            length = -1;
+            EXPECT_EQ(Attribute(function, buffer, size), SQL_SUCCESS_WITH_INFO);
+            ExpectState("01004");
+            EXPECT_EQ(length, kColumnLength * 2);
+        }
+        length = -1;
+        EXPECT_EQ(Attribute(function, nullptr, 0), SQL_SUCCESS);
+        EXPECT_EQ(length, kColumnLength * 2);
+    }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
+
+TEST_F(WideStringHelpersTest, GetInfoWithoutLengthPointer) {
+    auto fn = getDriverFunc<SQLGetInfo_t>("SQLGetInfoW");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(SQL_SUCCEEDED(fn(dbc, SQL_DBMS_NAME, nullptr, 0, nullptr)));
+}
+
+// Shares the conversion buffer, but reports the length in its own way
+TEST_F(WideStringHelpersTest, GetCursorNameWithoutRoomLeavesBufferIntact) {
+    using GetCursorNameW_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLWCHAR*, SQLSMALLINT, SQLSMALLINT*);
+    auto fn = getDriverFunc<GetCursorNameW_t>("SQLGetCursorNameW");
+    ASSERT_NE(fn, nullptr);
+    for (int size : {0, SQL_NTS, -5, -32768}) {
+        SCOPED_TRACE(size);
+        fn(stmt, (SQLWCHAR*)buffer, (SQLSMALLINT)size, &length);
+    }
+    ExpectSentinel(buffer, 0, sizeof(buffer));
+}
