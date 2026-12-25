@@ -317,6 +317,16 @@ TEST_F(NativeSqlLimitsTest, ReservedTables) {
     EXPECT_NE(Native(start + "\"" + std::string(6000, 'T') + "\" FOR SHARED WRITE", SQL_ERROR).find(error), std::string::npos);
 }
 
+// The search in the list of names went wrong when only some of them had USING
+TEST_F(NativeSqlLimitsTest, NamedTransactionsWithAndWithoutUsing) {
+    for (int n = 0; n < 12; ++n)
+        Native("DECLARE TRANSACTION NAME FUZZ_N" + std::to_string(n) + " READ WRITE" + (n % 3 ? "" : " USING FUZZ_USING"));
+    for (int n = 0; n < 12; ++n) {
+        Native("SET TRANSACTION NAME FUZZ_N" + std::to_string(n));
+        Native("SET TRANSACTION NAME FUZZ_N" + std::to_string(n) + " USING FUZZ_USING", n % 3 ? SQL_ERROR : SQL_SUCCESS);
+    }
+}
+
 // The names given to catalog functions take the same way as those of procedures
 TEST_F(NativeSqlLimitsTest, NamesInCatalogFunctions) {
     TempTable table(this, "\"FUZZ'S TABLE\"", "ID INTEGER");
