@@ -4,6 +4,7 @@
 
 #include "test_helpers.h"
 #include <cctype>
+#include <set>
 #include <thread>
 #include <chrono>
 
@@ -840,6 +841,105 @@ TEST_F(PooledConnectionTest, OptionsOfTheConnectionStringStay) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt)));
 }
 
+// What SQL statements change in the session on the server. Firebird 3 can't reset this.
+class PooledSessionTest : public PooledConnectionTest {
+protected:
+    void SetUp() override {
+        PooledConnectionTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        if (GetServerMajorVersion(hDbc) < 4) {
+            EXPECT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+            GTEST_SKIP() << "ALTER SESSION RESET needs Firebird 4";
+        }
+    }
+
+    std::string Value(const char* sql) {
+        SQLCHAR text[128] = {};
+        SQLLEN ind = 0;
+        ReallocStmt();
+        if (!Exec(hStmt, sql) || !SQL_SUCCEEDED(SQLFetch(hStmt)) ||
+            !SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind)))
+            return "error: " + GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ReallocStmt();
+        return ind == SQL_NULL_DATA ? "null" : (char*)text;
+    }
+};
+
+TEST_F(PooledSessionTest, ContextVariablesAreForgotten) {
+    const char* get = "SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE";
+    ASSERT_EQ(Value("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"), "0");
+    ASSERT_EQ(Value(get), "first");
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value(get), "null");
+}
+
+TEST_F(PooledSessionTest, TemporaryRowsAreDeleted) {
+    ExecIgnoreError("DROP TABLE POOLED_TEMPORARY");
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "CREATE GLOBAL TEMPORARY TABLE POOLED_TEMPORARY (ID INTEGER) ON COMMIT PRESERVE ROWS"));
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_TEMPORARY VALUES (1)"));
+    ASSERT_EQ(Value("SELECT COUNT(*) FROM POOLED_TEMPORARY"), "1");
+
+    EXPECT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value("SELECT COUNT(*) FROM POOLED_TEMPORARY"), "0");
+    ExecIgnoreError("DROP TABLE POOLED_TEMPORARY");
+}
+
+TEST_F(PooledSessionTest, RoleIsTheOneOfTheConnection) {
+    ExecIgnoreError("DROP ROLE POOLED_ROLE");
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "CREATE ROLE POOLED_ROLE"));
+    const std::string grant = "GRANT POOLED_ROLE TO USER \"" + Value("SELECT TRIM(CURRENT_USER) FROM RDB$DATABASE") + "\"";
+    ASSERT_TRUE(Exec(hStmt, grant.c_str())) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ReallocStmt();
+    const std::string before = Value("SELECT CURRENT_ROLE FROM RDB$DATABASE");
+    ASSERT_TRUE(Exec(hStmt, "SET ROLE POOLED_ROLE")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(Value("SELECT TRIM(CURRENT_ROLE) FROM RDB$DATABASE"), "POOLED_ROLE");
+
+    EXPECT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value("SELECT CURRENT_ROLE FROM RDB$DATABASE"), before);
+    ExecIgnoreError("DROP ROLE POOLED_ROLE");
+}
+
+TEST_F(PooledSessionTest, SettingsOfTheSessionAreDefaults) {
+    const char* zone = "SELECT RDB$GET_CONTEXT('SYSTEM', 'SESSION_TIMEZONE') FROM RDB$DATABASE";
+    const std::string before = Value(zone);
+    ASSERT_TRUE(Exec(hStmt, "SET TIME ZONE '-07:00'")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(Value(zone), "-07:00");
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value(zone), before);
+}
+
+// Changes of the session together with everything that the driver has open
+TEST_F(PooledSessionTest, OpenTransactionsAndCursorsDoNotPreventIt) {
+    ManualCommit();
+    ASSERT_EQ(Value("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"), "0");
+    ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)"));
+    SQLHSTMT cursor = SQL_NULL_HSTMT, local = SQL_NULL_HSTMT, prepared = SQL_NULL_HSTMT;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &cursor)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &local)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &prepared)));
+    ASSERT_TRUE(Exec(cursor, "SELECT ID FROM POOLED_CONNECTION"));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(cursor)));
+    ASSERT_TRUE(Exec(local, "SET TRANSACTION LOCAL WAIT ISOLATION LEVEL READ COMMITTED RECORD_VERSION"));
+    ASSERT_TRUE(Exec(local, "INSERT INTO POOLED_CONNECTION VALUES (20)")) << GetOdbcError(SQL_HANDLE_STMT, local);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(prepared, (SQLCHAR*)"INSERT INTO POOLED_CONNECTION VALUES (100)", SQL_NTS)));
+
+    for (int i = 0; i < 3; ++i)
+        ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+
+    EXPECT_EQ(CommittedSum(), 1);
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLExecute(prepared))) << GetOdbcError(SQL_HANDLE_STMT, prepared);
+    EXPECT_EQ(CommittedSum(), 101);
+    SQLFreeHandle(SQL_HANDLE_STMT, cursor);
+    SQLFreeHandle(SQL_HANDLE_STMT, local);
+    SQLFreeHandle(SQL_HANDLE_STMT, prepared);
+    EXPECT_EQ(Value("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "null");
+}
+
 TEST_F(PooledConnectionTest, OtherValuesAreRefused) {
     ManualCommit();
     EXPECT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)5, 0), SQL_ERROR);
@@ -901,19 +1001,84 @@ protected:
         SQLFreeHandle(SQL_HANDLE_STMT, stmt);
         return result;
     }
+
+    // The pool resets a connection without telling anybody about errors. This calls the driver
+    // directly, like the pool does. Empty if the reset works and the connection is alive.
+    std::string ResetWithoutThePool() {
+        SQLHDBC driverDbc = SQL_NULL_HDBC;
+        if (!SQL_SUCCEEDED(SQLGetInfo(dbc, SQL_DRIVER_HDBC, &driverDbc, sizeof(driverDbc), nullptr)))
+            return "no handle of the driver: " + GetOdbcError(SQL_HANDLE_DBC, dbc);
+        const HMODULE driver = GetModuleHandleA("FirebirdODBC.dll");
+        if (!driver) return "FirebirdODBC.dll is not loaded";
+        const auto setAttr = (decltype(&SQLSetConnectAttr))GetProcAddress(driver, "SQLSetConnectAttr");
+        const auto getAttr = (decltype(&SQLGetConnectAttr))GetProcAddress(driver, "SQLGetConnectAttr");
+        const auto getDiag = (decltype(&SQLGetDiagRec))GetProcAddress(driver, "SQLGetDiagRec");
+        if (!setAttr || !getAttr || !getDiag) return "a function of the driver is missing";
+
+        const SQLRETURN ret = setAttr(driverDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0);
+        if (!SQL_SUCCEEDED(ret)) {
+            SQLCHAR state[6] = "", text[SQL_MAX_MESSAGE_LENGTH] = "";
+            SQLINTEGER native = 0;
+            SQLSMALLINT length = 0;
+            getDiag(SQL_HANDLE_DBC, driverDbc, 1, state, &native, text, sizeof(text), &length);
+            return "the reset returned " + std::to_string(ret) + ": [" + (char*)state + "] "
+                + std::to_string(native) + " " + (char*)text;
+        }
+        SQLUINTEGER dead = SQL_CD_FALSE;
+        if (!SQL_SUCCEEDED(getAttr(driverDbc, SQL_ATTR_CONNECTION_DEAD, &dead, 0, nullptr)))
+            return "SQL_ATTR_CONNECTION_DEAD failed after the reset";
+        return dead == SQL_CD_FALSE ? "" : "the connection is dead after the reset";
+    }
 };
+
+// If this fails, the pool closes the connection instead of keeping it
+TEST_P(WindowsPoolTest, ResetOfTheDriverWorks) {
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    const std::string id = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+    for (int i = 0; i < 25; ++i) {
+        ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "") << "Round " << i;
+        ASSERT_EQ(Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"),
+                  i && GetServerMajorVersion(dbc) < 4 ? "1" : "0") << "Round " << i;
+        ASSERT_EQ(ResetWithoutThePool(), "") << "Round " << i;
+        ASSERT_EQ(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE"), id) << "Round " << i;
+    }
+}
+
+// The pool sometimes opens a new connection although it has one that was reset without an error and is
+// alive, in up to 3 % of the cases in CI. So these tests need a connection to be reused, but not always.
+TEST_P(WindowsPoolTest, ConnectionIsReusedManyTimes) {
+    const int rounds = 25;
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    std::set<std::string> known = { Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE") };
+    int reused = 0;
+    for (int i = 0; i < rounds; ++i) {
+        Disconnect();
+        ASSERT_NO_FATAL_FAILURE(Connect());
+        reused += !known.insert(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE")).second;
+    }
+    EXPECT_GE(reused, rounds / 2) << "The reset without the pool: " << ResetWithoutThePool();
+}
 
 TEST_P(WindowsPoolTest, NothingIsLeftForTheNextUser) {
     ASSERT_NO_FATAL_FAILURE(Connect());
     Run("DROP TABLE WINDOWS_POOL");
     ASSERT_EQ(Run("CREATE TABLE WINDOWS_POOL (ID INTEGER)"), "");
-    const std::string first = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
-    ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "");
-    ASSERT_NE(Run("INSERT INTO WINDOWS_POOL VALUES (1)"), "");
-    Disconnect();
+    const bool sessionReset = GetServerMajorVersion(dbc) >= 4;
 
-    ASSERT_NO_FATAL_FAILURE(Connect());
-    EXPECT_EQ(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE"), first) << "This is not the pooled connection";
+    bool reused = false;
+    for (int attempt = 0; attempt < 10 && !reused; ++attempt) {
+        const std::string first = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+        ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "");
+        ASSERT_NE(Run("INSERT INTO WINDOWS_POOL VALUES (1)"), "");
+        const std::string wasSet = Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE");
+        if (sessionReset) ASSERT_EQ(wasSet, "0");
+        Disconnect();
+        ASSERT_NO_FATAL_FAILURE(Connect());
+        reused = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE") == first;
+    }
+    ASSERT_TRUE(reused) << "The reset without the pool: " << ResetWithoutThePool();
+
+    if (sessionReset) EXPECT_EQ(Run("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "");
     EXPECT_EQ(Run("INSERT INTO WINDOWS_POOL VALUES (2)"), "");
     EXPECT_EQ(Run("SELECT SUM(ID) FROM WINDOWS_POOL"), "2");
     Run("DROP TABLE WINDOWS_POOL");

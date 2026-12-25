@@ -146,6 +146,14 @@ Arrays with BLOB or array columns, with data-at-execution parameters, with `RETU
 
 The transaction stays usable in both cases. With autocommit off, commit or roll back what was done before.
 
+### Connection pools
+
+On Windows the driver manager can keep connections open and give them to the next user. It only does so if `CPTimeout`, the number of seconds an unused connection is kept, is set for the driver. The installer doesn't set it. Use the tab "Connection Pooling" of the ODBC Data Source Administrator, or add the text value `CPTimeout` to the key of the driver in `HKEY_LOCAL_MACHINE\SOFTWARE\ODBC\ODBCINST.INI`. The program has to ask for pooling, too, many frameworks do this.
+
+Before a connection goes back into the pool, the driver rolls back what isn't committed, closes cursors, and sets the options of the connection to their defaults. With Firebird 4 and later it also resets the session on the server with `ALTER SESSION RESET`: the role, context variables, rows in global temporary tables, and settings such as the time zone. Triggers `ON DISCONNECT` and `ON CONNECT` are executed then, as for a new connection.
+
+**Firebird 3 can't reset the session.** The next user of a pooled connection gets the role, the context variables and the temporary rows of the last one. Don't use a pool with Firebird 3 if your programs change these.
+
 ## Build from sources
 
 ### Prerequisites
