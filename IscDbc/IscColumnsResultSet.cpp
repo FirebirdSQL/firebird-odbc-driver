@@ -82,7 +82,7 @@ void IscColumnsResultSet::getColumns(const char * catalog, const char * schemaPa
 	char * pt = sql;
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)
-		addString(pt, catalog);
+		addString(pt, getLiteral( catalog ).c_str());
 	addString(pt, "' as varchar(255)) as table_cat,\n"								// 1 - VARCHAR
 				"\tcast (tbl.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_schem,\n"		// 2 - VARCHAR
 				"\tcast (rfr.rdb$relation_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_name,\n"		// 3 - VARCHAR NOT NULL

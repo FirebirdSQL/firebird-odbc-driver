@@ -65,11 +65,11 @@ void IscTablePrivilegesResultSet::getTablePrivileges(const char * catalog, const
 
 	if ( !allTablesAreSelectable )
 	{
-		char buf[256];
+		char buf[1024];
 		int len = sprintf (buf, "and priv.rdb$object_type = 0\n"
 					  "and ( (priv.rdb$user = '%s' and priv.rdb$user_type = %d)\n"
 					  "\tor (priv.rdb$user = 'PUBLIC' and priv.rdb$user_type = 8) )\n",
-						metaData->getUserAccess(),metaData->getUserType());
+						getLiteral( metaData->getUserAccess() ).c_str(),metaData->getUserType());
 		addString(ptFirst, buf, len);
 	}
 

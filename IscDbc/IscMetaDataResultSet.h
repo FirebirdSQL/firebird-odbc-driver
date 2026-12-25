@@ -25,6 +25,7 @@
 #if !defined(_ISCMETADATARESULTSET_H_)
 #define _ISCMETADATARESULTSET_H_
 
+#include <string>
 #include "IscResultSet.h"
 #include "JString.h"	// Added by ClassView
 
@@ -36,6 +37,7 @@ class IscMetaDataResultSet : public IscResultSet
 {
 public:
 	void expandPattern(char *& stringOut, const char *prefix, const char * string, const char * pattern);
+	std::string getLiteral(const char * text, bool upperCase = false);
 	void addString(char *& stringOut, const char * string, int length = 0);
 	void convertBlobToString( int indSrc, int indDst );
 	bool isWildcarded (const char *pattern);

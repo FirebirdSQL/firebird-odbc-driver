@@ -392,12 +392,12 @@ SQLRETURN OdbcStatement::sqlTables(SQLCHAR * catalog, int catLength,
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat = getString (&p, catalog, catLength, NULL);
-	const char *scheme = getString (&p, schema, schemaLength, NULL);
-	const char *tbl = getString (&p, table, tableLength, NULL);
-	const char *typeString = getString (&p, type, typeLength, "");
+	const char *cat = getString (temp, catalog, catLength, NULL);
+	const char *scheme = getString (temp, schema, schemaLength, NULL);
+	const char *tbl = getString (temp, table, tableLength, NULL);
+	const char *typeString = getString (temp, type, typeLength, "");
 
 	const char *typeVector [16];
 	int numberTypes = 0;
@@ -407,18 +407,19 @@ SQLRETURN OdbcStatement::sqlTables(SQLCHAR * catalog, int catLength,
 			++q;
 		else
 		{
-			typeVector [numberTypes++] = p;
+			std::string name;
 			if (*q == '\'')
 			{
 				for (++q; *q && *q++ != '\'';)
-					*p++ = q [-1];
+					name += q [-1];
 				while (*q && *q++ != ',')
 					;
 			}
 			else
 				for (char c; *q && (c = *q++) != ',';)
-					*p++ = c;
-			*p++ = 0;
+					name += c;
+			temp.push_back( name );
+			typeVector [numberTypes++] = temp.back().c_str();
 		}
 
 	try
@@ -447,11 +448,11 @@ SQLRETURN OdbcStatement::sqlTablePrivileges(SQLCHAR * catalog, int catLength,
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat			= getString (&p, catalog, catLength, NULL);
-	const char *scheme		= getString (&p, schema, schemaLength, NULL);
-	const char *tbl			= getString (&p, table, tableLength, NULL);
+	const char *cat			= getString (temp, catalog, catLength, NULL);
+	const char *scheme		= getString (temp, schema, schemaLength, NULL);
+	const char *tbl			= getString (temp, table, tableLength, NULL);
 
 	try
 	{
@@ -480,12 +481,12 @@ SQLRETURN OdbcStatement::sqlColumnPrivileges(SQLCHAR * catalog, int catLength,
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat		= getString (&p, catalog, catLength, NULL);
-	const char *scheme	= getString (&p, schema, schemaLength, NULL);
-	const char *tbl		= getString (&p, table, tableLength, NULL);
-	const char *col		= getString (&p, column, columnLength, NULL);
+	const char *cat		= getString (temp, catalog, catLength, NULL);
+	const char *scheme	= getString (temp, schema, schemaLength, NULL);
+	const char *tbl		= getString (temp, table, tableLength, NULL);
+	const char *col		= getString (temp, column, columnLength, NULL);
 
 	try
 	{
@@ -1691,12 +1692,12 @@ SQLRETURN OdbcStatement::sqlColumns(SQLCHAR * catalog, int catLength, SQLCHAR * 
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat = getString (&p, catalog, catLength, NULL);
-	const char *scheme = getString (&p, schema, schemaLength, NULL);
-	const char *tbl = getString (&p, table, tableLength, NULL);
-	const char *col = getString (&p, column, columnLength, NULL);
+	const char *cat = getString (temp, catalog, catLength, NULL);
+	const char *scheme = getString (temp, schema, schemaLength, NULL);
+	const char *tbl = getString (temp, table, tableLength, NULL);
+	const char *col = getString (temp, column, columnLength, NULL);
 
 	try
 	{
@@ -1804,11 +1805,11 @@ SQLRETURN OdbcStatement::sqlStatistics(SQLCHAR * catalog, int catLength,
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat = getString (&p, catalog, catLength, NULL);
-	const char *scheme = getString (&p, schema, schemaLength, NULL);
-	const char *tbl = getString (&p, table, tableLength, NULL);
+	const char *cat = getString (temp, catalog, catLength, NULL);
+	const char *scheme = getString (temp, schema, schemaLength, NULL);
+	const char *tbl = getString (temp, table, tableLength, NULL);
 
 	try
 	{
@@ -1836,11 +1837,11 @@ SQLRETURN OdbcStatement::sqlPrimaryKeys(SQLCHAR * catalog, int catLength, SQLCHA
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat = getString (&p, catalog, catLength, NULL);
-	const char *scheme = getString (&p, schema, schemaLength, NULL);
-	const char *tbl = getString (&p, table, tableLength, NULL);
+	const char *cat = getString (temp, catalog, catLength, NULL);
+	const char *scheme = getString (temp, schema, schemaLength, NULL);
+	const char *tbl = getString (temp, table, tableLength, NULL);
 
 	try
 	{
@@ -1871,14 +1872,14 @@ SQLRETURN OdbcStatement::sqlForeignKeys (SQLCHAR * pkCatalog, int pkCatLength,
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *pkCat = getString (&p, pkCatalog, pkCatLength, NULL);
-	const char *pkScheme = getString (&p, pkSchema, pkSchemaLength, NULL);
-	const char *pkTbl = getString (&p, pkTable, pkTableLength, NULL);
-	const char *fkCat = getString (&p, fkCatalog, fkCatalogLength, NULL);
-	const char *fkScheme = getString (&p, fkSchema, fkSchemaLength, NULL);
-	const char *fkTbl = getString (&p, fkTable, fkTableLength, NULL);
+	const char *pkCat = getString (temp, pkCatalog, pkCatLength, NULL);
+	const char *pkScheme = getString (temp, pkSchema, pkSchemaLength, NULL);
+	const char *pkTbl = getString (temp, pkTable, pkTableLength, NULL);
+	const char *fkCat = getString (temp, fkCatalog, fkCatalogLength, NULL);
+	const char *fkScheme = getString (temp, fkSchema, fkSchemaLength, NULL);
+	const char *fkTbl = getString (temp, fkTable, fkTableLength, NULL);
 
 	try
 	{
@@ -2614,11 +2615,11 @@ SQLRETURN OdbcStatement::sqlProcedures(SQLCHAR * catalog, int catLength, SQLCHAR
 	{
 		clearErrors();
 		releaseStatement();
-		char temp [1024], *p = temp;
+		std::deque<std::string> temp;
 
-		const char *cat = getString (&p, catalog, catLength, NULL);
-		const char *scheme = getString (&p, schema, schemaLength, NULL);
-		const char *procedures = getString (&p, proc, procLength, NULL);
+		const char *cat = getString (temp, catalog, catLength, NULL);
+		const char *scheme = getString (temp, schema, schemaLength, NULL);
+		const char *procedures = getString (temp, proc, procLength, NULL);
 
 		DatabaseMetaData *metaData = connection->getMetaData();
 		setResultSet (metaData->getProcedures (cat, scheme, procedures));
@@ -2642,12 +2643,12 @@ SQLRETURN OdbcStatement::sqlProcedureColumns(SQLCHAR * catalog, int catLength, S
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat = getString (&p, catalog, catLength, NULL);
-	const char *scheme = getString (&p, schema, schemaLength, NULL);
-	const char *procedures = getString (&p, proc, procLength, NULL);
-	const char *columns = getString (&p, col, colLength, NULL);
+	const char *cat = getString (temp, catalog, catLength, NULL);
+	const char *scheme = getString (temp, schema, schemaLength, NULL);
+	const char *procedures = getString (temp, proc, procLength, NULL);
+	const char *columns = getString (temp, col, colLength, NULL);
 
 	try
 	{
@@ -2671,9 +2672,9 @@ SQLRETURN OdbcStatement::sqlProcedureColumns(SQLCHAR * catalog, int catLength, S
 SQLRETURN OdbcStatement::sqlSetCursorName(SQLCHAR * name, int nameLength)
 {
 	clearErrors();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	cursorName = getString (&p, name, nameLength, NULL);
+	cursorName = getString (temp, name, nameLength, NULL);
 
 	try
 	{
@@ -4519,11 +4520,11 @@ SQLRETURN OdbcStatement::sqlSpecialColumns(unsigned short rowId, SQLCHAR * catal
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
-	char temp [1024], *p = temp;
+	std::deque<std::string> temp;
 
-	const char *cat = getString (&p, catalog, catLength, NULL);
-	const char *scheme = getString (&p, schema, schemaLength, NULL);
-	const char *tbl = getString (&p, table, tableLength, NULL);
+	const char *cat = getString (temp, catalog, catLength, NULL);
+	const char *scheme = getString (temp, schema, schemaLength, NULL);
+	const char *tbl = getString (temp, table, tableLength, NULL);
 
 	try
 	{
