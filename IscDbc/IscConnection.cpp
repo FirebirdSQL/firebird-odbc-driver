@@ -581,6 +581,9 @@ int IscConnection::buildParamProcedure ( char *& string, int numInputParam )
 		while ( *ptCh && *ptCh != ')' )
 			ptCh++;
 
+		if ( !*ptCh )
+			return -1;
+
 		memmove(ptSrc, ptCh, strlen(ptCh) + 1 );
 		string = ptSrc + 1;
 
@@ -686,7 +689,7 @@ bool IscConnection::paramTransactionModes( char *& string, short &transFlags, bo
 	return false;
 }
 
-void IscConnection::parseReservingTable( char *& string, char *& tpbBuffer, short transFlags )
+void IscConnection::parseReservingTable( char *& string, char *& tpbBuffer, const char * tpbBufferEnd, short transFlags )
 {
 	char *saveLockMode[256];
 	char *saveLockLevel[256];
@@ -701,8 +704,20 @@ void IscConnection::parseReservingTable( char *& string, char *& tpbBuffer, shor
 	delimiter = delimiter == ' ' || attachment->databaseDialect < 3 ? 0 : delimiter;
 	bool autoQuoted = delimiter && attachment->autoQuotedIdentifier;
 
+	auto addToName = [&]( char c )
+	{
+		// The length of a name is one byte. Behind the name are its lock level and
+		// the two bytes in front of the next one.
+		if ( end - beg >= 255 || end + 4 >= tpbBufferEnd )
+			throw SQLEXCEPTION( SYNTAX_ERROR, "RESERVING has too many or too long table names" );
+		*end++ = c;
+	};
+
 	while ( true )
 	{
+		if ( countTable >= (int)( sizeof( saveLockMode ) / sizeof( *saveLockMode ) ) || beg + 4 >= tpbBufferEnd )
+			throw SQLEXCEPTION( SYNTAX_ERROR, "RESERVING has too many or too long table names" );
+
 		saveLockMode[countTable] = beg - 2;
 		char &lengthTableName = *(beg - 1);
 
@@ -712,7 +727,7 @@ void IscConnection::parseReservingTable( char *& string, char *& tpbBuffer, shor
 		{
 			quote = *ptOut++;
 			while ( *ptOut != '\0' && *ptOut != quote )
-				*end++ = *ptOut++;
+				addToName( *ptOut++ );
 
 			if ( *ptOut == '\0' )
 				throw SQLEXCEPTION( SYNTAX_ERROR, "missing closing quote for identifier" );
@@ -741,14 +756,14 @@ void IscConnection::parseReservingTable( char *& string, char *& tpbBuffer, shor
 			if (mixed)
 			{
 				while ( IS_IDENT( *ptOut ) )
-					*end++ = *ptOut++;
+					addToName( *ptOut++ );
 			}
 			else
 			{
 				while ( IS_IDENT( *ptOut ) )
 				{
 					// UPPER uses the argument two times - therefore the pointer inc is in a separate line
-					*end++ = UPPER( *ptOut );
+					addToName( UPPER( *ptOut ) );
 					ptOut++;
 				}
 			}
@@ -990,7 +1005,7 @@ int IscConnection::buildParamTransaction( char *& string, char boolDeclare )
 	if ( IS_MATCH_EXT( "RESERVING" ) )
 	{
 		transFlags |= TRA_rrl;
-		parseReservingTable( ptOut, text, transFlags );
+		parseReservingTable( ptOut, text, tpbBuffer + sizeof( tpbBuffer ), transFlags );
 	}
 	
 	if ( IS_MATCH_EXT( "USING" ) )
@@ -1067,7 +1082,7 @@ public:
 	bool	deleteNode;
 	bool	quotedNode;
 	int		begNameNode;
-	short	lengthNameNode;
+	int		lengthNameNode;
 
 	CSchemaIdentifier()
 	{
@@ -1193,7 +1208,7 @@ bool IscConnection::removeSchemaFromSQL( char *strSql, int lenSql, char *strSqlO
 				break;
 
 			case '.':
-				if ( (*ptIn + 1) != '*' )
+				if ( ptIn > beg && (*ptIn + 1) != '*' )
 				{
 					do
 					{
@@ -1209,7 +1224,7 @@ bool IscConnection::removeSchemaFromSQL( char *strSql, int lenSql, char *strSqlO
 							{
 								--pt;
 							}
-							if ( *pt != quoteTmp )
+							if ( pt < beg || *pt != quoteTmp )
 							{
 								success = false;
 								break;
@@ -1388,9 +1403,23 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 								char * outStatementText, int bufferLength,
 								int * textLength2Ptr)
 {
+	// A copy, because the text is changed on the way and need not be terminated
+	std::string text( inStatementText, textLength1 );
+
+	const int statysModify = translateNativeSql( text, outStatementText );
+
+	if ( textLength2Ptr )
+		*textLength2Ptr = statysModify ? (int)strlen( outStatementText ) : textLength1;
+
+	return statysModify;
+}
+
+// Returns 0 if the text can stay as it is. Then outStatementText is of no use.
+int IscConnection::translateNativeSql( std::string& text, char * outStatementText )
+{
 	int statysModify = 0;
-	char * ptIn = (char*)inStatementText;
-	char * ptInEnd = ptIn + textLength1;
+	char * ptIn = &text[0];
+	char * ptInEnd = ptIn + text.size();
 	char * ptOut = outStatementText;
 	char * ptEndBracket = NULL;
 	int ignoreBracket = 0;
@@ -1407,13 +1436,14 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 
 	if ( autoRemoveSchemaFromIdentifier )
 	{
-		statysModify = removeSchemaFromSQL( ptIn, textLength1, ptOut, *textLength2Ptr );
+		int length = 0;
+		statysModify = removeSchemaFromSQL( ptIn, (int)text.size(), ptOut, length );
 
 		if ( statysModify )
 		{
-			ptIn = ptOut;
-			textLength1= *textLength2Ptr;
-			ptInEnd = ptIn + textLength1;
+			text.assign( ptOut, length );
+			ptIn = &text[0];
+			ptInEnd = ptIn + text.size();
 		}
 	}
 
@@ -1528,20 +1558,13 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 		*ptOut++ = *ptIn++;
 	}
 
-	if ( statusQuote ) // There is no '"' or '\'' a syntactic mistake
-	{
-		if ( textLength2Ptr )
-			*textLength2Ptr = textLength1;
-		return statysModify;
-	}
-
 	*ptOut = '\0';
+
+	if ( statusQuote ) // There is no '"' or '\'' a syntactic mistake
+		return statysModify;
 
 	if ( !ptEndBracket )
 	{
-		if ( textLength2Ptr )
-			*textLength2Ptr = ptOut - outStatementText;
-
 		ptOut = outStatementText;
 
 		SKIP_WHITE ( ptOut );
@@ -1618,9 +1641,6 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 							SKIP_NO_WHITE ( ptOut );
 					}
 				}
-
-				if ( textLength2Ptr )
-					*textLength2Ptr = ptOut - outStatementText;
 			}
 		}
 	}
@@ -1659,16 +1679,15 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 				char * savePtOut;
 
 				const int lenSpase = 18;
-				int offset = lenSpase - ( ptIn - ptOut );
 
-				memmove(ptOut + offset, ptOut, strlen(ptOut) + 1 );
+				// Replaces the text from the bracket to the name, which can be longer or shorter
+				memmove(ptOut + lenSpase, ptIn, strlen(ptIn) + 1 );
 				memset(ptOut, ' ', lenSpase);
 				savePtOut = ptOut;
-				ptIn += offset; 
 				ptOut += lenSpase;
+				ptIn = ptOut;
 
-				char procedureName[256];
-				char * end = procedureName;
+				std::string procedureName;
 				bool repeatWhile;
 				char quote = 0;
 
@@ -1678,7 +1697,7 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 
 					SKIP_WHITE ( ptIn );
 
-					end = procedureName;
+					procedureName.clear();
 					char *ptTmp = ptIn;
 
 					if ( autoRemoveSchemaFromIdentifier )
@@ -1696,10 +1715,10 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 								if ( quote == *ptIn )
 									break;
 	
-								*end++ = *ptIn++;
+								procedureName += *ptIn++;
 							}
 							else
-								*end++ = UPPER(*ptIn), ++ptIn;
+								procedureName += UPPER(*ptIn), ++ptIn;
 						}
 
 						if ( quote && quote == *ptIn )
@@ -1724,30 +1743,27 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 						quote = *ptIn++;
 
 						while ( !(IS_END_TOKEN(*ptIn)) )
-							*end++ = *ptIn++;
+							procedureName += *ptIn++;
 
-						end--;
-
-						if ( !IS_QUOTE(*end) || quote != *end )
+						if ( procedureName.empty() || quote != procedureName.back() )
 							return statysModify;
 
+						procedureName.pop_back();
 						quote = 0;
 					}
 					else
 						while ( !(IS_END_TOKEN(*ptIn)) )
-							*end++ = UPPER(*ptIn), ++ptIn;
+							procedureName += UPPER(*ptIn), ++ptIn;
 
 				} while ( repeatWhile );
 				
-				*end = '\0';
-
 				int numIn, numOut;
 				bool canSelect;
 
-				if ( !getCountInputParamFromProcedure ( procedureName, numIn, numOut, canSelect ) )
+				if ( !getCountInputParamFromProcedure ( procedureName.c_str(), numIn, numOut, canSelect ) )
 				{
 					JString text;
-					text.Format( "Unknown procedure '%s'", procedureName );
+					text.Format( "Unknown procedure '%.255s'", procedureName.c_str() );
 					throw SQLEXCEPTION( SYNTAX_ERROR, text );
 				}
 
@@ -1809,7 +1825,7 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 				ptOut = ptEndBracket;
 
 				// Check 'oj' or 'OJ'
-				if ( *(short*)ptIn == 0x6a6f || *(short*)ptIn == 0x4a4f )
+				if ( !strncasecmp ( ptIn, "OJ", 2 ) )
 					ptIn += 2; // 'oj'
 				else if ( IS_MATCH( ptOut, "INTERVAL" ) )
 					ptIn += 8; // 'INTERVAL'
@@ -1821,6 +1837,8 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 				{
 					//nothing to do
 				}
+				else if ( !ptIn[0] || !ptIn[1] )
+					return statysModify; // the text ends in the sequence
 				else
 				{
 					ptIn += 2; // 'fn'
@@ -1877,6 +1895,9 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 				statysModify = 1;
 			}
 
+			if ( ptEndBracket == outStatementText )
+				break;
+
 			--ptEndBracket; // '{'
 
 			statusQuote = 0;
@@ -1906,9 +1927,6 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 			if(*ptEndBracket != '{')
 				ptEndBracket = NULL;
 		}
-
-		if ( textLength2Ptr )
-			*textLength2Ptr = ptOut - outStatementText;
 	}
 
 	return statysModify;

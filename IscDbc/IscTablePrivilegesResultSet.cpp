@@ -50,7 +50,7 @@ IscTablePrivilegesResultSet::IscTablePrivilegesResultSet(IscDatabaseMetaData *me
 
 void IscTablePrivilegesResultSet::getTablePrivileges(const char * catalog, const char * schemaPattern, const char * tableNamePattern)
 {
-	char sql[2048] =  "select cast ('' as varchar(7)) as table_cat,"					//1
+	char sql[8192] =  "select cast ('' as varchar(7)) as table_cat,"					//1
 						  "cast (tbl.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_schem,"		//2
 						  "cast (tbl.rdb$relation_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_name,"	//3
 						  "cast (priv.rdb$grantor as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as grantor,"			//4
@@ -65,11 +65,11 @@ void IscTablePrivilegesResultSet::getTablePrivileges(const char * catalog, const
 
 	if ( !allTablesAreSelectable )
 	{
-		char buf[256];
+		char buf[1024];
 		int len = sprintf (buf, "and priv.rdb$object_type = 0\n"
 					  "and ( (priv.rdb$user = '%s' and priv.rdb$user_type = %d)\n"
 					  "\tor (priv.rdb$user = 'PUBLIC' and priv.rdb$user_type = 8) )\n",
-						metaData->getUserAccess(),metaData->getUserType());
+						getLiteral( metaData->getUserAccess() ).c_str(),metaData->getUserType());
 		addString(ptFirst, buf, len);
 	}
 

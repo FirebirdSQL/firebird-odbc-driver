@@ -118,6 +118,7 @@ public:
 	JString getIscStatusText (Firebird::IStatus *status);
 	JString getIscStatusTextLegacy(ISC_STATUS * statusVector);
 	bool removeSchemaFromSQL( char *strSql, int lenSql, char *strSqlOut, int &lenSqlOut );
+	int translateNativeSql( std::string& text, char * outStatementText );
 	virtual int getNativeSql (const char * inStatementText, int textLength1,
 								char * outStatementText, int bufferLength,
 								int * textLength2Ptr);
@@ -158,7 +159,7 @@ public:
 	bool getCountInputParamFromProcedure ( const char* procedureName, int &numIn, int &numOut, bool &canSelect );
 	int buildParamProcedure ( char *& string, int numInputParam );
 	bool paramTransactionModes( char *& string, short &transFlags, bool expectIsolation );
-	void parseReservingTable( char *& string, char *& tpbBuffer, short transFlags );
+	void parseReservingTable( char *& string, char *& tpbBuffer, const char * tpbBufferEnd, short transFlags );
 	int buildParamTransaction( char *& string, char boolDeclare = false );
 	inline bool isMatchExt( char *& string, const char *keyWord, const int length );
 	virtual void prepareTransaction();

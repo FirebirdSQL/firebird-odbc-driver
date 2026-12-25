@@ -29,6 +29,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
+#include <string>
 #include <stdio.h>
 #include <string.h>
 #include "IscDbc.h"
@@ -117,30 +118,42 @@ bool IscMetaDataResultSet::isWildcarded(const char * pattern)
 	return false;
 }
 
+// The text for a query, between apostrophes. It has at most 510 bytes.
+std::string IscMetaDataResultSet::getLiteral(const char * text, bool upperCase)
+{
+	// Names have at most 63 characters of 4 bytes, so that longer ones match nothing
+	const size_t MAX_LENGTH = 255;
+	size_t length = strnlen( text, MAX_LENGTH + 1 );
+	std::string result;
+
+	if ( length > MAX_LENGTH )
+		for ( length = MAX_LENGTH; length && ( text[length] & 0xC0 ) == 0x80; --length )
+			;	// not within a character of UTF8
+
+	for ( size_t n = 0; n < length; ++n )
+	{
+		if ( text[n] == '\'' )
+			result += '\'';
+		result += upperCase ? UPPER( text[n] ) : text[n];
+	}
+
+	return result;
+}
+
 void IscMetaDataResultSet::expandPattern(char *& stringOut, const char *prefix, const char * string, const char * pattern)
 {
-	char nameObj [256], * ch;
-	const char * ptObj;
-	int dialect = metaData->connection->getDatabaseDialect();
+	const int dialect = metaData->connection->getDatabaseDialect();
+	const bool upperCase = dialect == 1 || *metaData->getIdentifierQuoteString() == ' '
+		|| metaData->storesUpperCaseIdentifiers();
+	const std::string name = getLiteral( pattern, upperCase );
 	int len;
 
-	if ( dialect == 1 || *metaData->getIdentifierQuoteString() == ' '
-		|| metaData->storesUpperCaseIdentifiers() )
-	{
-		strcpy( nameObj, pattern );
-		ch = nameObj;
-		while ( (*ch = UPPER ( *ch )) )
-			++ch;
-		ptObj = nameObj;
-	}
-	else
-		ptObj = pattern;
-
-	if (isWildcarded (pattern))
+	// At most twice 510 bytes and some more
+	if ( isWildcarded( name.c_str() ) )
 		len = sprintf (stringOut, "%s (%s like '%s %%' ESCAPE '\\' or %s like '%s' ESCAPE '\\')\n",
-							prefix, string, ptObj, string, ptObj);
+							prefix, string, name.c_str(), string, name.c_str());
 	else
-		len = sprintf (stringOut, "%s %s = \'%s\'\n",prefix, string, ptObj);
+		len = sprintf (stringOut, "%s %s = \'%s\'\n",prefix, string, name.c_str());
 
 	stringOut += len;
 }

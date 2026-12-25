@@ -951,7 +951,20 @@ void IscStatement::executeBatch()
 		}
 		use.metadata = use.builder->getMetadata( &status );
 
-		const size_t messageLength = use.metadata->getAlignedLength( &status );
+		// Batches, and the length that they need, are new in Firebird 4
+		size_t messageLength = 0;
+		try
+		{
+			messageLength = use.metadata->getAlignedLength( &status );
+		}
+		catch ( const FbException& error )
+		{
+			if ( error.getStatus()->getErrors()[1] != isc_interface_version_too_old )
+				throw;
+			connection->batchUnsupported = true;
+			const size_t alignment = 8;
+			messageLength = ( use.metadata->getMessageLength( &status ) + alignment - 1 ) / alignment * alignment;
+		}
 		std::vector<char> messages( messageLength * numberSets );
 
 		for ( unsigned n = 0; n < numberColumns; ++n )
@@ -982,10 +995,13 @@ void IscStatement::executeBatch()
 
 		try
 		{
-			use.options = connection->GDS->_master->getUtilInterface()->getXpbBuilder( &status, IXpbBuilder::BATCH, NULL, 0 );
-			use.options->insertInt( &status, IBatch::TAG_RECORD_COUNTS, 1 );
-			use.batch = statementHandle->createBatch( &status, use.metadata,
-				use.options->getBufferLength( &status ), use.options->getBuffer( &status ) );
+			if ( !connection->batchUnsupported )
+			{
+				use.options = connection->GDS->_master->getUtilInterface()->getXpbBuilder( &status, IXpbBuilder::BATCH, NULL, 0 );
+				use.options->insertInt( &status, IBatch::TAG_RECORD_COUNTS, 1 );
+				use.batch = statementHandle->createBatch( &status, use.metadata,
+					use.options->getBufferLength( &status ), use.options->getBuffer( &status ) );
+			}
 		}
 		catch ( const FbException& error )
 		{
@@ -1000,8 +1016,19 @@ void IscStatement::executeBatch()
 			for ( size_t set = 0; set < numberSets; ++set )
 			{
 				statementHandle->execute( &status, transaction, use.metadata, &messages[set * messageLength], NULL, NULL );
-				getUpdateCounts();
-				batchCounts.push_back( summaryUpdateCount );
+				try
+				{
+					getUpdateCounts();
+					batchCounts.push_back( summaryUpdateCount );
+				}
+				catch ( const SQLException& )
+				{
+					// A cancel or a timeout came after this set was done. It counts for
+					// the next one. Without a next one, it came too late.
+					batchCounts.push_back( IBatchCompletionState::SUCCESS_NO_INFO );
+					if ( set + 1 < numberSets )
+						throw;
+				}
 			}
 		}
 		else

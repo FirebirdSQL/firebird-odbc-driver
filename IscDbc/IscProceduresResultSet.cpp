@@ -45,11 +45,11 @@ IscProceduresResultSet::IscProceduresResultSet(IscDatabaseMetaData *metaData)
 
 void IscProceduresResultSet::getProcedures(const char * catalog, const char * schemaPattern, const char * procedureNamePattern)
 {
-	char sql[2048] = "";
+	char sql[8192] = "";
 	char * pt = sql;
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)
-		addString(pt, catalog);
+		addString(pt, getLiteral( catalog ).c_str());
 	addString(pt, "' as varchar(255)) as procedure_cat,\n"									// 1
 				"\tcast (proc.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as procedure_schem,\n"		// 2
 				"\tcast (proc.rdb$procedure_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as procedure_name,\n"	// 3

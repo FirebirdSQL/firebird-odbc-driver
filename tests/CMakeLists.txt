@@ -77,6 +77,8 @@ add_executable(firebird_odbc_tests
     test_array_binding.cpp
     test_array_reading.cpp
     test_batch_arrays.cpp
+    test_fuzz_native_sql.cpp
+    test_catalog_limits.cpp
     test_silent_data_loss.cpp
     test_cancel_timeout.cpp
     test_lock_timeout.cpp
