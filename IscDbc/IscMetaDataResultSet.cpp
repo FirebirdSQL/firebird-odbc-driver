@@ -29,6 +29,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
+#include <string>
 #include <stdio.h>
 #include <string.h>
 #include "IscDbc.h"
@@ -119,28 +120,28 @@ bool IscMetaDataResultSet::isWildcarded(const char * pattern)
 
 void IscMetaDataResultSet::expandPattern(char *& stringOut, const char *prefix, const char * string, const char * pattern)
 {
-	char nameObj [256], * ch;
-	const char * ptObj;
-	int dialect = metaData->connection->getDatabaseDialect();
+	// Names have at most 63 characters of 4 bytes, so that longer ones match nothing
+	const size_t MAX_PATTERN_LENGTH = 255;
+	const int dialect = metaData->connection->getDatabaseDialect();
+	const bool upperCase = dialect == 1 || *metaData->getIdentifierQuoteString() == ' '
+		|| metaData->storesUpperCaseIdentifiers();
+	const std::string given( pattern, strnlen( pattern, MAX_PATTERN_LENGTH ) );
+	std::string name;
 	int len;
 
-	if ( dialect == 1 || *metaData->getIdentifierQuoteString() == ' '
-		|| metaData->storesUpperCaseIdentifiers() )
+	for ( char ch : given )
 	{
-		strcpy( nameObj, pattern );
-		ch = nameObj;
-		while ( (*ch = UPPER ( *ch )) )
-			++ch;
-		ptObj = nameObj;
+		if ( ch == '\'' )
+			name += ch;
+		name += upperCase ? UPPER( ch ) : ch;
 	}
-	else
-		ptObj = pattern;
 
-	if (isWildcarded (pattern))
+	// At most twice 510 bytes and some more
+	if ( isWildcarded( given.c_str() ) )
 		len = sprintf (stringOut, "%s (%s like '%s %%' ESCAPE '\\' or %s like '%s' ESCAPE '\\')\n",
-							prefix, string, ptObj, string, ptObj);
+							prefix, string, name.c_str(), string, name.c_str());
 	else
-		len = sprintf (stringOut, "%s %s = \'%s\'\n",prefix, string, ptObj);
+		len = sprintf (stringOut, "%s %s = \'%s\'\n",prefix, string, name.c_str());
 
 	stringOut += len;
 }

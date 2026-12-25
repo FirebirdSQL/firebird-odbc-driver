@@ -70,18 +70,16 @@ class CParamTransactionComparator
 public:
 	static int compare(const CNodeParamTransaction *a, const CNodeParamTransaction *b) 
 	{
-		if ( a->lengthNameUnique )
-		{
-			if ( a->lengthNameUnique < b->lengthNameUnique ) return -1;
-			else if ( a->lengthNameUnique > b->lengthNameUnique ) return 1;
-			int ret = strncasecmp ( a->nameUnique, b->nameUnique, a->lengthNameUnique );
-			if ( ret )
-				return ret;
-		}
+		// The same order whichever comes first, or the search in the list misses some
+		const int ret = compareNames( a->nameTransaction, a->lengthNameTransaction, b->nameTransaction, b->lengthNameTransaction );
+		return ret ? ret : compareNames( a->nameUnique, a->lengthNameUnique, b->nameUnique, b->lengthNameUnique );
+	}
 
-	    if ( a->lengthNameTransaction < b->lengthNameTransaction ) return -1;
-	    else if ( a->lengthNameTransaction > b->lengthNameTransaction ) return 1;
-	    return strncasecmp ( a->nameTransaction, b->nameTransaction, a->lengthNameTransaction );
+	static int compareNames(const char *a, int lengthA, const char *b, int lengthB)
+	{
+		if ( lengthA != lengthB )
+			return lengthA < lengthB ? -1 : 1;
+		return strncasecmp ( a, b, lengthA );
 	}
 };
 

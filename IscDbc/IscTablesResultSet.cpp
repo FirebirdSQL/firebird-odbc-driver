@@ -51,7 +51,7 @@ IscTablesResultSet::IscTablesResultSet(IscDatabaseMetaData *metaData)
 void IscTablesResultSet::getTables(const char * catalog, const char * schemaPattern, const char * tableNamePattern, int typeCount, const char * * types)
 {
 	const char *sqlAll =  "%";
-	char sql[2048] = "";
+	char sql[8192] = "";
 	char * ptSql = sql;
 	char * pt = ptSql;
 

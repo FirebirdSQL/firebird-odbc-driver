@@ -376,7 +376,8 @@ void SupportFunctions::convertTranslator ( char *&ptIn, char *&ptOut )
 	end++; // ')'
 
 	memcpy( ptOut, " cast(", 6 ); ptOut += 6 ;
-	memcpy( ptOut, paramValue, lenValue ); ptOut += lenValue ;
+	memmove( ptOut, paramValue, lenValue ); ptOut += lenValue ;
+	lenOut = (int)strlen ( ptOut );
 
 	lenSqlFn = (int)( end - ptOut );
 // allSize : ' as ' : lentype : ') '

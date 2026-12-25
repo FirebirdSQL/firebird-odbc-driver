@@ -55,7 +55,7 @@ void IscCrossReferenceResultSet::getCrossReference (const char * primaryCatalog,
 													const char * foreignSchema, 
 													const char * foreignTable)
 {
-	char sql[4096] =
+	char sql[8192] =
 		"select cast ('' as varchar(7)) as pktable_cat,\n"	// 1
 				" cast (ptbl.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as pktable_schem,\n"		// 2
 				" cast (pidx.rdb$relation_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as pktable_name,\n"	// 3

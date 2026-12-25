@@ -199,7 +199,17 @@ bool EnvShare::findParamTransactionFromList( CNodeParamTransaction &par )
 		return false;
 
 	int node = listTransaction->Search( &par );
-	if ( node == ~0 )
+
+	// Without USING, one that was declared with it will do, too
+	for ( int n = 0; node < 0 && !par.lengthNameUnique && n < listTransaction->GetCount(); ++n )
+	{
+		const CNodeParamTransaction &other = (*listTransaction)[n];
+		if ( !CParamTransactionComparator::compareNames( par.nameTransaction, par.lengthNameTransaction,
+				other.nameTransaction, other.lengthNameTransaction ) )
+			node = n;
+	}
+
+	if ( node < 0 )
 		return false;
 
 	par = (*listTransaction)[node];
