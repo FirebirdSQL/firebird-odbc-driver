@@ -202,7 +202,6 @@ public:
 	int					currency;
 	int					cursorType;
 	int					cursorScrollable;
-	bool				asyncEnable;
 	int					rowNumber;
 	int					rowNumberParamArray;
 	bool				needDataParamArray;	// an array waits for the data of row rowNumberParamArray

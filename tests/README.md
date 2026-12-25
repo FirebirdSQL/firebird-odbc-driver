@@ -96,7 +96,7 @@ Tests of behaviour that the driver doesn't have yet are marked with `GTEST_SKIP(
 | File | What is still skipped |
 |------|-----------------------|
 | `test_null_handles.cpp` | Nearly all: calls with a null handle that reach the driver directly |
-| `test_connect_options.cpp` | `SQL_ATTR_CONNECTION_TIMEOUT`, `SQL_ATTR_ASYNC_ENABLE` |
+| `test_connect_options.cpp` | `SQL_ATTR_CONNECTION_TIMEOUT` |
 | `test_guid_and_binary.cpp` | `SQL_GUID` as a column type, and types of Firebird 4 and later in `SQLGetTypeInfo` |
 | `test_escape_sequences.cpp` | Tests that expect no support for escape sequences |
 | `test_conn_settings.cpp` | `ConnSettings` in the connection string |

@@ -329,7 +329,6 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 	statements			= NULL;
 	descriptors			= NULL;
 	userEvents			= NULL;
-	asyncEnabled		= SQL_ASYNC_ENABLE_OFF;
 	autoCommit			= true;
 	cursors				= SQL_CUR_USE_DRIVER; //Org
 	statementNumber		= 0;
@@ -469,7 +468,6 @@ SQLRETURN OdbcConnection::resetConnection()
 	transactionIsolation = SQL_TXN_READ_COMMITTED;
 	autoCommit = true;
 	accessMode = SQL_MODE_READ_WRITE;
-	asyncEnabled = SQL_ASYNC_ENABLE_OFF;
 	loginTimeout = 0;
 
 	return sqlSuccess();
@@ -550,7 +548,9 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 
 		//Added by CA
 	case SQL_ATTR_ASYNC_ENABLE:
-		asyncEnabled = (intptr_t) value;
+		// Every call waits until it is done
+		if ( (intptr_t) value != SQL_ASYNC_ENABLE_OFF )
+			return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
 		break;
 
 	case SQL_ATTR_ACCESS_MODE:
@@ -2270,7 +2270,7 @@ SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int b
 	switch (attribute)
 	{
 	case SQL_ATTR_ASYNC_ENABLE:
-		value = asyncEnabled;
+		value = SQL_ASYNC_ENABLE_OFF;
 		break;
 
 	case SQL_ATTR_ACCESS_MODE:			//   101		
