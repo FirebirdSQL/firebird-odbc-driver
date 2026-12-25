@@ -490,3 +490,80 @@ TEST_F(CancelBatchTest, CancelStopsABatch) {
     EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     CheckSets();
 }
+
+// The cancel can come at any time, also between two sets, when the server has nothing to stop
+TEST_F(CancelBatchTest, NoCancelIsLost) {
+    TempTable table(this, "ODBC_TEST_CBATCH", "ID INTEGER");
+    ReallocStmt();
+    // unixODBC's own SQLCancel is not safe while the statement is used by another thread
+    SQLHSTMT driverStmt = hStmt;
+    const CancelFunction cancel = DriverCancel(driverStmt);
+    if (!cancel) GTEST_SKIP() << "the driver's SQLCancel cannot be reached";
+    for (int i = 0; i < SETS; ++i) ids.push_back(i);
+    ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_CBATCH (ID) VALUES (?)", SQL_NTS), SQL_SUCCESS);
+    ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids.data(), 0, nullptr), SQL_SUCCESS);
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(SQLULEN)SETS, 0), SQL_SUCCESS);
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_PARAM_STATUS_PTR, (status.assign(SETS, 99), status.data()), 0), SQL_SUCCESS);
+
+    auto start = Clock::now();
+    ASSERT_EQ(SQLExecute(hStmt), SQL_SUCCESS);
+    const double full = Since(start);
+    int stored = SETS, lost = 0;
+    const int rounds = 60;
+
+    for (int i = 0; i < rounds; ++i) {
+        const double wait = full * 0.6 * i / rounds;
+        Clock::time_point cancelled;
+        start = Clock::now();
+        std::thread canceller([&] {
+            while (Since(start) < wait) std::this_thread::yield();
+            cancel(driverStmt);
+            cancelled = Clock::now();
+        });
+        const SQLRETURN ret = SQLExecute(hStmt);
+        const Clock::time_point end = Clock::now();
+        canceller.join();
+        if (ret == SQL_ERROR)
+            ASSERT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        else if (std::chrono::duration<double>(end - cancelled).count() > full / 5)
+            ++lost;     // otherwise it came too late
+        for (SQLUSMALLINT s : status) stored += s == SQL_PARAM_SUCCESS;
+    }
+    // Without the check between the sets it was every third to fifth
+    EXPECT_LE(lost, rounds / 12);
+    EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CBATCH"), stored);
+    SQLFreeStmt(other, SQL_CLOSE);
+    ReallocStmt();
+}
+
+// With autocommit: a statement that is reported as cancelled must not be committed by the next one
+TEST_F(CancelBatchTest, CancelledInsertIsNotStored) {
+    TempTable table(this, "ODBC_TEST_CBATCH", "ID INTEGER");
+    ReallocStmt();
+    // unixODBC's own SQLCancel is not safe while the statement is used by another thread
+    SQLHSTMT driverStmt = hStmt;
+    const CancelFunction cancel = DriverCancel(driverStmt);
+    if (!cancel) GTEST_SKIP() << "the driver's SQLCancel cannot be reached";
+    ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_CBATCH (ID) VALUES (1)", SQL_NTS), SQL_SUCCESS);
+    std::atomic<bool> stop(false);
+    std::thread canceller([&] {
+        while (!stop) {
+            cancel(driverStmt);
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    });
+    int stored = 0, cancelled = 0;
+    const auto start = Clock::now();
+    while (Since(start) < 2) {
+        const SQLRETURN ret = SQLExecute(hStmt);
+        ret == SQL_SUCCESS ? ++stored : ++cancelled;
+    }
+    stop = true;
+    canceller.join();
+    ASSERT_EQ(SQLExecute(hStmt), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ++stored;
+    EXPECT_GT(cancelled, 0);
+    EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CBATCH"), stored);
+    SQLFreeStmt(other, SQL_CLOSE);
+    ReallocStmt();
+}

@@ -140,6 +140,8 @@ public:
 	virtual bool isConnected();
 	virtual bool cancelOperation();
 	virtual void absorbCancel();
+	void dropCancel();
+	void checkCancelled();
 
 	// Ending a transaction and closing a cursor must not be interrupted
 	class Uninterruptible
@@ -153,9 +155,10 @@ public:
 		IscConnection * connection;
 	};
 
-	std::mutex	cancelMutex;		// guards the two members below
+	std::mutex	cancelMutex;		// guards the three members below
 	int			uninterruptible = 0;
 	bool		cancelSent = false;	// and perhaps not noticed by the server yet
+	bool		callCancelled = false;	// the call that runs now, until it ends
 	InternalStatement* createInternalStatement();
 	bool getCountInputParamFromProcedure ( const char* procedureName, int &numIn, int &numOut, bool &canSelect );
 	int buildParamProcedure ( char *& string, int numInputParam );
