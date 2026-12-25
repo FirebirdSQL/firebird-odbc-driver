@@ -127,6 +127,10 @@ public:
 	SQLRETURN sqlBindCol (int columnNumber, int targetType, SQLPOINTER targetValuePtr, SQLLEN bufferLength, SQLLEN *indPtr);
 	void rebindColumn();
 	void rebindParam(bool initAttrDataAtExec = false);
+	bool isReturnValueBound();
+	SQLRETURN updateReturnValue();
+	void resetBindings();
+	DescRecord * getInputRecord( int input );
 	void setResultSet (ResultSet *results, bool fromSystemCatalog = true);
 	void releaseResultSet();
 	void releaseStatement();
@@ -179,6 +183,9 @@ public:
 	int					numberColumns;
 	bool				registrationOutParameter;
 	bool				isRegistrationOutParameter;
+	int					outputMarkers;		// of an escape sequence for a call, see sqlPrepare()
+	std::string			returnValueCall;	// the text of {? = call ...}, else empty
+	bool				isCallOfSelectable;	// {? = call ...} of a procedure with SUSPEND
     int                 parameterNeedData;
 	bool				eof;
 	std::atomic<bool>	cancel;				// SQLCancel was called: no more rows

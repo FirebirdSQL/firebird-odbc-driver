@@ -136,9 +136,6 @@ void IscOdbcStatement::getInputParameters()
 
 int IscOdbcStatement::getNumParams()
 {
-	if ( isActiveProcedure() )
-		return inputSqlda.getColumnCount() + outputSqlda.getColumnCount();
-
 	return inputSqlda.getColumnCount();
 }
 

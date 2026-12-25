@@ -187,3 +187,125 @@ TEST_F(ValueToTextBlobTest, Rebind) {
     SQLGetData(hStmt, 1, SQL_C_CHAR, all, sizeof(all), NULL);
     EXPECT_STREQ(all, "text;42;text");
 }
+
+// ===== Empty values (#386) =====
+
+class EmptyBlobTest : public BlobTest {
+protected:
+    // Runs INSERT with one parameter and returns what the column has then
+    std::string Store(const char* column, SQLSMALLINT cType, SQLSMALLINT sqlType, SQLPOINTER value,
+                      SQLLEN ind, SQLULEN size = 100) {
+        ExecIgnoreError("DELETE FROM ODBC_TEST_BLOB");
+        ReallocStmt();
+        SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, cType, sqlType, size, 0, value, 0, &ind);
+        const std::string sql = std::string("INSERT INTO ODBC_TEST_BLOB (ID, ") + column + ") VALUES (1, ?)";
+        SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS);
+        if (rc == SQL_NEED_DATA) {
+            SQLPOINTER token = nullptr;
+            SQLParamData(hStmt, &token);
+            SQLPutData(hStmt, value, 0);
+            rc = SQLParamData(hStmt, &token);
+        }
+        if (!SQL_SUCCEEDED(rc)) return GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ReallocStmt();
+        return Read(column, 1);
+    }
+
+    std::string Read(const std::string& column, int id) {
+        const std::string sql = "SELECT CASE WHEN " + column + " IS NULL THEN 'null' ELSE "
+            "CAST(OCTET_LENGTH(" + column + ") AS VARCHAR(10)) END FROM ODBC_TEST_BLOB WHERE ID = " +
+            std::to_string(id);
+        ExecDirect(sql.c_str());
+        if (!SQL_SUCCEEDED(SQLFetch(hStmt))) return "(no row)";
+        char text[20] = {};
+        SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), NULL);
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+        return text;
+    }
+
+    SQLWCHAR empty_[4] = {}; // empty as text, as wide text and as binary
+};
+
+TEST_F(EmptyBlobTest, EmptyIsNotNull) {
+    const struct { const char* name; SQLSMALLINT cType, sqlType; } types[] = {
+        {"char", SQL_C_CHAR, SQL_LONGVARCHAR},       {"char as varchar", SQL_C_CHAR, SQL_VARCHAR},
+        {"wide", SQL_C_WCHAR, SQL_WLONGVARCHAR},     {"wide as varchar", SQL_C_WCHAR, SQL_WVARCHAR},
+        {"binary", SQL_C_BINARY, SQL_LONGVARBINARY}, {"binary as varbinary", SQL_C_BINARY, SQL_VARBINARY},
+    };
+    for (const auto& type : types)
+        for (const char* column : {"TEXT_BLOB", "BIN_BLOB"}) {
+            SCOPED_TRACE(std::string(type.name) + " to " + column);
+            EXPECT_EQ(Store(column, type.cType, type.sqlType, empty_, 0), "0");
+            EXPECT_EQ(Store(column, type.cType, type.sqlType, empty_, SQL_DATA_AT_EXEC), "0");
+            EXPECT_EQ(Store(column, type.cType, type.sqlType, empty_, SQL_NULL_DATA), "null");
+            if (type.cType != SQL_C_BINARY) {
+                EXPECT_EQ(Store(column, type.cType, type.sqlType, empty_, SQL_NTS), "0");
+            }
+        }
+}
+
+// The same statement stores a value, an empty value, NULL and a value again.
+TEST_F(EmptyBlobTest, ReusedStatement) {
+    for (const SQLSMALLINT cType : {SQL_C_CHAR, SQL_C_BINARY}) {
+        SCOPED_TRACE(cType);
+        ExecIgnoreError("DELETE FROM ODBC_TEST_BLOB");
+        ReallocStmt();
+        SQLINTEGER id = 0;
+        char value[] = "abcd";
+        SQLLEN ind = 0;
+        const char* column = cType == SQL_C_CHAR ? "TEXT_BLOB" : "BIN_BLOB";
+        const std::string sql = std::string("INSERT INTO ODBC_TEST_BLOB (ID, ") + column + ") VALUES (?, ?)";
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS)));
+        SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, NULL);
+        SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, cType,
+                         cType == SQL_C_CHAR ? SQL_LONGVARCHAR : SQL_LONGVARBINARY, 100, 0, value, 0, &ind);
+        const SQLLEN lengths[] = {4, 0, SQL_NULL_DATA, 0, 2};
+        for (const SQLLEN length : lengths) {
+            ++id;
+            ind = length;
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        }
+        ReallocStmt();
+        EXPECT_EQ(Read(column, 1), "4");
+        EXPECT_EQ(Read(column, 2), "0");
+        EXPECT_EQ(Read(column, 3), "null");
+        EXPECT_EQ(Read(column, 4), "0");
+        EXPECT_EQ(Read(column, 5), "2");
+    }
+}
+
+// An array of parameters, which is executed set by set because of the BLOB.
+TEST_F(EmptyBlobTest, ParameterArray) {
+    SQLINTEGER ids[3] = {1, 2, 3};
+    char values[3][5] = {"abcd", "", ""};
+    SQLLEN inds[3] = {4, 0, SQL_NULL_DATA};
+    SQLSetStmtAttr(hStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)3, 0);
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, ids, 0, NULL);
+    SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_LONGVARCHAR, 100, 0, values, 5, inds);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt,
+        (SQLCHAR*)"INSERT INTO ODBC_TEST_BLOB (ID, TEXT_BLOB) VALUES (?, ?)", SQL_NTS)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ReallocStmt();
+    EXPECT_EQ(Read("TEXT_BLOB", 1), "4");
+    EXPECT_EQ(Read("TEXT_BLOB", 2), "0");
+    EXPECT_EQ(Read("TEXT_BLOB", 3), "null");
+}
+
+// An empty text is no value for an array column, which stays NULL.
+TEST_F(EmptyBlobTest, ArrayColumnStaysNull) {
+    TempTable table(this, "ODBC_TEST_EARR", "ID INTEGER, A INTEGER[1:2]");
+    for (const SQLSMALLINT cType : {SQL_C_CHAR, SQL_C_WCHAR, SQL_C_BINARY}) {
+        SCOPED_TRACE(cType);
+        ReallocStmt();
+        SQLLEN ind = 0;
+        SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, cType, SQL_LONGVARCHAR, 100, 0, empty_, 0, &ind);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt,
+            (SQLCHAR*)"INSERT INTO ODBC_TEST_EARR VALUES (1, ?)", SQL_NTS))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    ReallocStmt();
+    ExecDirect("SELECT COUNT(*) FROM ODBC_TEST_EARR WHERE A IS NULL");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQLINTEGER count = 0;
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &count, 0, NULL);
+    EXPECT_EQ(count, 3);
+}
