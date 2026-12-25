@@ -1182,6 +1182,8 @@ SQLRETURN OdbcDesc::sqlSetDescField(int recNumber, int fieldId, SQLPOINTER value
 		case SQL_DESC_PARAMETER_TYPE:
 			if(headType == odtImplementationParameter)
 			{
+				if ( (SQLSMALLINT)(intptr_t)value == 8 || (SQLSMALLINT)(intptr_t)value == 16 )
+					return sqlReturn (SQL_ERROR, "HYC00", "Streamed output parameters are not supported");
 				if (record)
 					record->parameterType = (SQLSMALLINT)(intptr_t)value;
 			}

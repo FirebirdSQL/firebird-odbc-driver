@@ -1289,3 +1289,32 @@ TEST_F(WideStringHelpersTest, GetCursorNameWithoutRoomLeavesBufferIntact) {
     }
     ExpectSentinel(buffer, 0, sizeof(buffer));
 }
+
+// A program can ask a driver of ODBC 3.8 for streamed output parameters. It gives a token then,
+// not a buffer. The driver manager of unixODBC refuses this itself.
+TEST_F(StringHelpersTest, StreamedOutputParametersAreRefused)
+{
+    using BindParameter_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLUSMALLINT, SQLSMALLINT, SQLSMALLINT, SQLSMALLINT,
+                                                 SQLULEN, SQLSMALLINT, SQLPOINTER, SQLLEN, SQLLEN*);
+    auto bind = getDriverFunc<BindParameter_t>("SQLBindParameter");
+    ASSERT_NE(bind, nullptr);
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    for (int type : {8 /* SQL_PARAM_INPUT_OUTPUT_STREAM */, 16 /* SQL_PARAM_OUTPUT_STREAM */}) {
+        EXPECT_EQ(bind(stmt, 1, (SQLSMALLINT)type, SQL_C_CHAR, SQL_VARCHAR, 20, 0, (SQLPOINTER)(intptr_t)1, 0, &ind), SQL_ERROR);
+        ExpectState("HYC00");
+    }
+    EXPECT_EQ(bind(stmt, 1, 99, SQL_C_CHAR, SQL_VARCHAR, 20, 0, (SQLPOINTER)(intptr_t)1, 0, &ind), SQL_ERROR);
+    ExpectState("HY105");
+}
+
+// The driver manager takes success as a promise that the driver supports the version
+TEST_F(StringHelpersTest, OnlyKnownOdbcVersionsAreAccepted)
+{
+    using SetEnvAttr_t = SQLRETURN (SQL_API*)(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER);
+    auto set = getDriverFunc<SetEnvAttr_t>("SQLSetEnvAttr");
+    ASSERT_NE(set, nullptr);
+    for (int version : {2, 380, 3})
+        EXPECT_EQ(set(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)version, 0), SQL_SUCCESS) << version;
+    for (int version : {0, 1, 4, 381, 400, 999})
+        EXPECT_EQ(set(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)version, 0), SQL_ERROR) << version;
+}

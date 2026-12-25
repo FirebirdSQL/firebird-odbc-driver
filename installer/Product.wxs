@@ -59,7 +59,7 @@
         <RegistryValue Name="Setup"            Type="string" Value="[$(SystemDir)]FirebirdODBC.dll" />
         <RegistryValue Name="APILevel"         Type="string" Value="1" />
         <RegistryValue Name="ConnectFunctions" Type="string" Value="YYY" />
-        <RegistryValue Name="DriverODBCVer"    Type="string" Value="03.51" />
+        <RegistryValue Name="DriverODBCVer"    Type="string" Value="03.80" />
         <RegistryValue Name="FileUsage"        Type="string" Value="0" />
         <RegistryValue Name="SQLLevel"         Type="string" Value="1" />
       </RegistryKey>
@@ -97,7 +97,7 @@
         <RegistryValue Name="Setup"            Type="string" Value="[SystemFolder]FirebirdODBC.dll" />
         <RegistryValue Name="APILevel"         Type="string" Value="1" />
         <RegistryValue Name="ConnectFunctions" Type="string" Value="YYY" />
-        <RegistryValue Name="DriverODBCVer"    Type="string" Value="03.51" />
+        <RegistryValue Name="DriverODBCVer"    Type="string" Value="03.80" />
         <RegistryValue Name="FileUsage"        Type="string" Value="0" />
         <RegistryValue Name="SQLLevel"         Type="string" Value="1" />
       </RegistryKey>

@@ -97,6 +97,18 @@
 #ifndef SQL_ATTR_RESET_CONNECTION
 #define SQL_ATTR_RESET_CONNECTION	116
 #endif
+#ifndef SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE
+#define SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE	117
+#endif
+#ifndef SQL_ASYNC_DBC_FUNCTIONS
+#define SQL_ASYNC_DBC_FUNCTIONS				10023
+#endif
+#ifndef SQL_DRIVER_AWARE_POOLING_SUPPORTED
+#define SQL_DRIVER_AWARE_POOLING_SUPPORTED	10024
+#endif
+#ifndef SQL_ASYNC_NOTIFICATION
+#define SQL_ASYNC_NOTIFICATION				10025
+#endif
 #ifndef SQL_RESET_CONNECTION_YES
 #define SQL_RESET_CONNECTION_YES	1UL
 #endif
@@ -509,6 +521,11 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 		if ( (intptr_t) value != SQL_RESET_CONNECTION_YES )
 			return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
 		return resetConnection();
+
+	case SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE:
+		if ( value )
+			return sqlReturn( SQL_ERROR, "HY114", "Driver does not support connection-level asynchronous function execution" );
+		break;
 
 	case SQL_ATTR_LOGIN_TIMEOUT:
 		loginTimeout = (intptr_t) value;
@@ -1241,7 +1258,11 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 		return sqlReturn (SQL_ERROR, "08003", "Connection does not exist");
 	}
 
-	if (connection->getTransactionPending())
+	// The transaction of a lost connection is gone. Nobody could end it, so this
+	// must not keep the program from releasing the connection.
+	const bool lost = connection->getTransactionPending() && !connection->ping();
+
+	if (connection->getTransactionPending() && !lost)
 		return sqlReturn (SQL_ERROR, "25000", "Invalid transaction state");
 
 	// The next connection string is not in the character set of this connection
@@ -1258,7 +1279,8 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 
 	try
 	{
-		connection->commit();
+		if ( !lost )
+			connection->commit();
 		releaseObjects();
 		connection = NULL;
 		connected = false;

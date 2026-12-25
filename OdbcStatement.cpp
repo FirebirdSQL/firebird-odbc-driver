@@ -2322,6 +2322,22 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 	if (parameter <= 0)
 		return sqlReturn (SQL_ERROR, "S1093", "Invalid parameter number");
 
+	switch ( type )
+	{
+	case SQL_PARAM_INPUT:
+	case SQL_PARAM_OUTPUT:
+	case SQL_PARAM_INPUT_OUTPUT:
+		break;
+
+	case 8:		// SQL_PARAM_INPUT_OUTPUT_STREAM
+	case 16:	// SQL_PARAM_OUTPUT_STREAM
+		// The pointer is a token of the program here, it must not be used as a buffer
+		return sqlReturn (SQL_ERROR, "HYC00", "Streamed output parameters are not supported");
+
+	default:
+		return sqlReturn (SQL_ERROR, "HY105", "Invalid parameter type");
+	}
+
 	int parametersNeeded = parameter;
 
 	try
