@@ -178,6 +178,7 @@ public:
 	int					numberColumns;
 	bool				registrationOutParameter;
 	bool				isRegistrationOutParameter;
+	int					outputMarkers;		// of an escape sequence for a call, see sqlPrepare()
     int                 parameterNeedData;
 	bool				eof;
 	std::atomic<bool>	cancel;				// SQLCancel was called: no more rows

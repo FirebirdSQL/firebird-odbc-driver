@@ -348,3 +348,115 @@ TEST_F(PrepareTest, VarcharParamColumnSize5) {
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
     EXPECT_EQ(id, 2);
 }
+
+// ===== SQLNumParams counts the markers, not the output columns (#387) =====
+
+class NumParamsTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+        DropAll();
+        ExecDirect("CREATE TABLE ODBC_TEST_NP (ID INTEGER NOT NULL PRIMARY KEY, NAME VARCHAR(20))");
+        ReallocStmt();
+        ExecDirect("CREATE PROCEDURE ODBC_TEST_NP_SUB (A INTEGER, B INTEGER) RETURNS (S INTEGER) AS "
+                   "BEGIN S = A - B; END");
+        ReallocStmt();
+        ExecDirect("CREATE PROCEDURE ODBC_TEST_NP_SEL (A INTEGER, B INTEGER) RETURNS (S INTEGER) AS "
+                   "BEGIN S = A - B; SUSPEND; END");
+        Commit();
+        ReallocStmt();
+    }
+
+    void TearDown() override {
+        if (hStmt != SQL_NULL_HSTMT) DropAll();
+        OdbcConnectedTest::TearDown();
+    }
+
+    void DropAll() {
+        ReallocStmt();
+        SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+        for (const char* sql : {"DROP PROCEDURE ODBC_TEST_NP_SUB", "DROP PROCEDURE ODBC_TEST_NP_SEL",
+                                "DROP TABLE ODBC_TEST_NP"}) {
+            ExecIgnoreError(sql);
+            SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT);
+        }
+        ReallocStmt();
+    }
+
+    int NumParams(const char* sql) {
+        ReallocStmt();
+        SQLSMALLINT count = -1;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)sql, SQL_NTS)))
+            << sql << ": " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLNumParams(hStmt, &count)));
+        return count;
+    }
+
+    // Binds as many parameters as SQLNumParams reports, like pyodbc, and returns the
+    // first column of the first row.
+    int RunWithReportedParams(const char* sql, SQLINTEGER first, SQLINTEGER second) {
+        SQLINTEGER values[2] = {first, second};
+        const int count = NumParams(sql);
+        if (count > 2) return -1000 - count;
+        for (int i = 0; i < count; ++i)
+            SQLBindParameter(hStmt, (SQLUSMALLINT)(i + 1), SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0,
+                             &values[i], 0, NULL);
+        SQLINTEGER result = -1;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << sql << ": " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << sql << ": " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        SQLGetData(hStmt, 1, SQL_C_SLONG, &result, 0, NULL);
+        return result;
+    }
+};
+
+TEST_F(NumParamsTest, Returning) {
+    EXPECT_EQ(NumParams("INSERT INTO ODBC_TEST_NP VALUES (?, ?) RETURNING ID, NAME"), 2);
+    EXPECT_EQ(NumParams("INSERT INTO ODBC_TEST_NP VALUES (1, 'a?') RETURNING ID, NAME"), 0);
+    EXPECT_EQ(NumParams("UPDATE ODBC_TEST_NP SET NAME = NAME WHERE ID = ? RETURNING ID"), 1);
+    EXPECT_EQ(NumParams("DELETE FROM ODBC_TEST_NP WHERE ID = ? RETURNING ID, NAME"), 1);
+}
+
+TEST_F(NumParamsTest, Procedures) {
+    EXPECT_EQ(NumParams("EXECUTE PROCEDURE ODBC_TEST_NP_SUB(?, ?)"), 2);
+    EXPECT_EQ(NumParams("EXECUTE PROCEDURE ODBC_TEST_NP_SUB(?, 1)"), 1);
+    EXPECT_EQ(NumParams("{call ODBC_TEST_NP_SUB(?, ?)}"), 2);
+    EXPECT_EQ(NumParams("{call ODBC_TEST_NP_SEL(?, ?)}"), 2);
+    EXPECT_EQ(NumParams("SELECT S FROM ODBC_TEST_NP_SEL(?, ?)"), 2);
+}
+
+// Markers of output values count, although the server does not get them.
+TEST_F(NumParamsTest, OutputMarkers) {
+    EXPECT_EQ(NumParams("{call ODBC_TEST_NP_SUB(?, ?, ?)}"), 3);
+    EXPECT_EQ(NumParams("{? = call ODBC_TEST_NP_SUB(?, ?)}"), 3);
+    EXPECT_EQ(NumParams("{call ODBC_TEST_NP_SUB(?, ?, ?)} /* why? */"), 3);
+    EXPECT_EQ(NumParams("INSERT INTO ODBC_TEST_NP VALUES (?, ?) RETURNING ID"), 2);
+}
+
+TEST_F(NumParamsTest, ReportedCountRuns) {
+    EXPECT_EQ(RunWithReportedParams("EXECUTE PROCEDURE ODBC_TEST_NP_SUB(?, ?)", 10, 3), 7);
+    EXPECT_EQ(RunWithReportedParams("{call ODBC_TEST_NP_SUB(?, ?)}", 10, 3), 7);
+    EXPECT_EQ(RunWithReportedParams("{call ODBC_TEST_NP_SEL(?, ?)}", 10, 3), 7);
+    EXPECT_EQ(RunWithReportedParams("INSERT INTO ODBC_TEST_NP VALUES (?, ?) RETURNING ID", 5, 6), 5);
+    EXPECT_EQ(RunWithReportedParams("DELETE FROM ODBC_TEST_NP WHERE ID = ? RETURNING ID", 5, 0), 5);
+}
+
+// Programs that bind the output value after the inputs still get it, with and without a marker.
+TEST_F(NumParamsTest, OutputCanStillBeBound) {
+    for (const char* sql : {"EXECUTE PROCEDURE ODBC_TEST_NP_SUB(?, ?)", "{call ODBC_TEST_NP_SUB(?, ?)}",
+                            "{call ODBC_TEST_NP_SUB(?, ?, ?)}"}) {
+        SCOPED_TRACE(sql);
+        ReallocStmt();
+        SQLINTEGER a = 10, b = 3, s = -1;
+        SQLLEN ind = 0;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)sql, SQL_NTS)));
+        SQLSMALLINT type = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLDescribeParam(hStmt, 3, &type, NULL, NULL, NULL)));
+        EXPECT_EQ(type, SQL_INTEGER);
+        SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &a, 0, NULL);
+        SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &b, 0, NULL);
+        SQLBindParameter(hStmt, 3, SQL_PARAM_OUTPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &s, 0, &ind);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(s, 7);
+    }
+}
