@@ -1442,6 +1442,43 @@ int IscConnection::getNativeSql (const char * inStatementText, int textLength1,
 	return statysModify;
 }
 
+// For the text after the bracket of {d '...'}, {t '...'} or {ts '...'}: the SQL for the type
+// of the literal. NULL for other text, and if there is no such literal in the dialect.
+// Then only the brackets are removed, and the server gets a string.
+static const char * getLiteralType( const char * text, int dialect )
+{
+	const bool isTimestamp = !strncasecmp( text, "TS", 2 );
+	const bool isDate = !isTimestamp && !strncasecmp( text, "D", 1 );
+
+	if ( !isTimestamp && !isDate && strncasecmp( text, "T", 1 ) )
+		return NULL;
+
+	text += isTimestamp ? 2 : 1;
+	SKIP_WHITE( text );
+
+	if ( *text++ != '\'' )
+		return NULL;
+
+	const size_t length = strspn( text, "0123456789-:. " );
+
+	if ( !length || text[length] != '\'' )
+		return NULL;
+
+	text += length + 1;
+	SKIP_WHITE( text );
+
+	if ( *text != '}' )
+		return NULL;
+
+	if ( isTimestamp )
+		return " TIMESTAMP ";
+
+	if ( dialect < 3 )
+		return isDate ? " TIMESTAMP " : NULL;	// DATE has a time there, and there is no TIME
+
+	return isDate ? " DATE " : " TIME ";
+}
+
 // Returns 0 if the text can stay as it is. Then outStatementText is of no use.
 int IscConnection::translateNativeSql( std::string& text, char * outStatementText )
 {
@@ -1857,6 +1894,16 @@ int IscConnection::translateNativeSql( std::string& text, char * outStatementTex
 					ptIn += 2; // 'oj'
 				else if ( IS_MATCH( ptOut, "INTERVAL" ) )
 					ptIn += 8; // 'INTERVAL'
+				else if ( const char * literalType = getLiteralType( ptIn, getDatabaseDialect() ) )
+				{
+					// {d '2026-01-15'} becomes DATE '2026-01-15'
+					const size_t length = strlen( literalType );
+					ptIn = strchr( ptIn, '\'' );
+					memmove( ptOut + length, ptIn, strlen( ptIn ) + 1 );
+					memcpy( ptOut, literalType, length );
+					ptOut += length;
+					ptIn = ptOut;
+				}
 				else if ( !strncasecmp ( ptOut, "{TS", 3 ) )
 					ptIn += 2; // 'ts'
 				else if ( !strncasecmp ( ptOut, "{D", 2 ) || !strncasecmp ( ptOut, "{T", 2 ) )

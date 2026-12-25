@@ -297,3 +297,85 @@ TEST_F(EscapeSequenceTest, GetInfoConvertFunctionsCastOnly) {
     EXPECT_EQ(val, (SQLUINTEGER)SQL_FN_CVT_CAST)
         << "SQL_CONVERT_FUNCTIONS should only report CAST";
 }
+
+// ===== {d}, {t} and {ts} are values of their type, not text (#390) =====
+
+class LiteralEscapeTest : public OdbcConnectedTest {
+protected:
+    // The first column of the first row as text, or the error
+    std::string Value(const std::string& expression, const char* from = "RDB$DATABASE") {
+        ReallocStmt();
+        const std::string sql = "SELECT " + expression + " FROM " + from;
+        if (!SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS)))
+            return GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        if (!SQL_SUCCEEDED(SQLFetch(hStmt))) return "(no row)";
+        char text[100] = {};
+        SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), NULL);
+        return text;
+    }
+
+    std::string Native(const char* sql) {
+        SQLCHAR text[300] = {};
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLNativeSql(hDbc, (SQLCHAR*)sql, SQL_NTS, text, sizeof(text), NULL)));
+        return (char*)text;
+    }
+};
+
+TEST_F(LiteralEscapeTest, FunctionsOfDateAndTime) {
+    EXPECT_EQ(Value("{fn YEAR({d '2026-06-15'})}"), "2026");
+    EXPECT_EQ(Value("{fn MONTH({d '2026-06-15'})}"), "6");
+    EXPECT_EQ(Value("{fn DAYOFMONTH({d '2026-06-15'})}"), "15");
+    EXPECT_EQ(Value("{fn DAYOFWEEK({d '2026-06-15'})}"), "2");
+    EXPECT_EQ(Value("{fn DAYOFYEAR({d '2026-02-01'})}"), "32");
+    EXPECT_EQ(Value("{fn HOUR({t '13:14:15'})}"), "13");
+    EXPECT_EQ(Value("{fn MINUTE({t '13:14:15'})}"), "14");
+    EXPECT_EQ(Value("CAST({fn SECOND({t '13:14:15'})} AS INTEGER)"), "15");
+    EXPECT_EQ(Value("{fn YEAR({ts '2026-06-15 13:14:15'})}"), "2026");
+    EXPECT_EQ(Value("{fn HOUR({ts '2026-06-15 13:14:15.123'})}"), "13");
+}
+
+TEST_F(LiteralEscapeTest, TypeOfTheColumn) {
+    const struct { const char* literal; SQLSMALLINT type; } cases[] = {
+        {"{d '2026-06-15'}", SQL_TYPE_DATE}, {"{t '13:14:15'}", SQL_TYPE_TIME},
+        {"{ts '2026-06-15 13:14:15'}", SQL_TYPE_TIMESTAMP}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.literal);
+        Value(c.literal);
+        SQLSMALLINT type = 0;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLDescribeCol(hStmt, 1, NULL, 0, NULL, &type, NULL, NULL, NULL)));
+        EXPECT_EQ(type, c.type);
+    }
+    EXPECT_EQ(Value("{d '2026-06-15'} + 1"), "2026-06-16");
+}
+
+TEST_F(LiteralEscapeTest, SpellingAndPosition) {
+    EXPECT_EQ(Native("SELECT{d'2026-06-15'}FROM T"), "SELECT DATE '2026-06-15'FROM T");
+    EXPECT_EQ(Native("SELECT { D  '2026-06-15' } , {t '10:00:00'} FROM T"),
+              "SELECT  DATE '2026-06-15'  ,  TIME '10:00:00' FROM T");
+    EXPECT_EQ(Native("SELECT {TS '2026-06-15 10:00:00.5'} FROM T"), "SELECT  TIMESTAMP '2026-06-15 10:00:00.5' FROM T");
+    // In a string it is text
+    EXPECT_EQ(Value("'{d ''2026-06-15''}'"), "{d '2026-06-15'}");
+}
+
+// What is no literal of ODBC reaches the server as before, without the brackets.
+TEST_F(LiteralEscapeTest, OtherContents) {
+    EXPECT_EQ(Native("SELECT {d 'TODAY'} FROM T"), "SELECT  'TODAY' FROM T");
+    EXPECT_EQ(Native("SELECT {d ''} FROM T"), "SELECT  '' FROM T");
+    EXPECT_EQ(Native("SELECT {t ?} FROM T"), "SELECT  ? FROM T");
+}
+
+TEST_F(LiteralEscapeTest, ComparedAndStored) {
+    TempTable table(this, "ODBC_TEST_LIT", "ID INTEGER, D DATE, T TIME, TS TIMESTAMP, V VARCHAR(30)");
+    ExecDirect("INSERT INTO ODBC_TEST_LIT VALUES (1, {d '2026-06-15'}, {t '13:14:15'}, {ts '2026-06-15 13:14:15'}, {d '2026-06-15'})");
+    ReallocStmt();
+    ExecDirect("INSERT INTO ODBC_TEST_LIT VALUES (2, {ts '2026-06-15 00:00:00'}, NULL, {d '2026-06-15'}, NULL)");
+    Commit();
+    const char* T = "ODBC_TEST_LIT";
+    EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE D = {d '2026-06-15'}").c_str()), "2");
+    EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE D = {ts '2026-06-15 00:00:00'}").c_str()), "2");
+    EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE TS = {d '2026-06-15'}").c_str()), "1");
+    EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE TS BETWEEN {d '2026-06-15'} AND {ts '2026-06-15 23:59:59'}").c_str()), "2");
+    EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE T = {t '13:14:15'}").c_str()), "1");
+    EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE V = {d '2026-06-15'}").c_str()), "1");
+    EXPECT_EQ(Value("V", (std::string(T) + " WHERE ID = 1").c_str()), "2026-06-15");
+}
