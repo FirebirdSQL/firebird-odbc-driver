@@ -454,6 +454,8 @@ SQLRETURN OdbcConnection::resetConnection()
 				|| !SQL_SUCCEEDED( statement->sqlSetStmtAttr( SQL_ATTR_QUERY_TIMEOUT, 0, 0 ) ) )
 				return sqlReturn( SQL_ERROR, "HY000", "A statement could not be closed" );
 		}
+
+		connection->resetSession();
 	}
 	catch (const SQLException &ex)
 	{

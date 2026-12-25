@@ -2275,6 +2275,26 @@ void IscConnection::resetTransactions( int isolation, int optTpb )
 	rollback();
 }
 
+// Role, context variables, temporary rows and settings of the session. Firebird 3 can't do this.
+void IscConnection::resetSession()
+{
+	if ( attachment->majorFb < 4 )
+		return;
+
+	Uninterruptible protect( this );
+	ThrowStatusWrapper status( GDS->_status );
+
+	try
+	{
+		attachment->databaseHandle->execute( &status, NULL, 0, "ALTER SESSION RESET", SQL_DIALECT_CURRENT,
+											 NULL, NULL, NULL, NULL );
+	}
+	catch( const FbException& error )
+	{
+		THROW_ISC_EXCEPTION ( this, error.getStatus() );
+	}
+}
+
 JString IscConnection::getDatabaseServerName()
 {
 	if ( attachment->databaseServerName.IsEmpty() )

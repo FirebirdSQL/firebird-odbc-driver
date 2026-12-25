@@ -843,6 +843,105 @@ TEST_F(PooledConnectionTest, OptionsOfTheConnectionStringStay) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt)));
 }
 
+// What SQL statements change in the session on the server. Firebird 3 can't reset this.
+class PooledSessionTest : public PooledConnectionTest {
+protected:
+    void SetUp() override {
+        PooledConnectionTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        if (GetServerMajorVersion(hDbc) < 4) {
+            EXPECT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+            GTEST_SKIP() << "ALTER SESSION RESET needs Firebird 4";
+        }
+    }
+
+    std::string Value(const char* sql) {
+        SQLCHAR text[128] = {};
+        SQLLEN ind = 0;
+        ReallocStmt();
+        if (!Exec(hStmt, sql) || !SQL_SUCCEEDED(SQLFetch(hStmt)) ||
+            !SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind)))
+            return "error: " + GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ReallocStmt();
+        return ind == SQL_NULL_DATA ? "null" : (char*)text;
+    }
+};
+
+TEST_F(PooledSessionTest, ContextVariablesAreForgotten) {
+    const char* get = "SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE";
+    ASSERT_EQ(Value("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"), "0");
+    ASSERT_EQ(Value(get), "first");
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value(get), "null");
+}
+
+TEST_F(PooledSessionTest, TemporaryRowsAreDeleted) {
+    ExecIgnoreError("DROP TABLE POOLED_TEMPORARY");
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "CREATE GLOBAL TEMPORARY TABLE POOLED_TEMPORARY (ID INTEGER) ON COMMIT PRESERVE ROWS"));
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_TEMPORARY VALUES (1)"));
+    ASSERT_EQ(Value("SELECT COUNT(*) FROM POOLED_TEMPORARY"), "1");
+
+    EXPECT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value("SELECT COUNT(*) FROM POOLED_TEMPORARY"), "0");
+    ExecIgnoreError("DROP TABLE POOLED_TEMPORARY");
+}
+
+TEST_F(PooledSessionTest, RoleIsTheOneOfTheConnection) {
+    ExecIgnoreError("DROP ROLE POOLED_ROLE");
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "CREATE ROLE POOLED_ROLE"));
+    const std::string grant = "GRANT POOLED_ROLE TO USER \"" + Value("SELECT TRIM(CURRENT_USER) FROM RDB$DATABASE") + "\"";
+    ASSERT_TRUE(Exec(hStmt, grant.c_str())) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ReallocStmt();
+    const std::string before = Value("SELECT CURRENT_ROLE FROM RDB$DATABASE");
+    ASSERT_TRUE(Exec(hStmt, "SET ROLE POOLED_ROLE")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(Value("SELECT TRIM(CURRENT_ROLE) FROM RDB$DATABASE"), "POOLED_ROLE");
+
+    EXPECT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value("SELECT CURRENT_ROLE FROM RDB$DATABASE"), before);
+    ExecIgnoreError("DROP ROLE POOLED_ROLE");
+}
+
+TEST_F(PooledSessionTest, SettingsOfTheSessionAreDefaults) {
+    const char* zone = "SELECT RDB$GET_CONTEXT('SYSTEM', 'SESSION_TIMEZONE') FROM RDB$DATABASE";
+    const std::string before = Value(zone);
+    ASSERT_TRUE(Exec(hStmt, "SET TIME ZONE '-07:00'")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(Value(zone), "-07:00");
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(Value(zone), before);
+}
+
+// Changes of the session together with everything that the driver has open
+TEST_F(PooledSessionTest, OpenTransactionsAndCursorsDoNotPreventIt) {
+    ManualCommit();
+    ASSERT_EQ(Value("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"), "0");
+    ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)"));
+    SQLHSTMT cursor = SQL_NULL_HSTMT, local = SQL_NULL_HSTMT, prepared = SQL_NULL_HSTMT;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &cursor)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &local)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &prepared)));
+    ASSERT_TRUE(Exec(cursor, "SELECT ID FROM POOLED_CONNECTION"));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(cursor)));
+    ASSERT_TRUE(Exec(local, "SET TRANSACTION LOCAL WAIT ISOLATION LEVEL READ COMMITTED RECORD_VERSION"));
+    ASSERT_TRUE(Exec(local, "INSERT INTO POOLED_CONNECTION VALUES (20)")) << GetOdbcError(SQL_HANDLE_STMT, local);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(prepared, (SQLCHAR*)"INSERT INTO POOLED_CONNECTION VALUES (100)", SQL_NTS)));
+
+    for (int i = 0; i < 3; ++i)
+        ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+
+    EXPECT_EQ(CommittedSum(), 1);
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLExecute(prepared))) << GetOdbcError(SQL_HANDLE_STMT, prepared);
+    EXPECT_EQ(CommittedSum(), 101);
+    SQLFreeHandle(SQL_HANDLE_STMT, cursor);
+    SQLFreeHandle(SQL_HANDLE_STMT, local);
+    SQLFreeHandle(SQL_HANDLE_STMT, prepared);
+    EXPECT_EQ(Value("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "null");
+}
+
 TEST_F(PooledConnectionTest, OtherValuesAreRefused) {
     ManualCommit();
     EXPECT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)5, 0), SQL_ERROR);
@@ -913,10 +1012,14 @@ TEST_P(WindowsPoolTest, NothingIsLeftForTheNextUser) {
     const std::string first = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
     ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "");
     ASSERT_NE(Run("INSERT INTO WINDOWS_POOL VALUES (1)"), "");
+    ASSERT_EQ(Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"), "0");
+    const bool sessionReset = GetServerMajorVersion(dbc) >= 4;
     Disconnect();
 
     ASSERT_NO_FATAL_FAILURE(Connect());
     EXPECT_EQ(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE"), first) << "This is not the pooled connection";
+    if (sessionReset)
+        EXPECT_EQ(Run("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "");
     EXPECT_EQ(Run("INSERT INTO WINDOWS_POOL VALUES (2)"), "");
     EXPECT_EQ(Run("SELECT SUM(ID) FROM WINDOWS_POOL"), "2");
     Run("DROP TABLE WINDOWS_POOL");
