@@ -532,7 +532,12 @@ TEST_F(ReturnValueTest, OdbcOrder) {
             }
             EXPECT_EQ(s, 7);
             a = 20;
-            Execute();
+            if (bindFirst) {    // Windows allows SQLExecute only after SQLPrepare
+                ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)sql, SQL_NTS)))
+                    << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            } else {
+                Execute();
+            }
             EXPECT_EQ(s, 17);
             SQLSMALLINT count = 0;
             SQLNumParams(hStmt, &count);
