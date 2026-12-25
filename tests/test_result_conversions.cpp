@@ -492,6 +492,8 @@ TEST_F(TimeAsTimestampTest, GetDataAndBindCol) {
 
 TEST_F(TimeAsTimestampTest, WithTimeZone) {
     if (GetServerMajorVersion(hDbc) < 4) GTEST_SKIP() << "Firebird 4+ has time zones";
+    ExecDirect("SET TIME ZONE '+02:00'");   // the time is returned in the zone of the session
+    ReallocStmt();
     const int before = Today();
     ExecDirect("SELECT TIME '13:14:15 +02:00' FROM RDB$DATABASE");
     ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
