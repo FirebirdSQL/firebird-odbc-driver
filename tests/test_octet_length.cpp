@@ -222,6 +222,7 @@ TEST_F(OctetLengthTest, RepeatedAndArrays) {
 
 // The same for character sets where a character has two bytes
 TEST_F(OctetLengthTest, OtherMultibyteCharacterSets) {
+    if (GetServerMajorVersion(hDbc) < 4) GTEST_SKIP() << "HEX_ENCODE needs Firebird 4";
     TempTable table(this, "ODBC_TEST_OCTETS", "ID INTEGER, V VARCHAR(10) CHARACTER SET UTF8");
     const struct { const char* charset; std::string character, utf8; } cases[] = {
         {"SJIS_0208", "\x82\xA0", "E38182"}, {"GBK", "\xD6\xD0", "E4B8AD"}, {"BIG_5", "\xA4\x40", "E4B880"},
