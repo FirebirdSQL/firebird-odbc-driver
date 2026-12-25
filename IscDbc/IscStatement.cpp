@@ -654,6 +654,8 @@ bool IscStatement::execute()
 	if ( isActiveSelect() && connection->transactionInfo.autoCommit && resultSets.isEmpty() )
 		clearSelect();
 
+	connection->checkCancelled();
+
 	ThrowStatusWrapper status( connection->GDS->_status );
 	try
 	{
@@ -685,7 +687,20 @@ bool IscStatement::execute()
 
 	resultsCount		= 1;
 	resultsSequence		= 0;
-	int statementType	= getUpdateCounts();
+	int statementType	= 0;
+
+	try
+	{
+		statementType = getUpdateCounts();
+	}
+	catch ( const SQLException& )
+	{
+		// It is reported as failed, for example as cancelled. So nothing of it may stay.
+		if ( connection->transactionInfo.autoCommit )
+			connection->rollbackAuto();
+		clearSelect();
+		throw;
+	}
 
 	if ( isActiveSelect() )
 		typeStmt = stmtNone;
@@ -737,6 +752,8 @@ bool IscStatement::execute()
 
 bool IscStatement::executeProcedure()
 {
+	connection->checkCancelled();
+
 	ThrowStatusWrapper status( connection->GDS->_status );
 	try
 	{
@@ -760,7 +777,17 @@ bool IscStatement::executeProcedure()
 
 	resultsCount		= 1;
 	resultsSequence		= 0;
-	getUpdateCounts();
+
+	try
+	{
+		getUpdateCounts();
+	}
+	catch ( const SQLException& )
+	{
+		if ( connection->transactionInfo.autoCommit )
+			connection->rollbackAuto();
+		throw;
+	}
 
 	return outputSqlda.getColumnCount() > 0;
 }
@@ -1015,6 +1042,7 @@ void IscStatement::executeBatch()
 		{
 			for ( size_t set = 0; set < numberSets; ++set )
 			{
+				connection->checkCancelled();
 				statementHandle->execute( &status, transaction, use.metadata, &messages[set * messageLength], NULL, NULL );
 				try
 				{
@@ -1033,6 +1061,7 @@ void IscStatement::executeBatch()
 		}
 		else
 		{
+			connection->checkCancelled();
 			use.batch->add( &status, (unsigned)numberSets, messages.data() );
 			use.result = use.batch->execute( &status, transaction );
 

@@ -147,6 +147,8 @@ bool IscConnection::cancelOperation()
 	if ( uninterruptible )
 		return false;
 
+	callCancelled = true;
+
 	if ( databaseHandle )
 	{
 		cancelSent = true;
@@ -160,9 +162,35 @@ bool IscConnection::cancelOperation()
 	return true;
 }
 
+// The server doesn't stop anything if the cancel comes between two of its calls, for
+// example between two sets of a parameter array. So this comes before each execution.
+void IscConnection::checkCancelled()
+{
+	{
+		std::lock_guard<std::mutex> lock( cancelMutex );
+		if ( !callCancelled )
+			return;
+	}
+
+	const ISC_STATUS cancelled[] = { isc_arg_gds, isc_cancelled, isc_arg_end };
+	ThrowStatusWrapper status( GDS->_status );
+	status.setErrors( cancelled );
+	THROW_ISC_EXCEPTION( this, (&status) );
+}
+
+// The call has ended
+void IscConnection::absorbCancel()
+{
+	{
+		std::lock_guard<std::mutex> lock( cancelMutex );
+		callCancelled = false;
+	}
+	dropCancel();
+}
+
 // The server keeps a cancel that finds nothing to stop, and stops the next call
 // with it. Turning cancels off drops it.
-void IscConnection::absorbCancel()
+void IscConnection::dropCancel()
 {
 	{
 		std::lock_guard<std::mutex> lock( cancelMutex );
@@ -187,7 +215,7 @@ IscConnection::Uninterruptible::Uninterruptible( IscConnection * connect ) : con
 		std::lock_guard<std::mutex> lock( connection->cancelMutex );
 		++connection->uninterruptible;
 	}
-	connection->absorbCancel();
+	connection->dropCancel();
 }
 
 IscConnection::Uninterruptible::~Uninterruptible()
