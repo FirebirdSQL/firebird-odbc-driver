@@ -26,13 +26,21 @@ jobs:
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the tags, for the version of a dry run
+
       - name: Get version from tag
         id: get_version
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else
-            echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
+            # The version of the last tag, or the installer would refuse to replace that release
+            tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')
+            version=${tag#v}
+            echo "version=${version%%-*}-dev" >> "$GITHUB_OUTPUT"
           fi
 
   package-windows:
@@ -221,6 +229,31 @@ jobs:
           throw "ODBC driver '$driverName' still registered after uninstall"
         }
         Write-Host "PASS: Driver cleanly uninstalled"
+
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+        path: source
+        sparse-checkout: installer
+
+    # It has the same version number as every other 3.5.0 release candidate and as 3.5.0
+    - name: Upgrade from 3.5.0-rc1
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release download v3.5.0-rc1 --repo FirebirdSQL/firebird-odbc-driver `
+          --pattern '*-${{ matrix.suffix }}.msi' --dir old
+        if ($LASTEXITCODE -ne 0) { throw "3.5.0-rc1 could not be downloaded" }
+        $zip = Get-ChildItem -Path msi -Filter '*.zip' -Recurse | Select-Object -First 1
+        Expand-Archive $zip.FullName -DestinationPath new
+        $dlls = if ('${{ matrix.expect-x86 }}' -eq 'true') {
+          @{ System32 = 'new/FirebirdODBC.dll'; SysWOW64 = 'new/x86/FirebirdODBC.dll' }
+        } else {
+          @{ SysWOW64 = 'new/FirebirdODBC.dll' }
+        }
+        ./source/installer/Test-Upgrade.ps1 -OldMsi (Get-ChildItem old/*.msi).FullName `
+          -NewMsi '${{ steps.find-msi.outputs.msi_path }}' -Dlls $dlls
 
   package-unix:
     needs: [build-and-test, version]

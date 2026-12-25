@@ -36,8 +36,12 @@
     Scope="perMachine"
     Compressed="yes">
 
+    <!-- 3.5.0-rc1, 3.5.0-rc2 and 3.5.0 all have the version 3.5.0.0 here. -->
+    <!-- So the same version must be replaced as well, or both stay in the list of programs. -->
     <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
       DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
 
     <MediaTemplate EmbedCab="yes" />
 
