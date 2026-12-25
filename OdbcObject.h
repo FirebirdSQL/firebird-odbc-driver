@@ -83,7 +83,7 @@ public:
 	OdbcObject	*next;
 	// Header Fields
 	SQLINTEGER	sqlDiagCursorRowCount;			// SQL_DIAG_CURSOR_ROW_COUNT 
-	SQLCHAR *	sqlDiagDynamicFunction;			// SQL_DIAG_DYNAMIC_FUNCTION 
+	const char *	sqlDiagDynamicFunction;			// SQL_DIAG_DYNAMIC_FUNCTION
 	SQLINTEGER	sqlDiagDynamicFunctionCode;		// SQL_DIAG_DYNAMIC_FUNCTION_CODE
 	SQLINTEGER	sqlDiagNumber;					// SQL_DIAG_NUMBER 
 	SQLRETURN	sqlDiagReturnCode;				// SQL_DIAG_RETURNCODE

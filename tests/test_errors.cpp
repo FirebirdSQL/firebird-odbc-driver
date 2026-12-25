@@ -514,3 +514,98 @@ TEST_F(TruncationIndicatorTest, GetInfoZeroBufferReportsFullLength) {
     EXPECT_TRUE(ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO);
     EXPECT_GT(fullLen, 0) << "Should report the full string length even with NULL buffer";
 }
+
+// ===== Findings of odbc-crusher (#391) =====
+
+class ConformanceTest : public OdbcConnectedTest {
+protected:
+    std::string StateOf(const char* sql) {
+        ReallocStmt();
+        EXPECT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)sql, SQL_NTS), SQL_ERROR) << sql;
+        return GetSqlState(SQL_HANDLE_STMT, hStmt);
+    }
+
+    // Code and name of the executed statement
+    std::string DynamicFunction() {
+        SQLINTEGER code = -99;
+        SQLCHAR name[40] = "?";
+        SQLSMALLINT length = -1;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDiagField(SQL_HANDLE_STMT, hStmt, 0, SQL_DIAG_DYNAMIC_FUNCTION_CODE, &code, 0, NULL)));
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetDiagField(SQL_HANDLE_STMT, hStmt, 0, SQL_DIAG_DYNAMIC_FUNCTION, name, sizeof(name), &length)));
+        EXPECT_EQ(length, (SQLSMALLINT)strlen((char*)name));
+        return std::to_string(code) + " " + (char*)name;
+    }
+
+    std::string Executed(const char* sql) {
+        ReallocStmt();
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)sql, SQL_NTS)))
+            << sql << ": " << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        return DynamicFunction();
+    }
+};
+
+TEST_F(ConformanceTest, StateOfSyntaxErrors) {
+    EXPECT_EQ(StateOf("SELEC 1 FROM RDB$DATABASE"), "42000");
+    EXPECT_EQ(StateOf("SELECT FROM WHERE"), "42000");
+    EXPECT_EQ(StateOf("SELECT 1 FROM RDB$DATABASE WHERE"), "42000");
+    EXPECT_EQ(StateOf("SELECT NO_SUCH_COLUMN FROM RDB$DATABASE"), "42S22");
+    EXPECT_EQ(StateOf("UPDATE RDB$DATABASE SET NO_SUCH_COLUMN = 1"), "42S22");
+    EXPECT_EQ(StateOf("SELECT 1 FROM NO_SUCH_TABLE"), "42S02");
+}
+
+TEST_F(ConformanceTest, CloseCursorNeedsACursor) {
+    EXPECT_EQ(SQLCloseCursor(hStmt), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "24000");
+    ExecDirect("SELECT 1 FROM RDB$DATABASE");
+    EXPECT_EQ(SQLCloseCursor(hStmt), SQL_SUCCESS);
+    EXPECT_EQ(SQLCloseCursor(hStmt), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "24000");
+    EXPECT_EQ(SQLFreeStmt(hStmt, SQL_CLOSE), SQL_SUCCESS);
+
+    // Also after the last row, and for the result of a catalog function
+    ExecDirect("SELECT 1 FROM RDB$DATABASE");
+    while (SQL_SUCCEEDED(SQLFetch(hStmt))) {}
+    EXPECT_EQ(SQLCloseCursor(hStmt), SQL_SUCCESS);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetTypeInfo(hStmt, SQL_ALL_TYPES)));
+    EXPECT_EQ(SQLCloseCursor(hStmt), SQL_SUCCESS);
+}
+
+TEST_F(ConformanceTest, DynamicFunctionOfTheStatement) {
+    for (const char* sql : {"DROP VIEW ODBC_TEST_DF_V", "DROP PROCEDURE ODBC_TEST_DF_P", "DROP TABLE ODBC_TEST_DF"}) {
+        ExecIgnoreError(sql);
+        ReallocStmt();
+    }
+    EXPECT_EQ(Executed("CREATE TABLE ODBC_TEST_DF (V INTEGER)"), "77 CREATE TABLE");
+    EXPECT_EQ(Executed("CREATE INDEX ODBC_TEST_DF_I ON ODBC_TEST_DF (V)"), "-1 CREATE INDEX");
+    EXPECT_EQ(Executed("CREATE VIEW ODBC_TEST_DF_V AS SELECT V FROM ODBC_TEST_DF"), "84 CREATE VIEW");
+    EXPECT_EQ(Executed("CREATE PROCEDURE ODBC_TEST_DF_P RETURNS (R INTEGER) AS BEGIN R = 1; END"), "0 ");
+    Commit();
+    EXPECT_EQ(Executed("INSERT INTO ODBC_TEST_DF VALUES (1)"), "50 INSERT");
+    EXPECT_EQ(Executed("INSERT INTO ODBC_TEST_DF VALUES (2) RETURNING V"), "50 INSERT");
+    EXPECT_EQ(Executed("/* a */ -- b\n update ODBC_TEST_DF SET V = 3"), "82 UPDATE WHERE");
+    EXPECT_EQ(Executed("DELETE FROM ODBC_TEST_DF"), "19 DELETE WHERE");
+    EXPECT_EQ(Executed("SELECT V FROM ODBC_TEST_DF"), "85 SELECT CURSOR");
+    EXPECT_EQ(Executed("WITH A AS (SELECT V FROM ODBC_TEST_DF) SELECT * FROM A"), "85 SELECT CURSOR");
+    EXPECT_EQ(Executed("EXECUTE PROCEDURE ODBC_TEST_DF_P"), "7 CALL");
+    EXPECT_EQ(Executed("{call ODBC_TEST_DF_P}"), "7 CALL");
+    ReallocStmt();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"SELECT V FROM ODBC_TEST_DF", SQL_NTS)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt)));
+    EXPECT_EQ(DynamicFunction(), "85 SELECT CURSOR");
+    ReallocStmt();
+    Commit();
+    EXPECT_EQ(Executed("ALTER TABLE ODBC_TEST_DF ADD W INTEGER"), "4 ALTER TABLE");
+    EXPECT_EQ(Executed("DROP VIEW ODBC_TEST_DF_V"), "36 DROP VIEW");
+    EXPECT_EQ(Executed("DROP PROCEDURE ODBC_TEST_DF_P"), "0 ");
+    EXPECT_EQ(Executed("DROP TABLE ODBC_TEST_DF"), "32 DROP TABLE");
+}
+
+TEST_F(ConformanceTest, DynamicFunctionInAShortBuffer) {
+    ExecDirect("SELECT 1 FROM RDB$DATABASE");
+    SQLCHAR name[7] = {};
+    SQLSMALLINT length = 0;
+    EXPECT_EQ(SQLGetDiagField(SQL_HANDLE_STMT, hStmt, 0, SQL_DIAG_DYNAMIC_FUNCTION, name, sizeof(name), &length),
+              SQL_SUCCESS_WITH_INFO);
+    EXPECT_STREQ((char*)name, "SELECT");
+    EXPECT_EQ(length, 13);
+}

@@ -61,7 +61,7 @@ struct ListErrorLinks
 	CODE_ERR(  0,   -84 ) // 
 	CODE_ERR(  0,   -85 ) // 
 	CODE_ERR(  0,  -103 ) // 
-	CODE_ERR(  0,  -104 ) // 
+	CODE_ERR( 53,  -104 ) // 42000 :: Syntax error
 	CODE_ERR(  0,  -105 ) // 
 	CODE_ERR(  0,  -150 ) // 
 	CODE_ERR(  0,  -151 ) // 
@@ -75,7 +75,7 @@ struct ListErrorLinks
 	CODE_ERR(  0,  -203 ) // 
 	CODE_ERR( 55,  -204 ) // 42S02 :: isc_dsql_relation_err
 	CODE_ERR(  0,  -205 ) // 
-	CODE_ERR(  0,  -206 ) // 
+	CODE_ERR( 59,  -206 ) // 42S22 :: Column unknown
 	CODE_ERR(  0,  -208 ) // 
 	CODE_ERR(  0,  -219 ) // 
 	CODE_ERR(  0,  -230 ) // 
