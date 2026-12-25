@@ -210,7 +210,6 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	cursorName.Format ("SQL_CUR%d", statementNumber);
 	setPreCursorName = false;
 	cursorScrollable = SQL_NONSCROLLABLE;
-	asyncEnable = false;
 	enableAutoIPD = SQL_TRUE;
 	useBookmarks = SQL_UB_OFF;
 	cursorSensitivity = SQL_INSENSITIVE;
@@ -4202,8 +4201,10 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 			break;
 
 		case SQL_ATTR_ASYNC_ENABLE:			// 4
-			asyncEnable = (intptr_t) ptr == SQL_ASYNC_ENABLE_ON;
 			TRACE02(SQL_ATTR_ASYNC_ENABLE,(intptr_t) ptr);
+			// Every call waits until it is done
+			if ( (intptr_t) ptr != SQL_ASYNC_ENABLE_OFF )
+				return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
 			break;
 
 		case SQL_ATTR_MAX_ROWS:					// SQL_MAX_ROWS 1

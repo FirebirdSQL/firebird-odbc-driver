@@ -346,7 +346,6 @@ TEST_F(ConnectionTimeoutTest, ConnectionTimeoutDefaultIsZero) {
 class AsyncEnableTest : public OdbcConnectedTest {};
 
 TEST_F(AsyncEnableTest, ConnectionLevelRejectsAsyncOn) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-4): SQL_ATTR_ASYNC_ENABLE support";
     // Setting SQL_ASYNC_ENABLE_ON should fail with HYC00
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_ASYNC_ENABLE,
         (SQLPOINTER)SQL_ASYNC_ENABLE_ON, SQL_IS_UINTEGER);
@@ -371,7 +370,6 @@ TEST_F(AsyncEnableTest, ConnectionLevelGetReturnsOff) {
 }
 
 TEST_F(AsyncEnableTest, StatementLevelRejectsAsyncOn) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-4): SQL_ATTR_ASYNC_ENABLE support";
     // Setting SQL_ASYNC_ENABLE_ON on statement should fail with HYC00
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_ASYNC_ENABLE,
         (SQLPOINTER)SQL_ASYNC_ENABLE_ON, SQL_IS_UINTEGER);
@@ -393,7 +391,6 @@ TEST_F(AsyncEnableTest, StatementLevelGetReturnsOff) {
 class AsyncModeTest : public OdbcConnectedTest {};
 
 TEST_F(AsyncModeTest, ReportsAsyncModeNone) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-4): SQL_ASYNC_MODE info support";
     SQLUINTEGER asyncMode = 0;
     SQLSMALLINT actualLen = 0;
     SQLRETURN ret = SQLGetInfo(hDbc, SQL_ASYNC_MODE, &asyncMode, sizeof(asyncMode), &actualLen);

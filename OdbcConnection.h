@@ -147,7 +147,6 @@ public:
 	bool		sensitiveIdentifier;
 	bool		autoQuotedIdentifier;
 	bool		dialect3;
-	SQLUINTEGER	asyncEnabled;
 	bool		autoCommit;
 	int			accessMode;
 	int			transactionIsolation;
