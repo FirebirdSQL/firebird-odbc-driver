@@ -19,6 +19,13 @@ permissions:
 jobs:
   build-and-test:
     uses: ./.github/workflows/build-and-test.yml
+    with:
+      platforms: others
+
+  build-and-test-macos:
+    uses: ./.github/workflows/build-and-test.yml
+    with:
+      platforms: macos
 
   version:
     runs-on: ubuntu-latest
@@ -255,7 +262,7 @@ jobs:
         ./source/installer/Test-Upgrade.ps1 -OldMsi (Get-ChildItem old/*.msi).FullName `
           -NewMsi '${{ steps.find-msi.outputs.msi_path }}' -Dlls $dlls
 
-  package-unix:
+  package-linux:
     needs: [build-and-test, version]
     timeout-minutes: 15
     runs-on: ubuntu-latest
@@ -269,14 +276,8 @@ jobs:
           - artifact: linux-arm64-binaries
             suffix: linux-arm64
             library: libOdbcFb.so
-          - artifact: macos-arm64-binaries
-            suffix: macos-arm64
-            library: libOdbcFb.dylib
-          - artifact: macos-x64-binaries
-            suffix: macos-x64
-            library: libOdbcFb.dylib
 
-    steps:
+    steps: &package-steps
     - uses: actions/checkout@v7
       with:
         persist-credentials: false
@@ -316,20 +317,37 @@ jobs:
         if-no-files-found: error
         path: firebird-odbc-driver-*.tar.gz
 
-  # Runs last, so a release is only published once every package has been built
-  # and the installers have been tested.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, package-windows, package-unix, test-installer]
+  package-macos:
+    needs: [build-and-test-macos, version]
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        include:
+          - artifact: macos-arm64-binaries
+            suffix: macos-arm64
+            library: libOdbcFb.dylib
+          - artifact: macos-x64-binaries
+            suffix: macos-x64
+            library: libOdbcFb.dylib
+
+    steps: *package-steps
+
+  # A pre-release (v1.2.3-rc1) is published when the packages for Windows and Linux
+  # have been built and the installers have been tested. It doesn't wait for macOS.
+  pre-release:
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')
+    needs: [version, package-windows, package-linux, test-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-    steps:
+    steps: &release-steps
       - name: Download packages
         uses: actions/download-artifact@v8
         with:
-          pattern: package-*
+          pattern: ${{ github.job == 'pre-release' && 'package-[wl]*' || contains(github.ref_name, '-') && 'package-macos-*' || 'package-*' }}
           merge-multiple: true
           path: packages
 
@@ -342,7 +360,7 @@ jobs:
         run: |
           ls -l packages
           if gh release view "$TAG" > /dev/null 2>&1; then
-            # Retriggered for an existing release: replace its packages.
+            # Packages for macOS, or retriggered: add or replace them.
             gh release upload "$TAG" packages/* --clobber
           else
             args=()
@@ -352,3 +370,21 @@ jobs:
             gh release create "$TAG" packages/* --verify-tag --generate-notes \
               --title "Firebird ODBC Driver v$VERSION" "${args[@]}"
           fi
+
+  # Any other release is published here, once every package has been built and tested.
+  # A pre-release gets its packages for macOS.
+  release:
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v')
+      && needs.version.result == 'success'
+      && needs.package-windows.result == 'success'
+      && needs.package-linux.result == 'success'
+      && needs.package-macos.result == 'success'
+      && needs.test-installer.result == 'success'
+      && needs.pre-release.result == (contains(github.ref_name, '-') && 'success' || 'skipped')
+    needs: [version, package-windows, package-linux, package-macos, test-installer, pre-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps: *release-steps
