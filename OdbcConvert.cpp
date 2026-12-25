@@ -3300,6 +3300,12 @@ int OdbcConvert::convBlobToStringW( DescRecord * from, DescRecord * to )
 	return ret;
 }
 
+// An empty value is an empty BLOB. Arrays have no empty value, they stay NULL.
+static bool isEmptyBlobValue( const DescRecord * to, int length )
+{
+	return length == 0 && to->dataBlobPtr && !to->dataBlobPtr->isArray();
+}
+
 int OdbcConvert::convBinaryToBlob(DescRecord * from, DescRecord * to)
 {
 	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
@@ -3318,7 +3324,7 @@ int OdbcConvert::convBinaryToBlob(DescRecord * from, DescRecord * to)
 
 	len = MIN( len, (int)MAX(0, (int)to->length));
 
-	if( len > 0 )
+	if ( len > 0 || isEmptyBlobValue( to, len ) )
 	{
 		Blob *& blob = to->dataBlobPtr;
 		
@@ -3331,7 +3337,8 @@ int OdbcConvert::convBinaryToBlob(DescRecord * from, DescRecord * to)
 		else
 		{
 			blob->directCreateBlob( pointerTo );
-			blob->directWriteBlob( pointerFrom, len );
+			if ( len > 0 )
+				blob->directWriteBlob( pointerFrom, len );
 			blob->directCloseBlob();
 		}
 	}
@@ -3594,7 +3601,7 @@ int OdbcConvert::convStringToBlob(DescRecord * from, DescRecord * to)
 
 	len = MIN( len, (int)MAX(0, (int)to->length));
 
-	if( len > 0 )
+	if ( len > 0 || isEmptyBlobValue( to, len ) )
 		to->dataBlobPtr->writeStringHexToBlob(pointerTo, pointerFrom, len);
 	else		
 		setIndicatorPtr(indicatorTo, SQL_NULL_DATA, to);
@@ -3622,7 +3629,7 @@ int OdbcConvert::convStringWToBlob(DescRecord * from, DescRecord * to)
 	if ( lossy )
 		return postCharacterError();
 
-	if ( bytes > 0 )
+	if ( bytes > 0 || isEmptyBlobValue( to, bytes ) )
 		to->dataBlobPtr->writeStringHexToBlob( pointerTo, text.data(), bytes );
 	else
 		setIndicatorPtr( indicatorTo, SQL_NULL_DATA, to );
