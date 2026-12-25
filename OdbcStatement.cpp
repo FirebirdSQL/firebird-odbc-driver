@@ -203,6 +203,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	needDataParamArray = false;
 	registrationOutParameter = false;
 	isRegistrationOutParameter = false;
+	outputMarkers = 0;
 	isResultSetFromSystemCatalog = false;
 	isFetchStaticCursor = false;
 	currency = SQL_CONCUR_READ_ONLY;
@@ -506,12 +507,46 @@ SQLRETURN OdbcStatement::sqlColumnPrivileges(SQLCHAR * catalog, int catLength,
 	return sqlSuccess();
 }
 
+// The number of ? in the text, without those in quotes and comments
+static int countMarkers( const char * text )
+{
+	int count = 0;
+
+	while ( *text )
+	{
+		const char *end = NULL;
+
+		if ( *text == '\'' || *text == '"' )
+			end = strchr( text + 1, *text );
+		else if ( text[0] == '-' && text[1] == '-' )
+			end = strchr( text, '\n' );
+		else if ( text[0] == '/' && text[1] == '*' )
+		{
+			if ( (end = strstr( text + 2, "*/" )) != NULL )
+				++end;
+		}
+		else
+		{
+			count += *text++ == '?';
+			continue;
+		}
+
+		if ( !end )
+			break;
+
+		text = end + 1;
+	}
+
+	return count;
+}
+
 SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 {
 	ServerCall call( this );
 	clearErrors();
 	releaseStatement();
 	int retNativeSQL = 0;
+	outputMarkers = 0;
 	JString temp, tempNative;
 	const char *string = (const char*) sql;
 
@@ -541,7 +576,11 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 			if ( retNativeSQL > 0 )
 			{
 				retNativeSQL = 0;
+				// Markers for output values are not in the text for the server:
+				// {call P(?, ?, ?)} becomes "execute procedure P(?, ?)"
+				outputMarkers = countMarkers( string );
 				string = tempNative;
+				outputMarkers = MAX( 0, outputMarkers - countMarkers( string ) );
 			}
 		}
 
@@ -1917,7 +1956,12 @@ SQLRETURN OdbcStatement::sqlNumParams(SWORD * params)
 		try
 		{
 			if( params )
+			{
 				*params = statement->getNumParams();
+
+				if ( statement->isActiveProcedure() )
+					*params += outputMarkers;
+			}
 		}
 		catch (const SQLException &ex)
 		{
