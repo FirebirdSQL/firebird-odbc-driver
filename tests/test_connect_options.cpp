@@ -524,11 +524,19 @@ TEST_F(QueryTimeoutTest, ZeroTimeoutDoesNotCancel) {
 
 // ===== SQL_ATTR_RESET_CONNECTION tests =====
 
-class ConnectionResetTest : public OdbcConnectedTest {};
+class ConnectionResetTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+#ifdef _WIN32
+        GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION. "
+                        "See WindowsPoolTest.";
+#endif
+        OdbcConnectedTest::SetUp();
+    }
+};
 
 // After reset, autocommit should be ON
 TEST_F(ConnectionResetTest, ResetRestoresAutocommit) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_ATTR_RESET_CONNECTION support";
     // Turn off autocommit
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT,
                                       (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0);
@@ -547,9 +555,12 @@ TEST_F(ConnectionResetTest, ResetRestoresAutocommit) {
         << "Autocommit should be ON after reset";
 }
 
-// After reset, transaction isolation should be default (0)
+// After reset, transaction isolation should be the default
 TEST_F(ConnectionResetTest, ResetRestoresTransactionIsolation) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_ATTR_RESET_CONNECTION support";
+    SQLUINTEGER initial = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetConnectAttr(hDbc, SQL_ATTR_TXN_ISOLATION, &initial, 0, nullptr)));
+    ASSERT_NE(initial, (SQLUINTEGER)SQL_TXN_SERIALIZABLE);
+
     // Set transaction isolation
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_TXN_ISOLATION,
                                       (SQLPOINTER)SQL_TXN_SERIALIZABLE, 0);
@@ -564,13 +575,12 @@ TEST_F(ConnectionResetTest, ResetRestoresTransactionIsolation) {
     SQLUINTEGER iso = SQL_TXN_SERIALIZABLE;
     ret = SQLGetConnectAttr(hDbc, SQL_ATTR_TXN_ISOLATION, &iso, 0, nullptr);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    EXPECT_EQ(iso, 0u)
-        << "Transaction isolation should be 0 (default) after reset";
+    EXPECT_EQ(iso, initial)
+        << "Transaction isolation should be the default after reset";
 }
 
 // Uncommitted data should be rolled back on reset
 TEST_F(ConnectionResetTest, ResetRollsBackPendingTransaction) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_ATTR_RESET_CONNECTION support";
     // Turn off autocommit so we can control transactions
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT,
                                       (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0);
@@ -624,9 +634,6 @@ TEST_F(ConnectionResetTest, ResetRollsBackPendingTransaction) {
 
 // Connection should be reusable after reset
 TEST_F(ConnectionResetTest, ConnectionReusableAfterReset) {
-#ifdef _WIN32
-    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
-#endif
     // Reset
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION,
                                       (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0);
@@ -649,9 +656,6 @@ TEST_F(ConnectionResetTest, ConnectionReusableAfterReset) {
 
 // Open cursor should be closed after reset
 TEST_F(ConnectionResetTest, ResetClosesOpenCursors) {
-#ifdef _WIN32
-    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
-#endif
     // Open a cursor
     SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -679,7 +683,6 @@ TEST_F(ConnectionResetTest, ResetClosesOpenCursors) {
 
 // Reset should restore query timeout on child statements to 0
 TEST_F(ConnectionResetTest, ResetResetsQueryTimeout) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_ATTR_RESET_CONNECTION support";
     // Set a non-default timeout
     SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)30, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
@@ -702,6 +705,225 @@ TEST_F(ConnectionResetTest, ResetResetsQueryTimeout) {
     EXPECT_EQ(timeout, 0u)
         << "Query timeout should be 0 after connection reset";
 }
+
+// What one user of a pooled connection leaves behind must not reach the next one
+class PooledConnectionTest : public ConnectionResetTest {
+protected:
+    void SetUp() override {
+        ConnectionResetTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        ExecIgnoreError("DROP TABLE POOLED_CONNECTION");
+        ReallocStmt();
+        ASSERT_TRUE(Exec(hStmt, "CREATE TABLE POOLED_CONNECTION (ID INTEGER)"));
+        ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (1)"));
+        ReallocStmt();
+    }
+
+    void TearDown() override {
+        if (hDbc != SQL_NULL_HDBC && hStmt != SQL_NULL_HSTMT) {
+            SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+            SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0);
+            ReallocStmt();
+            ExecIgnoreError("DROP TABLE POOLED_CONNECTION");
+        }
+        OdbcConnectedTest::TearDown();
+    }
+
+    static bool Exec(SQLHSTMT stmt, const char* sql) {
+        return SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)sql, SQL_NTS));
+    }
+
+    SQLRETURN Reset() {
+        return SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0);
+    }
+
+    void ManualCommit() {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT,
+                                                    (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0)));
+    }
+
+    // Sum of the table, as another connection sees it
+    int CommittedSum() {
+        SQLHDBC dbc = SQL_NULL_HDBC;
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        SQLINTEGER sum = -1;
+        SQLLEN ind = 0;
+        SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &dbc);
+        if (SQL_SUCCEEDED(SQLDriverConnect(dbc, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
+                                           NULL, 0, NULL, SQL_DRIVER_NOPROMPT))) {
+            SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt);
+            if (Exec(stmt, "SELECT SUM(ID) FROM POOLED_CONNECTION") && SQL_SUCCEEDED(SQLFetch(stmt)))
+                SQLGetData(stmt, 1, SQL_C_SLONG, &sum, 0, &ind);
+            SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+            SQLDisconnect(dbc);
+        }
+        SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+        return sum;
+    }
+};
+
+TEST_F(PooledConnectionTest, ChangesWithOpenCursorsAreRolledBack) {
+    ManualCommit();
+    ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)"));
+    ReallocStmt();
+    ASSERT_TRUE(Exec(hStmt, "SELECT ID FROM POOLED_CONNECTION"));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQLHSTMT second = SQL_NULL_HSTMT;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &second)));
+    ASSERT_TRUE(Exec(second, "SELECT ID FROM POOLED_CONNECTION"));
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_FALSE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    EXPECT_FALSE(SQL_SUCCEEDED(SQLFetch(second)));
+    EXPECT_EQ(CommittedSum(), 1);
+
+    // Both statements and autocommit work. The driver manager has to know too that the cursors are closed.
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    SQLFreeStmt(second, SQL_CLOSE);
+    EXPECT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (100)")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_TRUE(Exec(second, "INSERT INTO POOLED_CONNECTION VALUES (1000)")) << GetOdbcError(SQL_HANDLE_STMT, second);
+    EXPECT_EQ(CommittedSum(), 1101);
+    SQLFreeHandle(SQL_HANDLE_STMT, second);
+}
+
+TEST_F(PooledConnectionTest, LocalTransactionIsRolledBack) {
+    ManualCommit();
+    ASSERT_TRUE(Exec(hStmt, "SET TRANSACTION LOCAL WAIT ISOLATION LEVEL READ COMMITTED RECORD_VERSION"))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_EQ(CommittedSum(), 1);
+    EXPECT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (100)")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(CommittedSum(), 101);
+}
+
+TEST_F(PooledConnectionTest, SetTransactionIsForgotten) {
+    ASSERT_TRUE(Exec(hStmt, "SET TRANSACTION READ ONLY")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ReallocStmt();
+    ASSERT_FALSE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)"));
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    ReallocStmt();
+    EXPECT_TRUE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (100)")) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(CommittedSum(), 101);
+}
+
+TEST_F(PooledConnectionTest, PreparedStatementStillWorks) {
+    ManualCommit();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO POOLED_CONNECTION VALUES (?)", SQL_NTS)));
+    SQLINTEGER value = 10;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0,
+                                               &value, 0, NULL)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt)));
+
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    value = 100;
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLExecute(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(CommittedSum(), 101);
+}
+
+TEST_F(PooledConnectionTest, OptionsOfTheConnectionStringStay) {
+    SQLDisconnect(hDbc);        // frees the statement too
+    hStmt = SQL_NULL_HSTMT;
+    const std::string connection = GetConnectionString() + ";READONLY=Y";
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(hDbc, NULL, (SQLCHAR*)connection.c_str(), SQL_NTS,
+                                               NULL, 0, NULL, SQL_DRIVER_NOPROMPT)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt)));
+    ASSERT_FALSE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)"));
+    ASSERT_TRUE(SQL_SUCCEEDED(Reset())) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_FALSE(Exec(hStmt, "INSERT INTO POOLED_CONNECTION VALUES (10)"));
+
+    SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+    hStmt = SQL_NULL_HSTMT;
+    SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+    SQLDisconnect(hDbc);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(hDbc, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
+                                               NULL, 0, NULL, SQL_DRIVER_NOPROMPT)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt)));
+}
+
+TEST_F(PooledConnectionTest, OtherValuesAreRefused) {
+    ManualCommit();
+    EXPECT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)5, 0), SQL_ERROR);
+    SQLUINTEGER autocommit = SQL_AUTOCOMMIT_ON;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, &autocommit, 0, nullptr)));
+    EXPECT_EQ(autocommit, (SQLUINTEGER)SQL_AUTOCOMMIT_OFF);
+}
+
+#ifdef _WIN32
+// The same through the connection pool of Windows. The parameter is the ODBC version of the program.
+class WindowsPoolTest : public ::testing::TestWithParam<int> {
+protected:
+    SQLHENV env = SQL_NULL_HENV;
+    SQLHDBC dbc = SQL_NULL_HDBC;
+
+    void SetUp() override {
+        if (GetConnectionString().empty()) GTEST_SKIP() << "FIREBIRD_ODBC_CONNECTION not set";
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLSetEnvAttr(SQL_NULL_HANDLE, SQL_ATTR_CONNECTION_POOLING,
+                                                (SQLPOINTER)SQL_CP_ONE_PER_HENV, SQL_IS_UINTEGER)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &env)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLSetEnvAttr(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)GetParam(), 0)));
+    }
+
+    void TearDown() override {
+        if (dbc != SQL_NULL_HDBC) Disconnect();
+        if (env != SQL_NULL_HENV) SQLFreeHandle(SQL_HANDLE_ENV, env);
+        SQLSetEnvAttr(SQL_NULL_HANDLE, SQL_ATTR_CONNECTION_POOLING, (SQLPOINTER)SQL_CP_OFF, SQL_IS_UINTEGER);
+    }
+
+    void Connect() {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, env, &dbc)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(dbc, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
+                                                   NULL, 0, NULL, SQL_DRIVER_NOPROMPT)))
+            << GetOdbcError(SQL_HANDLE_DBC, dbc);
+    }
+
+    void Disconnect() {
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLDisconnect(dbc))) << GetOdbcError(SQL_HANDLE_DBC, dbc);
+        SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+        dbc = SQL_NULL_HDBC;
+    }
+
+    // The first column of the first row, or an error
+    std::string Run(const char* sql) {
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt);
+        std::string result;
+        if (!SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)sql, SQL_NTS))) {
+            result = "error: " + GetOdbcError(SQL_HANDLE_STMT, stmt);
+        } else {
+            SQLSMALLINT columns = 0;
+            SQLNumResultCols(stmt, &columns);
+            char text[64] = "";
+            SQLLEN ind = 0;
+            if (columns && SQL_SUCCEEDED(SQLFetch(stmt)))
+                SQLGetData(stmt, 1, SQL_C_CHAR, text, sizeof(text), &ind);
+            result = text;
+        }
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        return result;
+    }
+};
+
+TEST_P(WindowsPoolTest, NothingIsLeftForTheNextUser) {
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    Run("DROP TABLE WINDOWS_POOL");
+    ASSERT_EQ(Run("CREATE TABLE WINDOWS_POOL (ID INTEGER)"), "");
+    const std::string first = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+    ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "");
+    ASSERT_NE(Run("INSERT INTO WINDOWS_POOL VALUES (1)"), "");
+    Disconnect();
+
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    EXPECT_EQ(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE"), first) << "This is not the pooled connection";
+    EXPECT_EQ(Run("INSERT INTO WINDOWS_POOL VALUES (2)"), "");
+    EXPECT_EQ(Run("SELECT SUM(ID) FROM WINDOWS_POOL"), "2");
+    Run("DROP TABLE WINDOWS_POOL");
+}
+
+INSTANTIATE_TEST_SUITE_P(OdbcVersions, WindowsPoolTest, ::testing::Values((int)SQL_OV_ODBC3, 380));
+#endif
 
 // ===== Negative SQLDriverConnect tests =====
 //

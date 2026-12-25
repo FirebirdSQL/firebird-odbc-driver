@@ -94,6 +94,25 @@
 #include "ConnectDialog.h"
 #include "SecurityPassword.h"
 
+#ifndef SQL_ATTR_RESET_CONNECTION
+#define SQL_ATTR_RESET_CONNECTION	116
+#endif
+#ifndef SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE
+#define SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE	117
+#endif
+#ifndef SQL_ASYNC_DBC_FUNCTIONS
+#define SQL_ASYNC_DBC_FUNCTIONS				10023
+#endif
+#ifndef SQL_DRIVER_AWARE_POOLING_SUPPORTED
+#define SQL_DRIVER_AWARE_POOLING_SUPPORTED	10024
+#endif
+#ifndef SQL_ASYNC_NOTIFICATION
+#define SQL_ASYNC_NOTIFICATION				10025
+#endif
+#ifndef SQL_RESET_CONNECTION_YES
+#define SQL_RESET_CONNECTION_YES	1UL
+#endif
+
 #define SQL_FBGETPAGEDB			180
 #define SQL_FBGETWALDB			181
 #define SQL_FBGETSTATINFODB		182
@@ -101,7 +120,7 @@
 #define BUILD_ODBC_VER(zero1,major,zero2,minor,zero3,build) zero1 #major "." zero2 #minor "." zero3 #build
 #define STR_BUILD_ODBC_VER(zero1,major,zero2,minor,zero3,build) BUILD_ODBC_VER( zero1, major, zero2, minor, zero3, build )
 
-#define ODBC_DRIVER_VERSION	"03.51"		// must be ##.##, the driver manager of Windows has no room for more
+#define ODBC_DRIVER_VERSION	"03.80"		// must be ##.##, the driver manager of Windows has no room for more
 #define ODBC_VERSION_NUMBER	STR_BUILD_ODBC_VER( ZERO_MAJOR, MAJOR_VERSION, ZERO_MINOR, MINOR_VERSION, ZERO_BUILDNUM, BUILDNUM_VERSION )
 
 namespace OdbcJdbcLibrary {
@@ -409,6 +428,53 @@ OdbcObjectType OdbcConnection::getType()
 	return odbcTypeConnection;
 }
 
+// For connection pools: the next user of the connection must not get anything of the last one.
+// If this fails, the pool closes the connection.
+SQLRETURN OdbcConnection::resetConnection()
+{
+	if ( !connection )
+		return sqlReturn( SQL_ERROR, "08003", "Connection does not exist" );
+
+#ifdef _WINDOWS
+#if _MSC_VER > 1000
+	// The coordinator decides whether this is committed
+	if ( enlistConnect )
+		return sqlReturn( SQL_ERROR, "25000", "The connection takes part in a distributed transaction" );
+#endif // _MSC_VER > 1000
+#endif // _WINDOWS
+
+	try
+	{
+		// Statements in autocommit mode commit when their cursor is closed, so this comes first
+		connection->resetTransactions( SQL_TXN_READ_COMMITTED, optTpb );
+
+		for ( OdbcStatement *statement = statements; statement; statement = (OdbcStatement*)statement->next )
+		{
+			if ( !SQL_SUCCEEDED( statement->sqlFreeStmt( SQL_CLOSE ) )
+				|| !SQL_SUCCEEDED( statement->sqlSetStmtAttr( SQL_ATTR_QUERY_TIMEOUT, 0, 0 ) ) )
+				return sqlReturn( SQL_ERROR, "HY000", "A statement could not be closed" );
+		}
+	}
+	catch (const SQLException &ex)
+	{
+		postError( "HY000", ex );
+		return SQL_ERROR;
+	}
+	catch (const std::exception &ex)
+	{
+		postError( "HY000", ex );
+		return SQL_ERROR;
+	}
+
+	transactionIsolation = SQL_TXN_READ_COMMITTED;
+	autoCommit = true;
+	accessMode = SQL_MODE_READ_WRITE;
+	asyncEnabled = SQL_ASYNC_ENABLE_OFF;
+	loginTimeout = 0;
+
+	return sqlSuccess();
+}
+
 SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER stringLength )
 {
 	clearErrors();
@@ -449,6 +515,16 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 			else
 				connection->connectionFromEnvShare();
 		}
+		break;
+
+	case SQL_ATTR_RESET_CONNECTION:
+		if ( (intptr_t) value != SQL_RESET_CONNECTION_YES )
+			return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
+		return resetConnection();
+
+	case SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE:
+		if ( value )
+			return sqlReturn( SQL_ERROR, "HY114", "Driver does not support connection-level asynchronous function execution" );
 		break;
 
 	case SQL_ATTR_LOGIN_TIMEOUT:
@@ -1182,7 +1258,11 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 		return sqlReturn (SQL_ERROR, "08003", "Connection does not exist");
 	}
 
-	if (connection->getTransactionPending())
+	// The transaction of a lost connection is gone. Nobody could end it, so this
+	// must not keep the program from releasing the connection.
+	const bool lost = connection->getTransactionPending() && !connection->ping();
+
+	if (connection->getTransactionPending() && !lost)
 		return sqlReturn (SQL_ERROR, "25000", "Invalid transaction state");
 
 	// The next connection string is not in the character set of this connection
@@ -1199,7 +1279,8 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 
 	try
 	{
-		connection->commit();
+		if ( !lost )
+			connection->commit();
 		releaseObjects();
 		connection = NULL;
 		connected = false;
