@@ -1003,7 +1003,72 @@ protected:
         SQLFreeHandle(SQL_HANDLE_STMT, stmt);
         return result;
     }
+
+    // The pool resets a connection without telling anybody about errors. This calls the driver
+    // directly, like the pool does. Empty if the reset works and the connection is alive.
+    std::string ResetWithoutThePool() {
+        SQLHDBC driverDbc = SQL_NULL_HDBC;
+        if (!SQL_SUCCEEDED(SQLGetInfo(dbc, SQL_DRIVER_HDBC, &driverDbc, sizeof(driverDbc), nullptr)))
+            return "no handle of the driver: " + GetOdbcError(SQL_HANDLE_DBC, dbc);
+        const HMODULE driver = GetModuleHandleA("FirebirdODBC.dll");
+        if (!driver) return "FirebirdODBC.dll is not loaded";
+        const auto setAttr = (decltype(&SQLSetConnectAttr))GetProcAddress(driver, "SQLSetConnectAttr");
+        const auto getAttr = (decltype(&SQLGetConnectAttr))GetProcAddress(driver, "SQLGetConnectAttr");
+        const auto getDiag = (decltype(&SQLGetDiagRec))GetProcAddress(driver, "SQLGetDiagRec");
+        if (!setAttr || !getAttr || !getDiag) return "a function of the driver is missing";
+
+        const SQLRETURN ret = setAttr(driverDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0);
+        if (!SQL_SUCCEEDED(ret)) {
+            SQLCHAR state[6] = "", text[SQL_MAX_MESSAGE_LENGTH] = "";
+            SQLINTEGER native = 0;
+            SQLSMALLINT length = 0;
+            getDiag(SQL_HANDLE_DBC, driverDbc, 1, state, &native, text, sizeof(text), &length);
+            return "the reset returned " + std::to_string(ret) + ": [" + (char*)state + "] "
+                + std::to_string(native) + " " + (char*)text;
+        }
+        SQLUINTEGER dead = SQL_CD_FALSE;
+        if (!SQL_SUCCEEDED(getAttr(driverDbc, SQL_ATTR_CONNECTION_DEAD, &dead, 0, nullptr)))
+            return "SQL_ATTR_CONNECTION_DEAD failed after the reset";
+        return dead == SQL_CD_FALSE ? "" : "the connection is dead after the reset";
+    }
+
+    // For the log if a connection is not reused: is it the driver or the pool?
+    std::string WhyNotReused(ULONGLONG disconnected) {
+        const ULONGLONG passed = GetTickCount64() - disconnected;
+        Run("SET TRANSACTION READ ONLY");
+        Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'again') FROM RDB$DATABASE");
+        const std::string reset = ResetWithoutThePool();
+        return "This is not the pooled connection. " + std::to_string(passed) + " ms after the disconnect, "
+            + std::to_string(GetTickCount64()) + " ms after the start of Windows. The same reset without the pool: "
+            + (reset.empty() ? "works" : reset);
+    }
 };
+
+// If this fails, the pool closes the connection instead of keeping it
+TEST_P(WindowsPoolTest, ResetOfTheDriverWorks) {
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    const std::string id = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+    for (int i = 0; i < 25; ++i) {
+        ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "") << "Round " << i;
+        ASSERT_EQ(Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"),
+                  i && GetServerMajorVersion(dbc) < 4 ? "1" : "0") << "Round " << i;
+        ASSERT_EQ(ResetWithoutThePool(), "") << "Round " << i;
+        ASSERT_EQ(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE"), id) << "Round " << i;
+    }
+}
+
+TEST_P(WindowsPoolTest, ConnectionIsReusedManyTimes) {
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    std::string id = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+    for (int i = 0; i < 25; ++i) {
+        Disconnect();
+        const ULONGLONG disconnected = GetTickCount64();
+        ASSERT_NO_FATAL_FAILURE(Connect());
+        const std::string next = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+        EXPECT_EQ(next, id) << "Round " << i << ". " << (next == id ? "" : WhyNotReused(disconnected));
+        id = next;
+    }
+}
 
 TEST_P(WindowsPoolTest, NothingIsLeftForTheNextUser) {
     ASSERT_NO_FATAL_FAILURE(Connect());
@@ -1015,9 +1080,12 @@ TEST_P(WindowsPoolTest, NothingIsLeftForTheNextUser) {
     ASSERT_EQ(Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE"), "0");
     const bool sessionReset = GetServerMajorVersion(dbc) >= 4;
     Disconnect();
+    const ULONGLONG disconnected = GetTickCount64();
 
     ASSERT_NO_FATAL_FAILURE(Connect());
-    EXPECT_EQ(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE"), first) << "This is not the pooled connection";
+    const std::string second = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+    if (second != first)
+        ADD_FAILURE() << "Connection " << second << " instead of " << first << ". " << WhyNotReused(disconnected);
     if (sessionReset)
         EXPECT_EQ(Run("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "");
     EXPECT_EQ(Run("INSERT INTO WINDOWS_POOL VALUES (2)"), "");
