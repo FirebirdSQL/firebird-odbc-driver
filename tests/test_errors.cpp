@@ -607,5 +607,9 @@ TEST_F(ConformanceTest, DynamicFunctionInAShortBuffer) {
     EXPECT_EQ(SQLGetDiagField(SQL_HANDLE_STMT, hStmt, 0, SQL_DIAG_DYNAMIC_FUNCTION, name, sizeof(name), &length),
               SQL_SUCCESS_WITH_INFO);
     EXPECT_STREQ((char*)name, "SELECT");
+#ifdef _WIN32
+    EXPECT_EQ(length, 26);  // the driver manager calls SQLGetDiagFieldW, and returns its length in bytes
+#else
     EXPECT_EQ(length, 13);
+#endif
 }
