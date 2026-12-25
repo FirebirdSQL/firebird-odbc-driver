@@ -204,6 +204,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	registrationOutParameter = false;
 	isRegistrationOutParameter = false;
 	outputMarkers = 0;
+	isCallOfSelectable = false;
 	isResultSetFromSystemCatalog = false;
 	isFetchStaticCursor = false;
 	currency = SQL_CONCUR_READ_ONLY;
@@ -540,6 +541,64 @@ static int countMarkers( const char * text )
 	return count;
 }
 
+static const char * skipSpaces( const char * text )
+{
+	while ( *text && isspace( (unsigned char)*text ) )
+		++text;
+	return text;
+}
+
+// {? = call P(...)}
+static bool hasReturnValue( const char * text )
+{
+	text = skipSpaces( text );
+	if ( *text != '{' )
+		return false;
+	text = skipSpaces( text + 1 );
+	return *text == '?' && *skipSpaces( text + 1 ) == '=';
+}
+
+// ODBC has the return value of {? = call P(...)} as parameter 1, followed by the inputs.
+// Programs can also bind only the inputs, or the output after them, as in other calls.
+bool OdbcStatement::isReturnValueBound()
+{
+	return !returnValueCall.empty() && applicationParamDescriptor->headCount > 0
+		&& applicationParamDescriptor->getDescRecord( 1 )->isDefined
+		&& implementationParamDescriptor->getDescRecord( 1 )->parameterType == SQL_PARAM_OUTPUT;
+}
+
+// The parameters can be bound in the other order after the statement was prepared
+SQLRETURN OdbcStatement::updateReturnValue()
+{
+	const bool isFirst = isReturnValueBound();
+
+	if ( !statement->isActive() || isFirst == implementationParamDescriptor->isReturnValueFirst )
+		return SQL_SUCCESS;
+
+	if ( isCallOfSelectable )
+	{
+		// Without the return value it is a query, see sqlPrepare()
+		std::string sql = returnValueCall;
+		return sqlPrepare( (SQLCHAR*)sql.c_str(), SQL_NTS );
+	}
+
+	implementationParamDescriptor->isReturnValueFirst = isFirst;
+	resetBindings();
+	return SQL_SUCCESS;
+}
+
+void OdbcStatement::resetBindings()
+{
+	registrationOutParameter = false;
+	listBindIn->removeAll();
+	listBindOut->removeAll();
+	applicationRowDescriptor->clearPrepared();
+	rebindColumn();
+	implementationParamDescriptor->clearPrepared();
+	implementationParamDescriptor->updateDefinedIn();
+	applicationParamDescriptor->clearPrepared();
+}
+
 SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 {
 	ServerCall call( this );
@@ -547,7 +606,11 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 	releaseStatement();
 	int retNativeSQL = 0;
 	outputMarkers = 0;
+	returnValueCall.clear();
+	isCallOfSelectable = false;
+	implementationParamDescriptor->isReturnValueFirst = false;
 	JString temp, tempNative;
+	std::string procedureText;
 	const char *string = (const char*) sql;
 
 	if (sqlLength != SQL_NTS)
@@ -579,8 +642,25 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 				// Markers for output values are not in the text for the server:
 				// {call P(?, ?, ?)} becomes "execute procedure P(?, ?)"
 				outputMarkers = countMarkers( string );
+				if ( hasReturnValue( string ) )
+					returnValueCall = string;
 				string = tempNative;
 				outputMarkers = MAX( 0, outputMarkers - countMarkers( string ) );
+
+				if ( !returnValueCall.empty() )
+				{
+					// getNativeSql() has made a query of the call if the procedure has SUSPEND.
+					// The return value is that of the first row, as with EXECUTE PROCEDURE.
+					static const char query[] = "select * from ";
+					const char *start = skipSpaces( string );
+					isCallOfSelectable = !strncmp( start, query, sizeof( query ) - 1 );
+
+					if ( isCallOfSelectable && isReturnValueBound() )
+					{
+						procedureText = std::string( "execute procedure " ) + ( start + sizeof( query ) - 1 );
+						string = procedureText.c_str();
+					}
+				}
 			}
 		}
 
@@ -617,6 +697,7 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 			applicationRowDescriptor->clearPrepared();
 			rebindColumn();
 			numberColumns = statement->getStatementMetaDataIRD()->getColumnCount();
+			implementationParamDescriptor->isReturnValueFirst = isReturnValueBound();
 			implementationParamDescriptor->updateDefinedIn();
 			applicationParamDescriptor->clearPrepared();
 			
@@ -1961,6 +2042,8 @@ SQLRETURN OdbcStatement::sqlNumParams(SWORD * params)
 
 				if ( statement->isActiveProcedure() )
 					*params += outputMarkers;
+				else if ( isReturnValueBound() )
+					++*params;
 			}
 		}
 		catch (const SQLException &ex)
@@ -2198,6 +2281,8 @@ SQLRETURN OdbcStatement::sqlExecute()
 		releaseResultSet();
 		parameterNeedData = 0;
 		updateCountParamArray = -1;
+		if ( (retcode = updateReturnValue()) != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO )
+			return retcode;
 		if ( statement->isActiveModify() && applicationParamDescriptor->headArraySize > 1
 			&& execute != &OdbcStatement::executeStatementParamArray )
 			retcode = executeStatementParamArray();
@@ -2255,16 +2340,22 @@ SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
 	return sqlSuccess();		
 }
 
+// What the program has bound for an input value of the statement
+DescRecord * OdbcStatement::getInputRecord( int input )
+{
+	return applicationParamDescriptor->getDescRecord( input + implementationParamDescriptor->isReturnValueFirst );
+}
+
 void OdbcStatement::rebindParam ( bool initAttrDataAtExec )
 {
 	int nCount = implementationParamDescriptor->metaDataIn->getColumnCount();
 	int nCountApp = applicationParamDescriptor->headCount;
 
-	for (int paramApp = 1, param = 1; param <= nCount && paramApp <= nCountApp; ++param, ++paramApp)
+	for (int paramApp = 1 + implementationParamDescriptor->isReturnValueFirst, param = 1; param <= nCount && paramApp <= nCountApp; ++param, ++paramApp)
 	{
 		DescRecord * recordApp = applicationParamDescriptor->getDescRecord ( paramApp );
 		if ( !recordApp->isPrepared && recordApp->isDefined )
-			bindInputOutputParam ( param, recordApp );
+			bindInputOutputParam ( paramApp, recordApp );
 
 		if ( initAttrDataAtExec )
 		{
@@ -2314,7 +2405,10 @@ SQLRETURN OdbcStatement::sqlDescribeParam(int parameter, SWORD * sqlType, SQLULE
 	int paramCount = ipd->metaDataIn->getColumnCount();
 	int realSqlType;
 
-	if ( statement->isActiveProcedure() && parameter > paramCount )
+	if ( isReturnValueBound() )
+		parameter = parameter == 1 ? paramCount + 1 : parameter <= paramCount + 1 ? parameter - 1 : parameter;
+
+	if ( ( statement->isActiveProcedure() || isReturnValueBound() ) && parameter > paramCount )
 	{
 		metaData = implementationParamDescriptor->metaDataOut;
 		parameter -= paramCount;
@@ -3039,8 +3133,16 @@ void OdbcStatement::bindInputOutputParam(int param, DescRecord * recordApp)
 		return;
 
 	DescRecord *record = ipd->getDescRecord ( param );
+	const int inputs = metaDataIn->getColumnCount();
 
-	if ( record->parameterType != SQL_PARAM_OUTPUT && param <= metaDataIn->getColumnCount() )
+	// From here on inputs are 1..inputs and outputs follow
+	if ( ipd->isReturnValueFirst && param <= inputs + 1 )
+		param = param == 1 ? inputs + 1 : param - 1;
+
+	if ( record->parameterType == SQL_PARAM_OUTPUT && param <= inputs )
+		throw std::runtime_error( "An input value of the statement is bound as an output parameter" );
+
+	if ( param <= inputs )
 	{
 		if ( !record->isDefined )
 		{
@@ -3075,7 +3177,7 @@ void OdbcStatement::bindInputOutputParam(int param, DescRecord * recordApp)
 //		if ( convert->isIdentity() )
 			addBindParam ( param, record, recordApp );
 	}
-	else if ( param -= metaDataIn->getColumnCount(), param <= metaDataOut->getColumnCount() )
+	else if ( param -= inputs, param <= metaDataOut->getColumnCount() )
 	{
 		ipd->defFromMetaDataOut( param, record );
 
@@ -3181,7 +3283,16 @@ bool OdbcStatement::registerOutParameter()
 		return false;
 	}
 
-	isRegistrationOutParameter = param <= nCountApp;
+	const bool isReturnValueFirst = implementationParamDescriptor->isReturnValueFirst;
+	isRegistrationOutParameter = isReturnValueFirst || param <= nCountApp;
+
+	if ( isReturnValueFirst )
+	{
+		DescRecord * recordApp = applicationParamDescriptor->getDescRecord ( 1 );
+		if ( !recordApp->isPrepared && recordApp->isDefined )
+			bindInputOutputParam ( 1, recordApp );
+		++param;
+	}
 
 	for ( ; param <= nCountApp; ++param)
 	{
@@ -3205,7 +3316,7 @@ void OdbcStatement::setDataAtExec( bool arrayColumnWiseBinding )
 
 	for ( int n = 1; n <= nInputParam; ++n )
 	{
-		DescRecord *record = applicationParamDescriptor->getDescRecord ( n );
+		DescRecord *record = getInputRecord ( n );
 		SQLLEN *length = record->indicatorPtr ? (SQLLEN*)((char*)record->indicatorPtr + bindOffset) : NULL;
 
 		record->data_at_exec = length &&
@@ -3262,7 +3373,7 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding, bool newParamS
 
 		for (int n = parameterNeedData; n <= nInputParam; ++n)
 		{
-			DescRecord *record = applicationParamDescriptor->getDescRecord (n);
+			DescRecord *record = getInputRecord (n);
 
 			if ( arrayColumnWiseBinding )
 			{
@@ -3869,7 +3980,7 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
     if (parameterNeedData-1 > implementationParamDescriptor->headCount)
 		return sqlReturn (SQL_ERROR, "HY000", "General error :: OdbcStatement::sqlParamData");
 
-	DescRecord *binding = applicationParamDescriptor->getDescRecord ( parameterNeedData );
+	DescRecord *binding = getInputRecord ( parameterNeedData );
 
 	*ptr = getParamAddress( binding );
 
@@ -3919,7 +4030,7 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 		retcode = executeParamSet();
 		
 		if ( retcode == SQL_NEED_DATA )
-			*ptr = getParamAddress( applicationParamDescriptor->getDescRecord ( parameterNeedData ) );
+			*ptr = getParamAddress( getInputRecord ( parameterNeedData ) );
 	}
 	catch (const SQLException &ex)
 	{
@@ -3967,7 +4078,7 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
     if (parameterNeedData > implementationParamDescriptor->headCount)
 		return sqlReturn (SQL_ERROR, "HY000", "General error :: OdbcStatement::sqlPutData");
 
-	DescRecord *binding = applicationParamDescriptor->getDescRecord (parameterNeedData);
+	DescRecord *binding = getInputRecord (parameterNeedData);
 
 	if ( valueSize != SQL_NULL_DATA && binding->isBlobOrArray && isStreamedType( binding->conciseType ) )
 	{

@@ -49,6 +49,7 @@ OdbcDesc::OdbcDesc(OdbcDescType type, OdbcConnection *connect)
 {
 	connection = connect;
 	metaDataIn = NULL;
+	isReturnValueFirst = false;
 	metaDataOut = NULL;
 	recordSlots = 0;
 	records = NULL;
@@ -145,7 +146,7 @@ void OdbcDesc::updateDefinedIn()
 	{
 		for (int n = 1; n <= metaDataIn->getColumnCount(); n++)
 		{
-			DescRecord * record = records[n];
+			DescRecord * record = isReturnValueFirst ? getDescRecord( n + 1 ) : records[n];
 			if ( record )
 			{
 				record->freeLocalDataPtr();
@@ -400,6 +401,9 @@ void OdbcDesc::defineImplRecord( int recNumber, DescRecord * record )
 	else if ( headType == odtImplementationParameter )
 	{
 		int countIn = metaDataIn ? metaDataIn->getColumnCount() : 0;
+
+		if ( isReturnValueFirst && recNumber <= countIn + 1 )
+			recNumber = recNumber == 1 ? countIn + 1 : recNumber - 1;
 
 		if ( recNumber <= countIn )
 			defFromMetaDataIn( recNumber, record );

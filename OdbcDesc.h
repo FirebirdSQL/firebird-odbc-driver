@@ -141,6 +141,7 @@ public:
 	DescRecord			**records;
 
 	bool				bDefined;
+	bool				isReturnValueFirst;	// parameter 1 is the first output, the inputs follow
 };
 
 inline
