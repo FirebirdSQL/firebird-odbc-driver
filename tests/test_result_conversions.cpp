@@ -4,6 +4,7 @@
 // Tests SQLGetData with various C type conversions for each Firebird SQL type.
 
 #include "test_helpers.h"
+#include <ctime>
 #include <cmath>
 #include <climits>
 #include <cstring>
@@ -444,4 +445,66 @@ TEST_F(ResultConversionsTest, SmallintToSShort) {
     SQLRETURN ret = SQLGetData(hStmt, 1, SQL_C_SSHORT, &val, 0, &ind);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
     EXPECT_EQ(val, -32000);
+}
+
+// ===== TIME read as a timestamp has the current date (#389) =====
+
+class TimeAsTimestampTest : public OdbcConnectedTest {
+protected:
+    static int Today() {
+        const time_t now = time(NULL);
+        const struct tm* local = localtime(&now);
+        return (local->tm_year + 1900) * 10000 + (local->tm_mon + 1) * 100 + local->tm_mday;
+    }
+
+    static void Check(const SQL_TIMESTAMP_STRUCT& value, int before, SQLUINTEGER fraction) {
+        const int date = value.year * 10000 + value.month * 100 + value.day;
+        EXPECT_GE(date, before);
+        EXPECT_LE(date, Today()); // another day if the test runs at midnight
+        EXPECT_EQ(value.hour, 13);
+        EXPECT_EQ(value.minute, 14);
+        EXPECT_EQ(value.second, 15);
+        EXPECT_EQ(value.fraction, fraction);
+    }
+};
+
+TEST_F(TimeAsTimestampTest, GetDataAndBindCol) {
+    for (const SQLSMALLINT type : {SQL_C_TYPE_TIMESTAMP, SQL_C_TIMESTAMP}) {
+        SCOPED_TRACE(type);
+        const int before = Today();
+        SQL_TIMESTAMP_STRUCT value = {};
+        SQLLEN ind = 0;
+        ReallocStmt();
+        ExecDirect("SELECT CAST('13:14:15.1234' AS TIME) FROM RDB$DATABASE");
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, type, &value, sizeof(value), &ind)));
+        EXPECT_EQ(ind, (SQLLEN)sizeof(value));
+        Check(value, before, 123400000);
+
+        value = {};
+        ReallocStmt();
+        SQLBindCol(hStmt, 1, type, &value, sizeof(value), &ind);
+        ExecDirect("SELECT CAST('13:14:15' AS TIME) FROM RDB$DATABASE");
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+        Check(value, before, 0);
+    }
+}
+
+TEST_F(TimeAsTimestampTest, WithTimeZone) {
+    if (GetServerMajorVersion(hDbc) < 4) GTEST_SKIP() << "Firebird 4+ has time zones";
+    const int before = Today();
+    ExecDirect("SELECT TIME '13:14:15 +02:00' FROM RDB$DATABASE");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQL_TIMESTAMP_STRUCT value = {};
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_TYPE_TIMESTAMP, &value, sizeof(value), NULL)));
+    Check(value, before, 0);
+}
+
+TEST_F(TimeAsTimestampTest, NullStaysNull) {
+    ExecDirect("SELECT CAST(NULL AS TIME) FROM RDB$DATABASE");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQL_TIMESTAMP_STRUCT value = {};
+    SQLLEN ind = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_TYPE_TIMESTAMP, &value, sizeof(value), &ind)));
+    EXPECT_EQ(ind, SQL_NULL_DATA);
 }

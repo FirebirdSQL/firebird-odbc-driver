@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <time.h>
 #include "OdbcJdbc.h"
 #include "OdbcEnv.h"
 #include "OdbcDesc.h"
@@ -2604,6 +2605,21 @@ int OdbcConvert::transferTagTimeToDateTime(DescRecord * from, DescRecord * to)
 	return SQL_SUCCESS;
 }
 
+// ODBC: a time that is read as a timestamp has the current date
+static void setCurrentDate( tagTIMESTAMP_STRUCT * stamp )
+{
+	const time_t now = time( NULL );
+	struct tm local = {};
+#ifdef _WIN32
+	localtime_s( &local, &now );
+#else
+	localtime_r( &now, &local );
+#endif
+	stamp->year = (SQLSMALLINT)( local.tm_year + 1900 );
+	stamp->month = (SQLUSMALLINT)( local.tm_mon + 1 );
+	stamp->day = (SQLUSMALLINT)local.tm_mday;
+}
+
 int OdbcConvert::convTimeToTagTimestamp(DescRecord * from, DescRecord * to)
 {
 	tagTIMESTAMP_STRUCT * tagTs = (tagTIMESTAMP_STRUCT*)getAdressBindDataTo((char*)to->dataPtr);
@@ -2614,7 +2630,7 @@ int OdbcConvert::convTimeToTagTimestamp(DescRecord * from, DescRecord * to)
 
 	int ntime = *(int*)getAdressBindDataFrom((char*)from->dataPtr);
 	decode_sql_time(ntime, tagTs->hour, tagTs->minute, tagTs->second);
-	tagTs->day = tagTs->month = tagTs->year = 0;
+	setCurrentDate( tagTs );
 	tagTs->fraction = (ntime % ISC_TIME_SECONDS_PRECISION) * STD_TIME_SECONDS_PRECISION;
 
 	if ( indicatorTo && !to->isIndicatorSqlDa )
