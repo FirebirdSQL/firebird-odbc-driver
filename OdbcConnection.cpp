@@ -85,11 +85,7 @@
 #include <string.h>
 #include "OdbcJdbc.h"
 #include "OdbcEnv.h"
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 #include "OdbcConnection.h"
-#include "OdbcError.h"
 #include <odbcinst.h>
 #include "IscDbc/Connection.h"
 #include "IscDbc/SQLException.h"
@@ -481,60 +477,8 @@ SQLRETURN OdbcConnection::resetConnection()
 	return sqlSuccess();
 }
 
-// TEMPORARY, to be removed before the merge: which calls does the pool of Windows make, how do
-// they end and how long do they take? The program must set FB_ODBC_POOL_LOG.
-class PoolLog
-{
-	typedef std::chrono::steady_clock clock;
-	OdbcConnection *connection;
-	const char *call;
-	int attribute;
-	const SQLUINTEGER *value;
-	clock::time_point start;
-	bool on;
-
-	static void write( const char *text )
-	{
-		fputs( text, stderr );
-		fflush( stderr );
-	}
-
-	static long long now()
-	{
-		return std::chrono::duration_cast<std::chrono::microseconds>( clock::now().time_since_epoch() ).count();
-	}
-
-public:
-	PoolLog( OdbcConnection *obj, const char *name, int attr = 0, const void *result = NULL )
-		: connection( obj ), call( name ), attribute( attr ), value( (const SQLUINTEGER*)result ),
-		start( clock::now() ), on( getenv( "FB_ODBC_POOL_LOG" ) != NULL )
-	{
-		if ( !on )
-			return;
-		char text[200];
-		snprintf( text, sizeof( text ), "POOL %lld %p %s %d begins\n", now(), (void*)connection, call, attribute );
-		write( text );
-	}
-
-	~PoolLog()
-	{
-		if ( !on )
-			return;
-		char text[1200], got[40] = "";
-		if ( value && attribute == SQL_ATTR_CONNECTION_DEAD )
-			snprintf( got, sizeof( got ), " value %u", (unsigned)*value );
-		const OdbcError *error = connection->errors;
-		snprintf( text, sizeof( text ), "POOL %lld %p %s %d ends after %lld us%s: %s %s\n", now(), (void*)connection,
-			call, attribute,
-			(long long)std::chrono::duration_cast<std::chrono::microseconds>( clock::now() - start ).count(),
-			got, error ? error->sqlState : "ok", error ? (const char*)error->msg : "" );
-		write( text );
-	}
-};
-
 SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER stringLength )
 {
-	PoolLog poolLog( this, "set", attribute );
 	clearErrors();
 
 	switch ( attribute )
@@ -649,7 +593,6 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 
 SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connectString, int connectStringLength, SQLCHAR * outConnectBuffer, int connectBufferLength, SQLSMALLINT * outStringLength, int driverCompletion)
 {
-	PoolLog poolLog( this, "connect" );
 	clearErrors();
 
 	if (connected)
@@ -1305,7 +1248,6 @@ SQLRETURN OdbcConnection::sqlGetFunctions(SQLUSMALLINT functionId, SQLUSMALLINT 
 
 SQLRETURN OdbcConnection::sqlDisconnect()
 {
-	PoolLog poolLog( this, "disconnect" );
 	clearErrors();
 
 	if (!connected)
@@ -2323,7 +2265,6 @@ void OdbcConnection::descriptorDeleted(OdbcDesc * descriptor)
 
 SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int bufferLength, SQLINTEGER *lengthPtr)
 {
-	PoolLog poolLog( this, "get", attribute, ptr );
 	clearErrors();
 	int value;
 	const char *string = NULL;

@@ -224,29 +224,6 @@ task test build, build-test-databases, install, {
 		@{ Database = "$TestRoot/TEST-NONE.FB50.FDB"; Charset = 'NONE';     Label = 'NONE database, NONE charset';          Filter = $otherFilter }
 	)
 
-	# TEMPORARY, to be removed before the merge: repeat the pool test with a log of the driver
-	if ($IsWindowsOS) {
-		$cfg = $testConfigs[0]
-		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
-		$env:FB_ODBC_POOL_LOG = '1'
-		$poolExe = Join-Path $BuildDir 'tests' $Configuration 'firebird_odbc_tests.exe'
-		$rounds = 0; $bad = 0
-		$watch = [Diagnostics.Stopwatch]::StartNew()
-		while ($watch.Elapsed.TotalSeconds -lt 90) {
-			$output = & $poolExe '--gtest_filter=*WindowsPoolTest.NothingIsLeftForTheNextUser*' 2>&1 | ForEach-Object { "$_" }
-			$failed = $LASTEXITCODE -ne 0
-			$rounds++
-			if ($failed) { $bad++ }
-			if ($rounds -eq 1 -or ($failed -and $bad -le 5)) {
-				print Cyan "--- Pool round $rounds, failed: $failed ---"
-				$output | ForEach-Object { Write-Host "POOLROUND $_" }
-			}
-		}
-		Write-Host "POOLSUMMARY rounds $rounds failed $bad"
-		$global:LASTEXITCODE = 0
-		Remove-Item Env:FB_ODBC_POOL_LOG
-	}
-
 	$passed = 0
 	foreach ($cfg in $testConfigs) {
 		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
