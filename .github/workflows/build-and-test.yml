@@ -9,12 +9,17 @@ on:
       - '**'
   pull_request:
   workflow_call:
+    inputs:
+      platforms:
+        description: macos, others, or nothing for all
+        type: string
+        default: ''
   workflow_dispatch:
 
 # A new push to a pull request cancels the run it supersedes. Every other run
 # gets its own group (run_id), so branch and release builds are never cancelled.
 concurrency:
-  group: build-and-test-${{ github.event.pull_request.number || github.run_id }}
+  group: build-and-test-${{ github.event.pull_request.number || github.run_id }}-${{ inputs.platforms }}
   cancel-in-progress: true
 
 permissions:
@@ -22,7 +27,8 @@ permissions:
 
 jobs:
   build-and-test:
-    name: >-
+    if: inputs.platforms != 'macos'
+    name: &name >-
       ${{ matrix.os }}${{ matrix.arch && format(' {0}', matrix.arch) }},
       Firebird ${{ matrix.firebird-version || matrix.firebird-branch }}${{ matrix.sanitizer && format(', {0}', matrix.sanitizer) }}
     timeout-minutes: 30
@@ -86,16 +92,6 @@ jobs:
           - os: ubuntu-26.04-arm
             firebird-branch: master
 
-          # ── macOS ARM64 (Apple silicon) and x64 (Intel) native ──────────────
-          - os: macos-15
-            artifact-name: macos-arm64-binaries
-            firebird-version: '5.0.4'
-          - os: macos-15-intel
-            artifact-name: macos-x64-binaries
-            firebird-version: '5.0.4'
-          - os: macos-26
-            firebird-branch: master
-
           # ── Linux x64 sanitizers (Debug, Firebird 5.0.4) ─────────────────────
           - os: ubuntu-26.04
             sanitizer: Asan
@@ -106,7 +102,7 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
-    steps:
+    steps: &steps
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # Full history for git-tag-based versioning
@@ -172,3 +168,25 @@ jobs:
           name: ${{ matrix.artifact-name }}
           if-no-files-found: error
           path: build/libOdbcFb.dylib
+
+  # Apart from the others because its runners are scarce: a pre-release doesn't wait for them
+  macos:
+    if: inputs.platforms != 'others'
+    name: *name
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ── macOS ARM64 (Apple silicon) and x64 (Intel) native ──────────────
+          - os: macos-15
+            artifact-name: macos-arm64-binaries
+            firebird-version: '5.0.4'
+          - os: macos-15-intel
+            artifact-name: macos-x64-binaries
+            firebird-version: '5.0.4'
+          - os: macos-26
+            firebird-branch: master
+
+    runs-on: ${{ matrix.os }}
+    steps: *steps
