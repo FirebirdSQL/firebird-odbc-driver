@@ -57,7 +57,7 @@ void IscTablesResultSet::getTables(const char * catalog, const char * schemaPatt
 
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)
-		addString(pt, catalog);
+		addString(pt, getLiteral( catalog ).c_str());
 	addString(pt, "' as varchar(255)) as table_cat,\n"									// 1
 					  "cast (tbl.rdb$owner_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_schem,\n"	// 2
 					  "cast (tbl.rdb$relation_name as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_name,\n"	// 3
@@ -83,7 +83,7 @@ void IscTablesResultSet::getTables(const char * catalog, const char * schemaPatt
 			*ptSql = '\0';
 			pt = ptSql;
 			addString(pt, "select cast( '");
-			addString(pt, metaData->getDSN());
+			addString(pt, getLiteral( metaData->getDSN() ).c_str());
 			addString(pt, "' as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_cat,\n"			// 1
 				    "cast (NULL as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_schem,\n"	// 2
 					"cast (NULL as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_name,\n"		// 3

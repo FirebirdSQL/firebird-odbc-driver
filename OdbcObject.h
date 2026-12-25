@@ -30,6 +30,8 @@
 #endif
 
 #include "OdbcJdbc.h"
+#include <deque>
+#include <string>
 #include "IscDbc/JString.h"
 #include "IscDbc/SQLException.h"
 
@@ -56,7 +58,7 @@ public:
 	SQLRETURN returnStringInfo(SQLPOINTER ptr, SQLSMALLINT maxLength, SQLINTEGER* returnLength, const char * value);
 	SQLRETURN sqlGetDiagRec (int handleType, int recNumber, SQLCHAR*sqlState,SQLINTEGER*nativeErrorPtr,SQLCHAR*messageText,int bufferLength,SQLSMALLINT*textLengthPtr);
 	OdbcError* postError (const char *state, JString msg);
-	const char * getString (char **temp, const UCHAR *string, int length, const char *defaultValue);
+	const char * getString (std::deque<std::string>& temp, const UCHAR *string, int length, const char *defaultValue);
 	OdbcError* postError (const char *sqlState, const SQLException &exception);
 	OdbcError* postError (const char *sqlState, const std::exception &ex);
 	void operator <<(OdbcObject * obj);

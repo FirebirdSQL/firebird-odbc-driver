@@ -268,7 +268,8 @@ OdbcError* OdbcObject::postError(const char * sqlState, const std::exception &ex
 	return postError( new OdbcError( 0, 0, sqlState, ex.what() ) );
 }
 
-const char * OdbcObject::getString(char * * temp, const UCHAR * string, int length, const char *defaultValue)
+// The copy of a text without terminator stays in temp
+const char * OdbcObject::getString(std::deque<std::string>& temp, const UCHAR * string, int length, const char *defaultValue)
 {
 	if (!string)
 		return defaultValue;
@@ -276,12 +277,9 @@ const char * OdbcObject::getString(char * * temp, const UCHAR * string, int leng
 	if (length == SQL_NTS)
 		return (char*) string;
 
-	char *ret = *temp;
-	memcpy (ret, string, length);
-	ret [length] = 0;
-	*temp += length + 1;
+	temp.emplace_back( (const char*)string, length > 0 ? length : 0 );
 
-	return ret;	
+	return temp.back().c_str();
 }
 
 OdbcError* OdbcObject::postError(const char * state, JString msg)
