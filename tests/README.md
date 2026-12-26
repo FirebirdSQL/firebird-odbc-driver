@@ -81,6 +81,12 @@ python tests/python/test_pyodbc.py
 
 `test_threads.cpp` uses the driver in several threads at once. `Invoke-Build test -Configuration Debug -Sanitizer Tsan` runs it with ThreadSanitizer, which also finds accesses without a lock that did no harm this time (Linux only).
 
+### odbc-crusher
+
+`Invoke-Build test -Crusher` also checks the driver with [odbc-crusher](https://github.com/fdcastel/odbc-crusher), a tool that compares ODBC drivers with the specification. It needs Windows or Linux on x64 (glibc 2.38 or later).
+
+The checks that fail and are accepted are in `odbc-crusher/known-failures.txt`, each with its reason. The run fails if another check fails, or if one of these passes. To use a new version of the tool, change the version and the two hashes in `firebird-odbc-driver.build.ps1`.
+
 ## Test categories
 
 Tests are organized into two categories, by what is expected of the driver in master:
