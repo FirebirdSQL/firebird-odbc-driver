@@ -204,12 +204,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ── macOS ARM64 (Apple silicon) and x64 (Intel) native ──────────────
+          # ── macOS ARM64 (Apple silicon) ─────────────────────────────────────
           - os: macos-15
             artifact-name: macos-arm64-binaries
-            firebird-version: '5.0.4'
-          - os: macos-15-intel
-            artifact-name: macos-x64-binaries
             firebird-version: '5.0.4'
           - os: macos-26
             firebird-branch: master

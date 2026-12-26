@@ -12,9 +12,11 @@ Download the latest release from the [GitHub Releases](https://github.com/Firebi
 |----------|-------|
 | Windows x64 | `.msi` installer, `.zip` archive |
 | Linux x64 | `.tar.gz` archive |
-| macOS 12 and later, Apple silicon (arm64) and Intel (x64) | `.tar.gz` archive |
+| macOS 12 and later, Apple silicon (arm64) | `.tar.gz` archive |
 
 ### Installing on macOS
+
+There is no package for Macs with an Intel processor. The driver can be [built](#building) on them, but this isn't tested.
 
 The driver needs [unixODBC](https://www.unixodbc.org/) from [Homebrew](https://brew.sh/) and the [Firebird](https://firebirdsql.org/en/downloads/) client library:
 
