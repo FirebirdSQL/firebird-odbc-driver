@@ -676,6 +676,13 @@ void Sqlda::print()
 	}
 }
 
+// BINARY(n) and VARBINARY(n) are CHAR(n) and VARCHAR(n) CHARACTER SET OCTETS.
+// CHAR(1) CHARACTER SET OCTETS is used as TINYINT.
+static bool isBinaryText( const SqlProperties *var )
+{
+	return var->sqlsubtype == 1 && ( var->sqltype == SQL_VARYING || ( var->sqltype == SQL_TEXT && var->sqllen != 1 ) );
+}
+
 // Warning!
 // It's hack, for exclude system filed description
 // Return SQLDA for all system field has 31 length 
@@ -687,6 +694,9 @@ void Sqlda::print()
 int Sqlda::getColumnDisplaySize(int index)
 {
 	const SqlProperties *var = describedSqlProperties(index);
+
+	if ( isBinaryText( var ) )
+		return var->sqllen * 2;		// hexadecimal digits
 
 	switch (var->sqltype)
 	{
@@ -900,14 +910,16 @@ int Sqlda::getSqlType(const SqlProperties *var, const CAttrArray *array, int &re
 				    || var->sqlsubtype == 4 ) // UTF8
 			&& !(var->sqllen % getCharsetSize( var->sqlsubtype )) )
 			return (realSqlType = JDBC_WCHAR);
-		return (realSqlType = JDBC_CHAR);
+		realSqlType = JDBC_CHAR;	// how the value is stored
+		return isBinaryText( var ) ? JDBC_BINARY : JDBC_CHAR;
 
 	case SQL_VARYING:
 		if ( ( var->sqlsubtype == 3 // UNICODE_FSS
 				    || var->sqlsubtype == 4 ) // UTF8
 			&& !(var->sqllen % getCharsetSize( var->sqlsubtype )) )
 			return (realSqlType = JDBC_WVARCHAR);
-		return (realSqlType = JDBC_VARCHAR);
+		realSqlType = JDBC_VARCHAR;
+		return isBinaryText( var ) ? JDBC_VARBINARY : JDBC_VARCHAR;
 
 	case SQL_BOOLEAN:
 		return (realSqlType = JDBC_BOOLEAN);
@@ -964,10 +976,10 @@ const char* Sqlda::getSqlTypeName ( const SqlProperties *var )
 	case SQL_TEXT:
 		if ( var->sqllen == 1 && var->sqlsubtype == 1 )
 			return "TINYINT";
-		return "CHAR";
+		return isBinaryText( var ) ? "BINARY" : "CHAR";
 
 	case SQL_VARYING:
-		return "VARCHAR";
+		return isBinaryText( var ) ? "VARBINARY" : "VARCHAR";
 
 	case SQL_BOOLEAN:
 		return "BOOLEAN";

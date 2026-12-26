@@ -779,7 +779,14 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 		break;
 
 	case SQL_C_CHAR:
-		if ( from->type == JDBC_VARCHAR || from->type == JDBC_LONGVARCHAR )
+		if ( from->isIndicatorSqlDa && ( from->type == JDBC_BINARY || from->type == JDBC_VARBINARY ) )
+		{
+			if ( to->conciseType == SQL_C_CHAR )
+				return &OdbcConvert::convOctetsToString;
+			if ( to->conciseType == SQL_C_WCHAR )
+				return &OdbcConvert::convOctetsToStringW;
+		}
+		if ( from->type == JDBC_VARCHAR || from->type == JDBC_LONGVARCHAR || ( from->isIndicatorSqlDa && from->type == JDBC_VARBINARY ) )
 		{
 			switch(to->conciseType) // Varying
 			{
@@ -4196,6 +4203,91 @@ int OdbcConvert::convVarStringToBinary(DescRecord * from, DescRecord * to)
 		setIndicatorPtr(indicatorTo, length, to);
 
 	return ret;
+}
+
+// BINARY and VARBINARY columns are returned as hexadecimal digits, like a binary BLOB
+template <typename C>
+int OdbcConvert::returnHexText(DescRecord * from, DescRecord * to, C * pointer)
+{
+	const unsigned char * bytes = (unsigned char*)getAdressBindDataFrom((char*)from->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	const bool fetched = from->currentFetched == parentStmt->getCurrentFetched();
+	int length;
+
+	if ( from->type == JDBC_VARBINARY )
+	{
+		length = *(unsigned short*)bytes;
+		bytes += sizeof( short );
+	}
+	else
+		length = (int)from->length;
+
+	if ( !fetched )
+	{ // new row read
+		from->dataOffset = 0;
+		from->startedReturnSQLData = false;
+		from->currentFetched = parentStmt->getCurrentFetched();
+	}
+
+	const int digits = length * 2 - from->dataOffset;
+	SQLRETURN ret = SQL_SUCCESS;
+
+	if ( to->length < (int)sizeof( C ) )
+		;	// only asks for the length
+	else if ( !digits && ( from->dataOffset || fetched ) && from->startedReturnSQLData )
+	{
+		from->dataOffset = 0;
+		return SQL_NO_DATA;
+	}
+	else
+	{
+		static const char HEX[] = "0123456789ABCDEF";
+		const int room = ( (int)( to->length / sizeof( C ) ) - 1 ) / 2 * 2;	// for whole bytes
+		const int len = MIN( digits, room );
+
+		from->startedReturnSQLData = true;
+		bytes += from->dataOffset / 2;
+		for ( int i = 0; i < len; i += 2, ++bytes )
+		{
+			pointer[i] = HEX[*bytes >> 4];
+			pointer[i + 1] = HEX[*bytes & 15];
+		}
+		pointer[len] = 0;
+
+		if ( !statusReturnData )
+			from->dataOffset += len;
+
+		if ( len < digits )
+		{
+			parentStmt->postError (new OdbcError (0, "01004", "Data truncated"));
+			ret = SQL_SUCCESS_WITH_INFO;
+		}
+	}
+
+	if ( indicatorTo )
+		setIndicatorPtr( indicatorTo, digits * (SQLLEN)sizeof( C ), to );
+
+	return ret;
+}
+
+int OdbcConvert::convOctetsToString(DescRecord * from, DescRecord * to)
+{
+	char * pointer = (char*)getAdressBindDataTo((char*)to->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+
+	ODBCCONVERT_CHECKNULL( pointer );
+	return returnHexText( from, to, pointer );
+}
+
+int OdbcConvert::convOctetsToStringW(DescRecord * from, DescRecord * to)
+{
+	WideChar * pointer = (WideChar*)getAdressBindDataTo((char*)to->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+
+	ODBCCONVERT_CHECKNULLW( pointer );
+	return returnHexText( from, to, pointer );
 }
 
 int OdbcConvert::convVarStringToString(DescRecord * from, DescRecord * to)

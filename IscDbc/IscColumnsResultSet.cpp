@@ -250,6 +250,8 @@ bool IscColumnsResultSet::nextFetch()
 		{
 		case JDBC_VARCHAR:
 		case JDBC_CHAR:
+		case JDBC_VARBINARY:
+		case JDBC_BINARY:
 			sqlda->updateInt (16, sqlda->getInt (8));
 			break;
 		case JDBC_WVARCHAR:
@@ -359,6 +361,8 @@ void IscColumnsResultSet::adjustResults (IscSqlType &sqlType)
 	case JDBC_VARCHAR:
 	case JDBC_WVARCHAR:
 	case JDBC_LONGVARCHAR:
+	case JDBC_BINARY:
+	case JDBC_VARBINARY:
 	case JDBC_LONGVARBINARY:
 	case JDBC_DATE:
 	case JDBC_SQL_DATE:

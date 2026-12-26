@@ -4574,7 +4574,15 @@ SQLRETURN OdbcStatement::sqlColAttribute( int column, int fieldId, SQLPOINTER at
 			break;
 
 		case SQL_DESC_LENGTH:
-			value = metaData->getColumnDisplaySize (column);
+			switch ( metaData->getColumnType (column, realSqlType) )
+			{
+			case SQL_BINARY:
+			case SQL_VARBINARY:
+				value = metaData->getPrecision (column);
+				break;
+			default:
+				value = metaData->getColumnDisplaySize (column);
+			}
 			break;
 
 		case SQL_COLUMN_PRECISION:

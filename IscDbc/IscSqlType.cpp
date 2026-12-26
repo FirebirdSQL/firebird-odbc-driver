@@ -62,8 +62,8 @@ void IscSqlType::buildType ()
 				}
 			else
 				{
-				type = JDBC_CHAR;
-				typeName = "CHAR";
+				type = characterId == 1 ? JDBC_BINARY : JDBC_CHAR;	// OCTETS
+				typeName = characterId == 1 ? "BINARY" : "CHAR";
 
 				if ( characterId > 2 && lengthCharIn ) // > ASCII
 					{
@@ -142,8 +142,8 @@ void IscSqlType::buildType ()
 		case blr_varying:
 		case blr_varying2:
 			{
-			type = JDBC_VARCHAR;
-			typeName = "VARCHAR";
+			type = characterId == 1 ? JDBC_VARBINARY : JDBC_VARCHAR;	// OCTETS
+			typeName = characterId == 1 ? "VARBINARY" : "VARCHAR";
 
 			if ( characterId > 2 && lengthCharIn ) // > ASCII
 				{

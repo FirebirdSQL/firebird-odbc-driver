@@ -105,7 +105,8 @@ void IscProcedureColumnsResultSet::getProcedureColumns(const char * catalog,
 				"\tcast ( pp.rdb$parameter_number + 1 as integer) as ordinal_position,\n"// 18
 				"\tcast ('YES' as varchar(3)) as is_nullable,\n"	// 19
 				"\tf.rdb$field_precision as column_precision,\n"	// 20
-				"\tf.rdb$description as remarks_blob\n"				// 21
+				"\tf.rdb$description as remarks_blob,\n"				// 21
+				"\tcast ( f.rdb$character_set_id as integer ) as charset_id\n"	// 22
 		"from rdb$procedure_parameters pp, rdb$fields f, rdb$procedures p\n"
 		"where pp.rdb$field_source = f.rdb$field_name and p.rdb$procedure_name = pp.rdb$procedure_name\n");
 
@@ -149,6 +150,7 @@ bool IscProcedureColumnsResultSet::nextFetch()
 	sqlType.lengthIn = sqlda->getInt (8);
 	sqlType.scale = sqlda->getShort (10);
 	sqlType.precision = sqlda->getShort (20);
+	sqlType.characterId = sqlda->getInt (22);
 	sqlType.dialect = statement->connection->getDatabaseDialect();
 
 	sqlType.buildType();
@@ -187,6 +189,8 @@ void IscProcedureColumnsResultSet::adjustResults (IscSqlType &sqlType)
 	case JDBC_VARCHAR:
 	case JDBC_WVARCHAR:
 	case JDBC_LONGVARCHAR:
+	case JDBC_BINARY:
+	case JDBC_VARBINARY:
 	case JDBC_LONGVARBINARY:
 	case JDBC_DATE:
 	case JDBC_SQL_DATE:
@@ -232,6 +236,8 @@ void IscProcedureColumnsResultSet::adjustResults (IscSqlType &sqlType)
 	switch (sqlType.type)
 	{
 	case JDBC_LONGVARCHAR:
+	case JDBC_BINARY:
+	case JDBC_VARBINARY:
 	case JDBC_LONGVARBINARY:
 	case JDBC_WVARCHAR:
 	case JDBC_VARCHAR:

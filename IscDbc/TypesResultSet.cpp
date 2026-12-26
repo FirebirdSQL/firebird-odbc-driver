@@ -33,6 +33,8 @@
 #include "TypesResultSet.h"
 #include "Types.h"
 #include "IscStatement.h"
+#include "IscConnection.h"
+#include "Attachment.h"
 #include "Value.h"
 
 namespace IscDbcLibrary {
@@ -99,6 +101,7 @@ struct Types {
 #define TYPE_SQL_DATETIME	9
 
 #define ALPHA(type,code,prec) 0,sizeof(type)-1,type,code,prec,1,"'",1,"'",6,"length",NULLABLE,CASE_SENSITIVE,SEARCHABLE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,UNSCALED,UNSCALED,code,NOT_NUMERIC,NOT_NUMERIC,NOT_NUMERIC
+#define OCTETS(type,code,prec) 0,sizeof(type)-1,type,code,prec,2,"x'",1,"'",6,"length",NULLABLE,CASE_INSENSITIVE,SEARCHABLE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,UNSCALED,UNSCALED,code,NOT_NUMERIC,NOT_NUMERIC,NOT_NUMERIC
 #define BLOB(type,code,prec,prefix,suffix,casesensitive) 0,sizeof(type)-1,type,code,prec,sizeof(prefix)-1,prefix,sizeof(suffix)-1,suffix,0,"",NULLABLE,casesensitive,UNSEARCHABLE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,UNSCALED,UNSCALED,code,NOT_NUMERIC,NOT_NUMERIC,NOT_NUMERIC
 #define NUMERIC_TINYINT(type,code,prec,attr,min,max,numprecradix) 0,sizeof(type)-1,type,code,prec,0,"",0,"",sizeof(attr)-1,attr,NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,IS_SIGNED,NOT_MONEY,NOT_AUTO_INCR,25,"CHAR CHARACTER SET OCTETS",min,max,code,NOT_NUMERIC,numprecradix,NOT_NUMERIC
 #define NUMERIC(type,code,prec,attr,min,max,numprecradix) 0,sizeof(type)-1,type,code,prec,0,"",0,"",sizeof(attr)-1,attr,NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,NOT_SIGNED,NOT_MONEY,NOT_AUTO_INCR,sizeof(type)-1,type,min,max,code,NOT_NUMERIC,numprecradix,NOT_NUMERIC
@@ -114,8 +117,8 @@ static const Types defaults[] =
 	ALPHA ("VARCHAR(x) CHARACTER SET UNICODE_FSS", JDBC_WVARCHAR, MAX_WVARCHAR_LENGTH),
 	BLOB ("BLOB SUB_TYPE TEXT CHARACTER SET UNICODE_FSS", JDBC_WLONGVARCHAR, MAX_WLONGVARCHAR_LENGTH, "'","'",CASE_SENSITIVE),
 	BLOB ("BLOB SUB_TYPE 0", JDBC_LONGVARBINARY, MAX_BLOB_LENGTH, "","",CASE_INSENSITIVE),
-	BLOB ("BLOB SUB_TYPE 0", JDBC_VARBINARY, MAX_BLOB_LENGTH, "","",CASE_INSENSITIVE),
-	BLOB ("BLOB SUB_TYPE 0", JDBC_BINARY, MAX_BLOB_LENGTH, "","",CASE_INSENSITIVE),
+	OCTETS ("VARBINARY", JDBC_VARBINARY, MAX_VARCHAR_LENGTH),
+	OCTETS ("BINARY", JDBC_BINARY, MAX_CHAR_LENGTH),
 	NUMERIC ("NUMERIC", JDBC_NUMERIC, MAX_NUMERIC_LENGTH, "precision,scale", 0, MAX_NUMERIC_LENGTH, 10),
 	NUMERIC ("DECIMAL", JDBC_DECIMAL, MAX_DECIMAL_LENGTH, "precision,scale", 0, MAX_DECIMAL_LENGTH, 10),
 	NUMERIC ("INTEGER", JDBC_INTEGER, MAX_INT_LENGTH, "", 0, 0, 10),
@@ -134,6 +137,13 @@ static const Types defaults[] =
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
+
+static void setTypeName( Types & type, const char * name )
+{
+	type.lenTypeName = type.lenTypeLocalName = (short)strlen( name );
+	strcpy( type.typeName, name );
+	strcpy( type.typeLocalName, name );
+}
 
 TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCharacter, IscConnection* conn) :
 	IscResultSet{nullptr},
@@ -186,6 +196,15 @@ TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCha
 		types[--endRow].typeType = JDBC_SQL_TIME;
 		types[--endRow].typeType = JDBC_SQL_DATE;
 	}
+
+	if ( conn->attachment->majorFb < 4 )	// has no names for these types
+		for ( auto & type : types )
+		{
+			if ( type.typeType == JDBC_BINARY )
+				setTypeName( type, "CHAR(x) CHARACTER SET OCTETS" );
+			else if ( type.typeType == JDBC_VARBINARY )
+				setTypeName( type, "VARCHAR(x) CHARACTER SET OCTETS" );
+		}
 
 	types[0].typePrecision = MAX_CHAR_LENGTH / bytesPerCharacter;
 	types[1].typePrecision = MAX_VARCHAR_LENGTH / bytesPerCharacter;
