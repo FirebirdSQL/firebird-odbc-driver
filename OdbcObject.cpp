@@ -56,45 +56,38 @@ OdbcObject::~OdbcObject()
 	clearErrors();
 }
 
-SQLRETURN OdbcObject::returnStringInfo(SQLPOINTER ptr, SQLSMALLINT maxLength, SQLSMALLINT* returnLength, const char * value)
+// The returned length is that of the whole text, also if only a part of it fits
+SQLRETURN OdbcObject::returnStringInfo(SQLPOINTER ptr, int maxLength, SQLSMALLINT* returnLength, const char * value)
 {
-	int count = (int)strlen (value);
-	*returnLength = count;
+	SQLINTEGER length = 0;
+	const SQLRETURN ret = returnStringInfo( ptr, maxLength, &length, value );
 
-	if ( ptr && maxLength > 0 )
-	{
-		--maxLength;
-		if (count <= maxLength)
-		{
-			strcpy ((char*) ptr, value);
-			return sqlSuccess();
-		}
+	if ( returnLength )
+		*returnLength = (SQLSMALLINT)length;
 
-		memcpy (ptr, value, maxLength);
-		((char*) ptr) [maxLength] = 0;
-		*returnLength = maxLength;
-	}
-
-	return sqlReturn (SQL_SUCCESS_WITH_INFO, "01004", "String data, right truncated");
+	return ret;
 }
 
-SQLRETURN OdbcObject::returnStringInfo(SQLPOINTER ptr, SQLSMALLINT maxLength, SQLINTEGER *returnLength, const char *value)
+SQLRETURN OdbcObject::returnStringInfo(SQLPOINTER ptr, int maxLength, SQLINTEGER *returnLength, const char *value)
 {
-	int count = (int)strlen (value);
-	*returnLength = count;
+	const int count = (int)strlen (value);
 
-	if ( ptr && maxLength > 0 )
+	if ( returnLength )
+		*returnLength = count;
+
+	if ( !ptr )
+		return sqlSuccess();
+
+	if ( count < maxLength )
 	{
-		--maxLength;
-		if (count <= maxLength)
-		{
-			strcpy ((char*) ptr, value);
-			return sqlSuccess();
-		}
+		memcpy (ptr, value, count + 1);
+		return sqlSuccess();
+	}
 
-		memcpy (ptr, value, maxLength);
-		((char*) ptr) [maxLength] = 0;
-		*returnLength = maxLength;
+	if ( maxLength > 0 )
+	{
+		memcpy (ptr, value, maxLength - 1);
+		((char*) ptr) [maxLength - 1] = 0;
 	}
 
 	return sqlReturn (SQL_SUCCESS_WITH_INFO, "01004", "String data, right truncated");
@@ -369,9 +362,13 @@ SQLRETURN OdbcObject::sqlGetDiagField(int recNumber, int diagId, SQLPOINTER ptr,
 		return SQL_SUCCESS;
 	}
 
-	if ( bufferLength && ptr )
+	// The buffer length is only for texts
+	const bool isNumber = diagId == SQL_DIAG_NATIVE || diagId == SQL_DIAG_ROW_NUMBER || diagId == SQL_DIAG_COLUMN_NUMBER;
+
+	if ( ptr && ( bufferLength || isNumber ) )
 	{
-		*(char*)ptr = '\0';
+		if ( !isNumber )
+			*(char*)ptr = '\0';
 
 		for (OdbcError *error = errors; error; error = error->next, ++n)
 			if (n == recNumber)

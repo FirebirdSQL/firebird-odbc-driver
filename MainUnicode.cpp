@@ -647,7 +647,7 @@ SQLRETURN SQL_API SQLBrowseConnectW( SQLHDBC hDbc,
 	GUARD_HDBC( hDbc );
 
 	WideInput ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, cbConnStrIn );
-	WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut );
+	WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
 
 	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlBrowseConnect( ConnStrIn, ConnStrIn.getLength(),
 													  ConnStrOut, ConnStrOut.getLength(),
@@ -671,8 +671,8 @@ SQLRETURN SQL_API SQLDataSourcesW( SQLHENV hEnv,
 	TRACE ("SQLDataSourcesW");
 	GUARD_ENV( hEnv );
 
-	WideOutput<> ServerName( NULL, bufferLength1, serverName, nameLength1 );
-	WideOutput<> Description( NULL, bufferLength2, description, nameLength2 );
+	WideOutput<> ServerName( NULL, bufferLength1, serverName, nameLength1, false );
+	WideOutput<> Description( NULL, bufferLength2, description, nameLength2, false );
 
 	SQLRETURN ret = ((OdbcEnv*)hEnv)->sqlDataSources( direction, ServerName,
 											ServerName.getLength(), nameLength1, Description,
@@ -877,8 +877,8 @@ SQLRETURN SQL_API SQLDriversW( SQLHENV hEnv, SQLUSMALLINT fDirection,
 	TRACE ("SQLDriversW");
 	GUARD_ENV( hEnv );
 
-	WideOutput<> DriverDesc( NULL, cbDriverDescMax, szDriverDesc, pcbDriverDesc );
-	WideOutput<> DriverAttributes( NULL, cbDrvrAttrMax, szDriverAttributes, pcbDrvrAttr );
+	WideOutput<> DriverDesc( NULL, cbDriverDescMax, szDriverDesc, pcbDriverDesc, false );
+	WideOutput<> DriverAttributes( NULL, cbDrvrAttrMax, szDriverAttributes, pcbDrvrAttr, false );
 
 	SQLRETURN ret = ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, DriverDesc, DriverDesc.getLength(),
 										pcbDriverDesc, DriverAttributes, DriverAttributes.getLength(),
@@ -979,7 +979,7 @@ SQLRETURN SQL_API SQLGetDescRecW( SQLHDESC hDesc,
 	TRACE ("SQLGetDescRecW");
 	GUARD_HDESC( hDesc );
 
-	WideOutput<> Name( GETCONNECT_DESC( hDesc ), bufferLength, name, stringLength );
+	WideOutput<> Name( GETCONNECT_DESC( hDesc ), bufferLength, name, stringLength, false );
 
 	return Name.finish( ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, Name, Name.getLength(),
 											  stringLength, type, subType,

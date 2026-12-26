@@ -61,6 +61,8 @@ class OdbcConnection : public OdbcObject
 public:
 	SQLRETURN sqlGetConnectAttr (int attribute, SQLPOINTER ptr, int bufferLength, SQLINTEGER * lengthPtr);
 	void descriptorDeleted (OdbcDesc* descriptor);
+	void descriptorChanged(OdbcDesc * descriptor);
+	bool isDescriptorBusy(OdbcDesc * descriptor);
 	OdbcDesc* allocDescriptor(OdbcDescType type);
 	void expandConnectParameters();
 	void saveConnectParameters();

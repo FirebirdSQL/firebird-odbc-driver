@@ -179,6 +179,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	countFetched = 0l;
 	enFetch = NoneFetch;
     parameterNeedData = 0;	
+	waitingForData = false;
 	maxRows = 0;
 	forwardRowsFetched = 0;
 	maxLength = 0;
@@ -229,6 +230,9 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 OdbcStatement::~OdbcStatement()
 {
 	stopWatchdog();
+	// Descriptors of the program stay as they are
+	applicationRowDescriptor = saveApplicationRowDescriptor;
+	applicationParamDescriptor = saveApplicationParamDescriptor;
 	releaseBindings();
 	releaseParameters();
 	try
@@ -585,6 +589,59 @@ SQLRETURN OdbcStatement::updateReturnValue()
 	implementationParamDescriptor->isReturnValueFirst = isFirst;
 	resetBindings();
 	return SQL_SUCCESS;
+}
+
+// The records of a descriptor have been replaced: the lists of the bindings point to the old ones
+void OdbcStatement::descriptorChanged(OdbcDesc * descriptor)
+{
+	if ( descriptor != applicationRowDescriptor && descriptor != applicationParamDescriptor )
+		return;
+
+	listBindIn->removeAll();
+	listBindOut->removeAll();
+	applicationRowDescriptor->clearPrepared();
+	applicationParamDescriptor->clearPrepared();
+	rebindColumn();		// parameters are bound at the next execution
+}
+
+// The program frees a descriptor of its own: the automatic one is used again
+void OdbcStatement::descriptorFreed(OdbcDesc * descriptor)
+{
+	if ( descriptor != applicationRowDescriptor && descriptor != applicationParamDescriptor )
+		return;
+
+	if ( isWaitingForDataOf( descriptor ) )
+		parameterNeedData = 0, needDataParamArray = false, waitingForData = false;
+	if ( descriptor == applicationRowDescriptor )
+		applicationRowDescriptor = saveApplicationRowDescriptor;
+	if ( descriptor == applicationParamDescriptor )
+		applicationParamDescriptor = saveApplicationParamDescriptor;
+
+	descriptorChanged( applicationRowDescriptor );
+}
+
+bool OdbcStatement::isWaitingForDataOf(OdbcDesc * descriptor)
+{
+	return waitingForData && descriptor == applicationParamDescriptor;
+}
+
+SQLRETURN OdbcStatement::useDescriptor(OdbcDesc *& current, OdbcDesc * automatic, OdbcDesc * descriptor)
+{
+	if ( !descriptor )
+		descriptor = automatic;
+	if ( descriptor == current )
+		return sqlSuccess();
+
+	if ( isWaitingForDataOf( current ) )
+		return sqlReturn (SQL_ERROR, "HY010", "Function sequence error");
+	if ( descriptor != automatic && descriptor->headAllocType == SQL_DESC_ALLOC_AUTO )
+		return sqlReturn (SQL_ERROR, "HY017", "Invalid use of an automatically allocated descriptor handle");
+	if ( descriptor->connection != connection )
+		return sqlReturn (SQL_ERROR, "HY024", "The descriptor belongs to another connection");
+
+	current = descriptor;
+	descriptorChanged( current );
+	return infoPosted ? SQL_SUCCESS_WITH_INFO : sqlSuccess();
 }
 
 void OdbcStatement::resetBindings()
@@ -1887,6 +1944,8 @@ void OdbcStatement::releaseBindings()
 {
 	applicationRowDescriptor->removeRecords();
 	listBindOut->removeAll();
+	if ( applicationRowDescriptor != saveApplicationRowDescriptor )
+		connection->descriptorChanged( applicationRowDescriptor );	// others can use it too
 	enFetch = NoneFetch;
 
 	if ( implementationGetDataDescriptor )
@@ -1914,6 +1973,8 @@ void OdbcStatement::releaseParameters()
 	implementationParamDescriptor->setDefined( false );
 	implementationParamDescriptor->clearPrepared();
 	applicationParamDescriptor->removeRecords();
+	if ( applicationParamDescriptor != saveApplicationParamDescriptor )
+		connection->descriptorChanged( applicationParamDescriptor );
 }
 
 SQLRETURN OdbcStatement::sqlStatistics(SQLCHAR * catalog, int catLength, 
@@ -2825,6 +2886,7 @@ SQLRETURN OdbcStatement::sqlCancel()
 	{
 		// SQL_NEED_DATA was returned: give up this execution
 		parameterNeedData = 0;
+		waitingForData = false;
 		needDataParamArray = false;
 	}
 
@@ -3161,7 +3223,7 @@ SQLRETURN OdbcStatement::sqlGetCursorName(SQLCHAR *name, int bufferLength, SQLSM
 	clearErrors();
 	try
 	{
-		returnStringInfo (name, bufferLength, nameLength, cursorName);
+		return returnStringInfo (name, bufferLength, nameLength, cursorName);
 	}
 	catch (const SQLException &ex)
 	{
@@ -3422,6 +3484,8 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding, bool newParamS
 	StatementMetaData *metaData = statement->getStatementMetaDataIPD();
 	int nInputParam = metaData->getColumnCount();
 
+	waitingForData = false;
+
 	if( nInputParam )
 	{
 		if(parameterNeedData == 0)
@@ -3489,6 +3553,7 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding, bool newParamS
 					}
 				}
 
+				waitingForData = true;
 				return SQL_NEED_DATA;
 			}
 			else if( record->dataPtr || 
@@ -4140,6 +4205,7 @@ SQLRETURN OdbcStatement::abandonNeedData( DescRecord * binding, SQLRETURN ret )
 	binding->highSurrogate = 0;
 	binding->hasHalfUnit = false;
 	parameterNeedData = 0;
+	waitingForData = false;
 	if ( needDataParamArray && implementationParamDescriptor->headArrayStatusPtr )
 		implementationParamDescriptor->headArrayStatusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
 	needDataParamArray = false;
@@ -4518,28 +4584,12 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 		    break;
 
 		case SQL_ATTR_APP_ROW_DESC:
-			applicationRowDescriptor = (OdbcDesc *)ptr;
-			if ( !applicationRowDescriptor )
-				applicationRowDescriptor = saveApplicationRowDescriptor;
-			if ( applicationRowDescriptor->headAllocType == SQL_DESC_ALLOC_AUTO )
-			{
-				applicationRowDescriptor = saveApplicationRowDescriptor;
-				return sqlReturn (SQL_ERROR, "HY017", "Invalid use of an automatically allocated descriptor handle");
-			}
-			TRACE02(SQL_ATTR_APP_ROW_DESC,(intptr_t) applicationRowDescriptor);
-			break;
+			TRACE02(SQL_ATTR_APP_ROW_DESC,(intptr_t) ptr);
+			return useDescriptor( applicationRowDescriptor, saveApplicationRowDescriptor, (OdbcDesc*)ptr );
 
 		case SQL_ATTR_APP_PARAM_DESC:
-			applicationParamDescriptor = (OdbcDesc *)ptr;
-			if ( !applicationParamDescriptor )
-				applicationParamDescriptor = saveApplicationParamDescriptor;
-			if ( applicationParamDescriptor->headAllocType == SQL_DESC_ALLOC_AUTO )
-			{
-				applicationParamDescriptor = saveApplicationParamDescriptor;
-				return sqlReturn (SQL_ERROR, "HY017", "Invalid use of an automatically allocated descriptor handle");
-			}
-			TRACE02(SQL_ATTR_APP_PARAM_DESC,(intptr_t) applicationParamDescriptor);
-			break;
+			TRACE02(SQL_ATTR_APP_PARAM_DESC,(intptr_t) ptr);
+			return useDescriptor( applicationParamDescriptor, saveApplicationParamDescriptor, (OdbcDesc*)ptr );
 
 		default:
 			return sqlReturn (SQL_ERROR, "HYC00", "Optional feature not implemented");

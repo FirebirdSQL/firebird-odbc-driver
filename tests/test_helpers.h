@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 #include <cstdlib>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 #include <string>
 #include <cstring>
 #include <vector>
@@ -90,6 +93,25 @@ inline size_t SqlWcharLen(const SQLWCHAR* s) {
     if (!s) return 0;
     while (s[n]) ++n;
     return n;
+}
+
+// A function of the driver itself, for what a driver manager answers without asking it.
+// driverHandle comes from SQLGetInfo(SQL_DRIVER_HSTMT) and the like. It is an object with
+// virtual functions, so its first pointer leads into the driver.
+template <typename Function>
+Function DriverFunction(void* driverHandle, const char* name) {
+#ifdef _WIN32
+    HMODULE library = NULL;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            *(LPCSTR*)driverHandle, &library))
+        return NULL;
+    return (Function)GetProcAddress(library, name);
+#else
+    Dl_info info;
+    if (!dladdr(*(void**)driverHandle, &info)) return NULL;
+    void* library = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+    return library ? (Function)dlsym(library, name) : NULL;
+#endif
 }
 
 // Base test fixture: ODBC environment + connection + auto-cleanup

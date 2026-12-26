@@ -1035,7 +1035,7 @@ SQLRETURN SQL_API SQLCopyDesc( SQLHDESC sourceDescHandle, SQLHDESC targetDescHan
 	if( sourceDescHandle == NULL || targetDescHandle == NULL )
 		return SQL_ERROR;
 
-	return *(OdbcDesc*)targetDescHandle = *(OdbcDesc*)sourceDescHandle;
+	return ((OdbcDesc*)targetDescHandle)->sqlCopyDesc( (OdbcDesc*)sourceDescHandle );
 }
 
 ///// SQLEndTran ///// ODBC 3.0 ///// ISO 92
