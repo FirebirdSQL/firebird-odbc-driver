@@ -7,11 +7,7 @@
 #include "test_helpers.h"
 #include <atomic>
 #include <functional>
-#include <chrono>
 #include <thread>
-#ifndef _WIN32
-#include <dlfcn.h>
-#endif
 
 class ThreadTest : public OdbcConnectedTest {
 protected:
@@ -243,17 +239,16 @@ TEST_F(ThreadTest, CommitOfTheEnvironment) {
 }
 
 TEST_F(ThreadTest, EnvironmentCommitsWhileOthersConnect) {
+#ifdef _WIN32
+    // SQLEndTran holds the driver manager's lock of the environment and waits for a
+    // connection, SQLDriverConnect holds the connection and waits for the environment
+    GTEST_SKIP() << "The driver manager of Windows has a deadlock here, without calling the driver";
+#endif
     std::atomic<int> running(THREADS - 1);
     InThreads([&](int t) {
         if (t == 0) {
-            int commits = 0;
-            const auto start = std::chrono::steady_clock::now();
-            while (running && std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
+            while (running)
                 EXPECT_TRUE(SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_ENV, hEnv, SQL_COMMIT))) << GetOdbcError(SQL_HANDLE_ENV, hEnv);
-                ++commits;
-            }
-            printf("%d commits, %d threads still connecting\n", commits, (int)running);
-            fflush(stdout);
             return;
         }
         for (int i = 0; i < 6; ++i) {
@@ -272,16 +267,7 @@ TEST_F(ThreadTest, CommitOfTheEnvironmentAfterAFailedConnection) {
     if (!SQL_SUCCEEDED(SQLGetInfo(hDbc, SQL_DRIVER_HENV, &env, sizeof(env), NULL)) || !env)
         GTEST_SKIP() << "the driver's handle is not available";
     typedef SQLRETURN (SQL_API *EndTran)(SQLSMALLINT, SQLHANDLE, SQLSMALLINT);
-    // The handle is an object with virtual functions: its first pointer leads into the driver
-#ifdef _WIN32
-    HMODULE library = NULL;
-    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, *(LPCSTR*)env, &library);
-    const EndTran endTran = library ? (EndTran)GetProcAddress(library, "SQLEndTran") : NULL;
-#else
-    Dl_info info;
-    void* library = dladdr(*(void**)env, &info) ? dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD) : NULL;
-    const EndTran endTran = library ? (EndTran)dlsym(library, "SQLEndTran") : NULL;
-#endif
+    const EndTran endTran = DriverFunction<EndTran>(env, "SQLEndTran");
     ASSERT_TRUE(endTran != NULL);
 
     SQLHDBC failed = SQL_NULL_HDBC;
