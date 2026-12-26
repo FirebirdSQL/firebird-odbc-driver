@@ -1059,28 +1059,35 @@ TEST_P(WindowsPoolTest, ConnectionIsReusedManyTimes) {
     EXPECT_GE(reused, rounds / 2) << "The reset without the pool: " << ResetWithoutThePool();
 }
 
+// Each round leaves something behind. The pool can hold more than one connection and hand them out in turn,
+// so this looks for any connection of an earlier round, not only for the last one.
 TEST_P(WindowsPoolTest, NothingIsLeftForTheNextUser) {
     ASSERT_NO_FATAL_FAILURE(Connect());
     Run("DROP TABLE WINDOWS_POOL");
     ASSERT_EQ(Run("CREATE TABLE WINDOWS_POOL (ID INTEGER)"), "");
     const bool sessionReset = GetServerMajorVersion(dbc) >= 4;
 
-    bool reused = false;
-    for (int attempt = 0; attempt < 10 && !reused; ++attempt) {
-        const std::string first = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE");
+    std::set<std::string> known;
+    int reused = 0;
+    for (int round = 0; round < 25; ++round) {
+        SCOPED_TRACE(round);
+        if (round) ASSERT_NO_FATAL_FAILURE(Connect());
+        if (!known.insert(Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE")).second) {
+            ++reused;
+            if (sessionReset)
+                EXPECT_EQ(Run("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "");
+            EXPECT_EQ(Run("INSERT INTO WINDOWS_POOL VALUES (2)"), "");
+        }
         ASSERT_EQ(Run("SET TRANSACTION READ ONLY"), "");
         ASSERT_NE(Run("INSERT INTO WINDOWS_POOL VALUES (1)"), "");
-        const std::string wasSet = Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE");
-        if (sessionReset) ASSERT_EQ(wasSet, "0");
+        Run("SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'first') FROM RDB$DATABASE");
         Disconnect();
-        ASSERT_NO_FATAL_FAILURE(Connect());
-        reused = Run("SELECT CURRENT_CONNECTION FROM RDB$DATABASE") == first;
     }
-    ASSERT_TRUE(reused) << "The reset without the pool: " << ResetWithoutThePool();
 
-    if (sessionReset) EXPECT_EQ(Run("SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE"), "");
-    EXPECT_EQ(Run("INSERT INTO WINDOWS_POOL VALUES (2)"), "");
-    EXPECT_EQ(Run("SELECT SUM(ID) FROM WINDOWS_POOL"), "2");
+    ASSERT_NO_FATAL_FAILURE(Connect());
+    EXPECT_GE(reused, 1) << known.size() << " connections. The reset without the pool: " << ResetWithoutThePool();
+    EXPECT_EQ(Run("SELECT COUNT(*) FROM WINDOWS_POOL WHERE ID = 2"), std::to_string(reused));
+    EXPECT_EQ(Run("SELECT COUNT(*) FROM WINDOWS_POOL WHERE ID = 1"), "0");
     Run("DROP TABLE WINDOWS_POOL");
 }
 
