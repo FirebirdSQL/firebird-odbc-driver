@@ -72,7 +72,8 @@ void IscSpecialColumnsResultSet::specialColumns (const char * catalog, const cha
 				"\tf.rdb$field_length as column_length,\n"			//11
 				"\tf.rdb$field_scale as column_digits,\n"			//12
 				"\tf.rdb$field_precision as column_precision,\n"	//13
-				"\tf.rdb$field_sub_type\n"							//14
+				"\tf.rdb$field_sub_type,\n"							//14
+				"\tcast (f.rdb$character_set_id as integer) as charset_id\n"	//15
 		"from rdb$fields f\n"
 			"\tjoin rdb$relation_fields rfr\n" 
 				"\t\ton rfr.rdb$field_source = f.rdb$field_name\n"
@@ -125,6 +126,7 @@ bool IscSpecialColumnsResultSet::nextFetch()
 	sqlType.lengthIn = sqlda->getShort (11);
 	sqlType.scale = sqlda->getShort (12);
 	sqlType.precision = sqlda->getShort (13);
+	sqlType.characterId = sqlda->getInt (15);
 	sqlType.dialect = statement->connection->getDatabaseDialect();
 
 	sqlType.buildType();
@@ -180,6 +182,8 @@ void IscSpecialColumnsResultSet::adjustResults (IscSqlType &sqlType)
 	case JDBC_VARCHAR:
 	case JDBC_WVARCHAR:
 	case JDBC_LONGVARCHAR:
+	case JDBC_BINARY:
+	case JDBC_VARBINARY:
 	case JDBC_LONGVARBINARY:
 	case JDBC_DATE:
 	case JDBC_SQL_DATE:

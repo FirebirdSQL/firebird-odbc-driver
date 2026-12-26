@@ -320,6 +320,9 @@ public:
 	int convVarStringSystemToString(DescRecord * from, DescRecord * to);
 	int convVarStringSystemToStringW(DescRecord * from, DescRecord * to);
 	int convVarStringToBinary(DescRecord * from, DescRecord * to);
+	int convOctetsToString(DescRecord * from, DescRecord * to);
+	int convOctetsToStringW(DescRecord * from, DescRecord * to);
+	template <typename C> int returnHexText(DescRecord * from, DescRecord * to, C * pointer);
 };
 
 }; // end namespace OdbcJdbcLibrary

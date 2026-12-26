@@ -107,7 +107,7 @@ TEST_F(OctetLengthTest, Columns) {
             EXPECT_EQ(Column(i, SQL_COLUMN_LENGTH), c.octets[i - 1]);
             EXPECT_EQ(Record(SQL_ATTR_IMP_ROW_DESC, i), c.octets[i - 1]);
             EXPECT_EQ(Column(i, SQL_DESC_LENGTH), characters[i - 1]);
-            EXPECT_EQ(Column(i, SQL_DESC_DISPLAY_SIZE), characters[i - 1]);
+            EXPECT_EQ(Column(i, SQL_DESC_DISPLAY_SIZE), i == 5 ? 20 : characters[i - 1]);  // hexadecimal digits
             SQLULEN size = 0;
             SQLSMALLINT nameLength, type, digits, nullable;
             EXPECT_TRUE(SQL_SUCCEEDED(SQLDescribeCol(hStmt, i, nullptr, 0, &nameLength, &type, &size, &digits, &nullable)));
