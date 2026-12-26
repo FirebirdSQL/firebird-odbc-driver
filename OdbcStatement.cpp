@@ -4138,6 +4138,7 @@ SQLRETURN OdbcStatement::abandonNeedData( DescRecord * binding, SQLRETURN ret )
 	binding->startedTransfer = false;
 	binding->dataOffset = 0;
 	binding->highSurrogate = 0;
+	binding->hasHalfUnit = false;
 	parameterNeedData = 0;
 	if ( needDataParamArray && implementationParamDescriptor->headArrayStatusPtr )
 		implementationParamDescriptor->headArrayStatusPtr[rowNumberParamArray] = SQL_PARAM_ERROR;
@@ -4155,6 +4156,7 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 		return sqlReturn (SQL_ERROR, "HY000", "General error :: OdbcStatement::sqlPutData");
 
 	DescRecord *binding = getInputRecord (parameterNeedData);
+	std::vector<char> bytes;
 
 	if ( valueSize != SQL_NULL_DATA && binding->isBlobOrArray && isStreamedType( binding->conciseType ) )
 	{
@@ -4166,6 +4168,9 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 				valueSize = (SQLLEN)( wideLength( (WideChar*)value ) * sizeof(WideChar) );
 			else // if ( binding->conciseType == SQL_C_CHAR )
 				valueSize = (SQLINTEGER)strlen( (char*)value );
+
+		if ( binding->conciseType == SQL_C_WCHAR )
+			binding->joinBytes( value, valueSize, bytes );
 
 		if( valueSize )
 		{
@@ -4196,6 +4201,7 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 		{
 			binding->startedTransfer = true;
 			binding->highSurrogate = 0;
+			binding->hasHalfUnit = false;
 		}
 
 		if ( valueSize == SQL_NTS )
@@ -4203,6 +4209,9 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 				valueSize = (SQLLEN)( wideLength( (WideChar*)value ) * sizeof(WideChar) );
 			else // if ( binding->conciseType == SQL_C_CHAR )
 				valueSize = (SQLINTEGER)strlen( (char*)value );
+
+		if ( binding->conciseType == SQL_C_WCHAR )
+			binding->joinBytes( value, valueSize, bytes );
 
 		CBindColumn &bindParam = (*listBindIn)[ parameterNeedData - 1 ];
 

@@ -12,6 +12,10 @@
 	Target architecture override for Windows. Only 'Win32' (x86) is used today;
 	all other architectures are built natively by the host runner.
 	Ignored on Linux and macOS. When set, passed to cmake as '-A <arch>'.
+
+.Parameter Python
+	Also run the tests in tests/python. They need Python 3 and install pyodbc from
+	PyPI into an environment of their own in the build directory.
 #>
 
 param(
@@ -22,7 +26,9 @@ param(
 	[string]$Architecture = '',
 
 	[ValidateSet('None', 'Asan', 'Valgrind')]
-	[string]$Sanitizer = 'None'
+	[string]$Sanitizer = 'None',
+
+	[switch]$Python
 )
 
 # Detect OS
@@ -277,6 +283,16 @@ task test build, build-test-databases, install, {
 	}
 
 	print Green "All $passed test runs passed."
+
+	if ($Python) {
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$TestRoot/TEST.FB50.FDB;UID=SYSDBA;PWD=masterkey;CHARSET=UTF8;CLIENT=$script:ClientPath"
+		print Cyan '--- Test run: pyodbc ---'
+		$venv = Join-Path $BuildDir 'python'
+		exec { python -m venv $venv }
+		$venvPython = if ($IsWindowsOS) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
+		exec { & $venvPython -m pip install --quiet --disable-pip-version-check --only-binary ':all:' -r (Join-Path $BuildRoot 'tests/python/requirements.txt') }
+		exec { & $venvPython (Join-Path $BuildRoot 'tests/python/test_pyodbc.py') }
+	}
 }
 
 # Synopsis: Register the ODBC driver on the system.
