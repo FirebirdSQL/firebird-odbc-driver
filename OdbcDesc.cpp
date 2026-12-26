@@ -190,6 +190,24 @@ void OdbcDesc::clearDefined()
 	bDefined = false;
 }
 
+SQLRETURN OdbcDesc::sqlCopyDesc(OdbcDesc *source)
+{
+	clearErrors();
+
+	if ( source == this )
+		return headType == odtImplementationRow
+			? sqlReturn (SQL_ERROR, "HY016", "Cannot modify an implementation row descriptor") : sqlSuccess();
+
+	if ( connection->isDescriptorBusy( this ) )
+		return sqlReturn (SQL_ERROR, "HY010", "Function sequence error");
+
+	const SQLRETURN ret = *this = *source;
+
+	if ( SQL_SUCCEEDED( ret ) )
+		connection->descriptorChanged( this );
+	return ret;
+}
+
 SQLRETURN OdbcDesc::operator =(OdbcDesc &sour)
 {
 	if( headType == odtImplementationRow )
@@ -221,7 +239,8 @@ SQLRETURN OdbcDesc::operator =(OdbcDesc &sour)
 			rec.sizeColumnExtendedFetch = srcrec->sizeColumnExtendedFetch;
 		}
 
-		rec.isDefined = true;
+		// Record 0 is the bookmark. It is bound only if the program has bound it.
+		rec.isDefined = n > 0 || ( srcrec && srcrec->isDefined );
 	}
 
 	return sqlSuccess();
@@ -494,8 +513,8 @@ SQLRETURN OdbcDesc::sqlGetDescField(int recNumber, int fieldId, SQLPOINTER ptr, 
 			case odtApplicationParameter:
 			case odtApplicationRow:
 				if (ptr)
-					*(SQLUINTEGER*) ptr = headArraySize,
-					size = sizeof (SQLUINTEGER);
+					*(SQLULEN*) ptr = headArraySize,
+					size = sizeof (SQLULEN);
 				break;
 			default:
 				return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
@@ -978,9 +997,29 @@ SQLRETURN OdbcDesc::sqlSetDescField(int recNumber, int fieldId, SQLPOINTER value
 			case odtApplicationRow:
 			case odtApplicationParameter:
 			case odtImplementationParameter:
-#pragma FB_COMPILER_MESSAGE("If modify value realized ReAlloc FIXME!")
-				headCount = (SQLSMALLINT)(intptr_t)value;
+			{
+				const SQLSMALLINT count = (SQLSMALLINT)(intptr_t)value;
+
+				if ( count < 0 )
+					return sqlReturn (SQL_ERROR, "07009", "Invalid descriptor index");
+
+				// Records that a smaller count removes are no longer bound
+				if ( count < headCount && headType != odtImplementationParameter )
+				{
+					if ( connection->isDescriptorBusy( this ) )
+						return sqlReturn (SQL_ERROR, "HY010", "Function sequence error");
+
+					for ( int n = count + 1; n < recordSlots; ++n )
+					{
+						delete records[n];
+						records[n] = NULL;
+					}
+					headCount = count;
+					connection->descriptorChanged( this );
+				}
+				headCount = count;
 				break;
+			}
 			default:
 				return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
 			}
@@ -1128,7 +1167,7 @@ SQLRETURN OdbcDesc::sqlSetDescField(int recNumber, int fieldId, SQLPOINTER value
 			if(headType == odtImplementationParameter)
 			{
 				if (record)
-					record->name = (const char*)value;
+					record->name = !value ? "" : length < 0 ? (const char*)value : std::string( (const char*)value, length ).c_str();
 			}
 			else
 				return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
@@ -1313,16 +1352,22 @@ SQLRETURN OdbcDesc::sqlGetDescRec(	SQLSMALLINT recNumber,
 
 	try
 	{
+		// A name that was cut does not keep the rest from being returned
 		rc = returnStringInfo (name, bufferLength,stringLengthPtr,record->name.getString());
-		if( rc )
-			return rc;
 
-		*typePtr = implRecord ? verboseSqlType( conciseSqlType( record->type, record->datetimeIntervalCode ) ) : record->type;
-		*subTypePtr = implRecord ? datetimeIntervalCodeOf( conciseSqlType( record->type, record->datetimeIntervalCode ) ) : record->datetimeIntervalCode;
-		*lengthPtr = record->octetLength;
-		*precisionPtr = record->precision;
-		*scalePtr = record->scale;
-		*nullablePtr = record->nullable;
+		if ( typePtr )
+			*typePtr = implRecord ? verboseSqlType( conciseSqlType( record->type, record->datetimeIntervalCode ) ) : record->type;
+		if ( subTypePtr )
+			*subTypePtr = implRecord ? datetimeIntervalCodeOf( conciseSqlType( record->type, record->datetimeIntervalCode ) ) : record->datetimeIntervalCode;
+		if ( lengthPtr )
+			*lengthPtr = record->octetLength;
+		if ( precisionPtr )
+			*precisionPtr = record->precision;
+		if ( scalePtr )
+			*scalePtr = record->scale;
+		if ( nullablePtr )
+			*nullablePtr = record->nullable;
+		return rc;
 	}
 	catch (const SQLException &ex)
 	{
@@ -1352,10 +1397,10 @@ SQLRETURN OdbcDesc::sqlSetDescRec(	SQLSMALLINT	recNumber,
 	DescRecord *record = NULL;
 
 	if(	headType == odtImplementationRow )
-		return sqlReturn (SQL_ERROR, "HY091", "Invalid descriptor field identifier");
+		return sqlReturn (SQL_ERROR, "HY016", "Cannot modify an implementation row descriptor");
 
-	if ( recNumber > headCount )
-		return sqlReturn (SQL_NO_DATA_FOUND, "HY021", "Inconsistent descriptor information");
+	if ( recNumber < 0 )
+		return sqlReturn (SQL_ERROR, "07009", "Invalid descriptor index");
 
 	record = getDescRecord (recNumber);
 
@@ -1363,9 +1408,18 @@ SQLRETURN OdbcDesc::sqlSetDescRec(	SQLSMALLINT	recNumber,
 	{
 		record->type = type;
 		record->datetimeIntervalCode = subType;
+		record->conciseType = conciseSqlType( type, subType );
 		record->octetLength = length;
+		record->length = length;
+		record->sizeColumnExtendedFetch = length;
 		record->precision = precision;
 		record->scale = scale;
+
+		if ( headType == odtImplementationParameter )
+			return sqlSuccess();	// it has no pointers
+
+		record->isDefined = true;
+		record->isPrepared = false;
 		record->dataPtr = dataPtr;
 		record->octetLengthPtr = stringLengthPtr;
 		record->indicatorPtr = indicatorPtr;

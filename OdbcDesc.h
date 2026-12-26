@@ -113,6 +113,7 @@ public:
 	void setDefaultImplDesc (StatementMetaData * ptMetaDataOut, StatementMetaData * ptMetaDataIn = NULL);
 	void allocBookmarkField();
 	SQLRETURN operator =(OdbcDesc &sour);
+	SQLRETURN sqlCopyDesc(OdbcDesc *source);
 	void defFromMetaDataIn(int recNumber, DescRecord * record);
 	void defFromMetaDataOut(int recNumber, DescRecord * record);
 	int getConciseType(int type);

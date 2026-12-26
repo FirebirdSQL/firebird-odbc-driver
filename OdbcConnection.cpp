@@ -2253,8 +2253,28 @@ OdbcDesc* OdbcConnection::allocDescriptor(OdbcDescType type)
 	return descriptor;
 }
 
+// The bindings of the statements that use the descriptor have to be made again
+void OdbcConnection::descriptorChanged(OdbcDesc * descriptor)
+{
+	for (OdbcStatement *statement = statements; statement; statement = (OdbcStatement*)statement->next)
+		statement->descriptorChanged( descriptor );
+}
+
+// True if a statement waits for the data of parameters that the descriptor binds
+bool OdbcConnection::isDescriptorBusy(OdbcDesc * descriptor)
+{
+	for (OdbcStatement *statement = statements; statement; statement = (OdbcStatement*)statement->next)
+		if ( statement->isWaitingForDataOf( descriptor ) )
+			return true;
+	return false;
+}
+
 void OdbcConnection::descriptorDeleted(OdbcDesc * descriptor)
 {
+	if ( descriptor->headAllocType == SQL_DESC_ALLOC_USER )
+		for (OdbcStatement *statement = statements; statement; statement = (OdbcStatement*)statement->next)
+			statement->descriptorFreed( descriptor );
+
 	for (OdbcDesc **ptr = &descriptors; *ptr; ptr = (OdbcDesc**)&(*ptr)->next)
 		if (*ptr == descriptor)
 		{
@@ -2318,8 +2338,6 @@ SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int b
 		return sqlReturn (SQL_ERROR, "HYC00", "Optional feature not implemented");
 	}
 
-	SQLINTEGER len = bufferLength;
-	lengthPtr = &len;
 	if (string)
 		return returnStringInfo (ptr, bufferLength, lengthPtr, string);
 
