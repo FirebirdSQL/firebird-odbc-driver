@@ -116,6 +116,7 @@ add_executable(firebird_odbc_tests
     test_odbc38_compliance.cpp
     test_guid_and_binary.cpp
     test_odbc_string.cpp
+    test_old_reports.cpp
     # NOTE: test_phase7_crusher_fixes.cpp and test_phase11_typeinfo_timeout_pool.cpp
     # are NOT included here — their tests are already present (with GTEST_SKIP markers)
     # in the Category B files (test_descriptor.cpp, test_connect_options.cpp,
