@@ -298,18 +298,20 @@ void Attachment::createDatabase(const char *dbName, Properties *properties)
 
 void Attachment::openDatabase(const char *dbName, Properties *properties)
 {
+	// The first connections wait for each other, the later ones only while the library is
+	// loaded: that calls its first functions
+	std::unique_lock<std::mutex> alone( firstUseMutex, std::defer_lock );
+#if PREPARE_FIRST_USE
+	alone.lock();
+#endif
+
 	if( !GDS )
 		loadClientLiblary( properties );
 
-	// The first connections wait for each other, the later ones don't
 	const bool firstUse = needsPreparation( GDS );
-	std::unique_lock<std::mutex> alone( firstUseMutex, std::defer_lock );
-	if ( firstUse )
-	{
-		alone.lock();
-		if ( preparedConnections.count( { GDS->_Handle, false } ) || preparedConnections.count( { GDS->_Handle, true } ) )
-			alone.unlock();
-	}
+	if ( alone.owns_lock() && ( !firstUse
+			|| preparedConnections.count( { GDS->_Handle, false } ) || preparedConnections.count( { GDS->_Handle, true } ) ) )
+		alone.unlock();
 
 	const char *dialect = properties->findValue ("dialect", NULL);
 
