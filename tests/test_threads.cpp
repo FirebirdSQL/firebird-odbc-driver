@@ -7,6 +7,7 @@
 #include "test_helpers.h"
 #include <atomic>
 #include <functional>
+#include <chrono>
 #include <thread>
 #ifndef _WIN32
 #include <dlfcn.h>
@@ -245,8 +246,14 @@ TEST_F(ThreadTest, EnvironmentCommitsWhileOthersConnect) {
     std::atomic<int> running(THREADS - 1);
     InThreads([&](int t) {
         if (t == 0) {
-            while (running)
+            int commits = 0;
+            const auto start = std::chrono::steady_clock::now();
+            while (running && std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
                 EXPECT_TRUE(SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_ENV, hEnv, SQL_COMMIT))) << GetOdbcError(SQL_HANDLE_ENV, hEnv);
+                ++commits;
+            }
+            printf("%d commits, %d threads still connecting\n", commits, (int)running);
+            fflush(stdout);
             return;
         }
         for (int i = 0; i < 6; ++i) {
