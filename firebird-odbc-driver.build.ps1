@@ -119,6 +119,7 @@ task build-test-databases {
 	$envPath = if ($FirebirdBranch) { "$TestRoot/snapshot-$FirebirdBranch" } else { "$TestRoot/fb$($fbVersion -replace '\.','')" }
 	$dbPathUtf8 = "$TestRoot/TEST.FB50.FDB"
 	$dbPathIso = "$TestRoot/TEST-ISO.FB50.FDB"
+	$dbPathIsoUtf8 = "$TestRoot/TEST-ISO-UTF8.FB50.FDB"
 	$dbPathWin = "$TestRoot/TEST-WIN1252.FB50.FDB"
 	$dbPathNone = "$TestRoot/TEST-NONE.FB50.FDB"
 
@@ -178,11 +179,20 @@ task build-test-databases {
 	New-FirebirdDatabase -Database $dbPathIso -Environment $fb -Charset ISO8859_1 -Force
 	print Green "ISO8859_1 database created: $dbPathIso"
 
+	New-FirebirdDatabase -Database $dbPathIsoUtf8 -Environment $fb -Charset ISO8859_1 -Force
+	print Green "ISO8859_1 database for the UTF8 charset created: $dbPathIsoUtf8"
+
 	New-FirebirdDatabase -Database $dbPathWin -Environment $fb -Charset WIN1252 -Force
 	print Green "WIN1252 database created: $dbPathWin"
 
 	New-FirebirdDatabase -Database $dbPathNone -Environment $fb -Charset NONE -Force
 	print Green "NONE database created: $dbPathNone"
+
+	# Waiting for the disk after every commit would take most of the time of the tests
+	$gfix = "$($fb.GetIsqlPath())" -replace 'isql(\.exe)?$', 'gfix$1'
+	foreach ($database in $dbPathUtf8, $dbPathIso, $dbPathIsoUtf8, $dbPathWin, $dbPathNone) {
+		exec { & $gfix -write async -user SYSDBA $database }
+	}
 
 	# Determine client library path
 	if ($IsWindowsOS) {
@@ -267,27 +277,24 @@ task test build, build-test-databases, install, {
 	$testConfigs = @(
 		@{ Database = "$TestRoot/TEST.FB50.FDB";     Charset = 'UTF8';      Label = 'UTF8 database, UTF8 charset';          Filter = $null }
 		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'ISO8859_1'; Label = 'ISO8859_1 database, ISO8859_1 charset'; Filter = $otherFilter }
-		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'UTF8';      Label = 'ISO8859_1 database, UTF8 charset';      Filter = $charsetFilter }
+		@{ Database = "$TestRoot/TEST-ISO-UTF8.FB50.FDB"; Charset = 'UTF8';      Label = 'ISO8859_1 database, UTF8 charset';      Filter = $charsetFilter }
 		@{ Database = "$TestRoot/TEST-WIN1252.FB50.FDB"; Charset = 'WIN1252'; Label = 'WIN1252 database, WIN1252 charset'; Filter = $otherFilter }
 		@{ Database = "$TestRoot/TEST-NONE.FB50.FDB"; Charset = 'NONE';     Label = 'NONE database, NONE charset';          Filter = $otherFilter }
 	)
 
-	$passed = 0
-	foreach ($cfg in $testConfigs) {
-		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
-		print Cyan "--- Test run: $($cfg.Label) ---"
-		print Cyan "    Connection: $env:FIREBIRD_ODBC_CONNECTION"
+	$testExe = if ($IsWindowsOS) {
+		Join-Path $BuildDir 'tests' $Configuration 'firebird_odbc_tests.exe'
+	} else {
+		Join-Path $BuildDir 'tests' 'firebird_odbc_tests'
+	}
 
-		$testExe = if ($IsWindowsOS) {
-			Join-Path $BuildDir 'tests' $Configuration 'firebird_odbc_tests.exe'
-		} else {
-			Join-Path $BuildDir 'tests' 'firebird_odbc_tests'
-		}
-
+	# Every configuration has a database of its own, so they all run at the same time.
+	$runs = foreach ($cfg in $testConfigs) {
 		if ($Sanitizer -eq 'Valgrind' -and -not $IsWindowsOS) {
 			# Run the test executable once under Valgrind. CTest would start a new
 			# Valgrind process for each test, which is far slower.
-			$valgrindArgs = @(
+			$command = 'valgrind'
+			$arguments = @(
 				'--leak-check=full'
 				'--keep-debuginfo=yes'	# or valgrind.supp cannot tell unloaded libraries
 				'--show-leak-kinds=definite'
@@ -297,34 +304,58 @@ task test build, build-test-databases, install, {
 				'--fair-sched=yes'
 				'--error-exitcode=1'
 				"--suppressions=$(Join-Path $BuildRoot 'valgrind.supp')"
+				$testExe
+				"--gtest_filter=$(if ($cfg.Filter) { $cfg.Filter } else { '*' })"
 			)
-			$filter = if ($cfg.Filter) { $cfg.Filter } else { '*' }
-			print Cyan "    Valgrind, filter: $filter"
-			# Some tests look for the driver relative to the working directory.
-			Push-Location (Join-Path $BuildDir 'tests')
-			try {
-				exec { valgrind @valgrindArgs $testExe "--gtest_filter=$filter" }
-			} finally {
-				Pop-Location
-			}
 		} elseif ($cfg.Filter) {
 			# In one process, which is much faster than CTest with a process for each test
-			print Cyan "    Filter: $($cfg.Filter)"
-			# Some tests look for the driver relative to the working directory.
-			Push-Location (Join-Path $BuildDir 'tests')
-			try {
-				exec { & $testExe --gtest_filter=$($cfg.Filter) }
-			} finally {
-				Pop-Location
-			}
+			$command = $testExe
+			$arguments = @("--gtest_filter=$($cfg.Filter)")
 		} else {
-			# Run full suite for the primary (UTF8) configuration
-			exec { ctest --test-dir $BuildDir -C $Configuration --output-on-failure }
+			# The primary (UTF8) configuration
+			$command = 'ctest'
+			$arguments = @('--test-dir', $BuildDir, '-C', $Configuration, '--output-on-failure')
 		}
-		$passed++
+
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
+		$output = New-TemporaryFile
+		$errors = New-TemporaryFile
+		# Some tests look for the driver relative to the working directory.
+		$started = Get-Date
+		$process = Start-Process -FilePath $command -ArgumentList ($arguments | ForEach-Object { "`"$_`"" }) `
+			-WorkingDirectory (Join-Path $BuildDir 'tests') -NoNewWindow -PassThru `
+			-RedirectStandardOutput $output -RedirectStandardError $errors
+		$null = $process.Handle	# or Windows forgets the exit code
+		@{ Label = $cfg.Label; Connection = $env:FIREBIRD_ODBC_CONNECTION; Started = $started; Process = $process; Output = $output; Errors = $errors }
 	}
 
-	print Green "All $passed test runs passed."
+	# Before the time limit of the CI job, which would discard the output
+	$deadline = (Get-Date).AddMinutes(20)
+	$failed = @()
+	foreach ($run in $runs) {
+		$remaining = [Math]::Max(0, [int]($deadline - (Get-Date)).TotalMilliseconds)
+		$finished = $run.Process.WaitForExit($remaining)
+		if (-not $finished) {
+			$run.Process.Kill($true)
+			$run.Process.WaitForExit()
+		}
+
+		print Cyan "--- Test run: $($run.Label) ---"
+		print Cyan "    Connection: $($run.Connection)"
+		Get-Content $run.Output, $run.Errors | Out-Host
+		if (-not $finished) {
+			print Red "Stopped, because it didn't finish in time: $($run.Label)"
+			$failed += $run.Label
+		} elseif ($run.Process.ExitCode -ne 0) {
+			print Red "Failed with exit code $($run.Process.ExitCode): $($run.Label)"
+			$failed += $run.Label
+		} else {
+			print Green "Passed in $([int]($run.Process.ExitTime - $run.Started).TotalSeconds) s: $($run.Label)"
+		}
+	}
+	assert (-not $failed) "Failed test runs: $($failed -join '; ')"
+
+	print Green "All $($runs.Count) test runs passed."
 
 	if ($Python) {
 		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$TestRoot/TEST.FB50.FDB;UID=SYSDBA;PWD=masterkey;CHARSET=UTF8;CLIENT=$script:ClientPath"

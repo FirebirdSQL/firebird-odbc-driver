@@ -2,11 +2,10 @@ name: Build and Test
 
 on:
   push:
-    # Run on all branches, but not on tags (release.yml handles tags)
+    # Other branches are tested by their pull request, or with workflow_dispatch.
+    # release.yml handles tags.
     branches:
-      - '**'
-    tags-ignore:
-      - '**'
+      - master
   pull_request:
   workflow_call:
     inputs:

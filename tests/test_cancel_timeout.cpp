@@ -202,6 +202,7 @@ TEST_F(CancelTimeoutTest, TimeoutStopsAPreparedStatementWithParameters) {
 TEST_F(CancelTimeoutTest, StatementAndConnectionWorkAfterATimeout) {
     SetTimeout(hStmt, 1);
     ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    SetTimeout(hStmt, 30);      // on a busy machine a short query can take over a second
     for (int i = 0; i < 20; ++i) {
         EXPECT_EQ(QueryInt(hStmt, "SELECT 1 FROM RDB$DATABASE"), 1);
         EXPECT_EQ(QueryInt(other, "SELECT 2 FROM RDB$DATABASE"), 2);
@@ -211,12 +212,12 @@ TEST_F(CancelTimeoutTest, StatementAndConnectionWorkAfterATimeout) {
 // The limit is for one call. The time an application takes between two calls
 // does not count, and a finished call leaves nothing behind that fires later.
 TEST_F(CancelTimeoutTest, PausesBetweenCallsDoNotCount) {
-    SetTimeout(hStmt, 1);
+    SetTimeout(hStmt, 3);
     ASSERT_TRUE(SQL_SUCCEEDED(Exec(hStmt, "SELECT FIRST 4 RDB$FIELD_NAME FROM RDB$FIELDS")));
     int rows = 0;
     while (SQLFetch(hStmt) == SQL_SUCCESS) {
         ++rows;
-        if (rows < 3) std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        if (rows == 2) std::this_thread::sleep_for(std::chrono::milliseconds(3300));
     }
     EXPECT_EQ(rows, 4) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
 }
@@ -224,10 +225,10 @@ TEST_F(CancelTimeoutTest, PausesBetweenCallsDoNotCount) {
 // The limit has passed while nothing ran. A call of a statement without a limit
 // that runs then must not be stopped.
 TEST_F(CancelTimeoutTest, ExpiredLimitDoesNotStopAnotherStatement) {
-    SetTimeout(hStmt, 1);
+    SetTimeout(hStmt, 3);
     EXPECT_EQ(QueryInt(hStmt, "SELECT 1 FROM RDB$DATABASE"), 1);
     auto start = Clock::now();
-    while (Since(start) < 1.6)
+    while (Since(start) < 3.5)
         ASSERT_TRUE(SQL_SUCCEEDED(Exec(other,
             "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < 200000) DO I = I + 1; END")))
             << GetOdbcError(SQL_HANDLE_STMT, other);
