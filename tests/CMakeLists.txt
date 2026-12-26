@@ -105,6 +105,7 @@ add_executable(firebird_odbc_tests
     test_server_version.cpp
     test_scrollable_cursor.cpp
     test_wide_errors.cpp
+    test_wide_functions.cpp
     test_wide_characters.cpp
 
     # Category C — all tests SKIP'd (features not yet on upstream master)

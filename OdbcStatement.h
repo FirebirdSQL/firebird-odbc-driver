@@ -130,6 +130,10 @@ public:
 	bool isReturnValueBound();
 	SQLRETURN updateReturnValue();
 	void resetBindings();
+	void descriptorChanged(OdbcDesc * descriptor);
+	void descriptorFreed(OdbcDesc * descriptor);
+	bool isWaitingForDataOf(OdbcDesc * descriptor);
+	SQLRETURN useDescriptor(OdbcDesc *& current, OdbcDesc * automatic, OdbcDesc * descriptor);
 	DescRecord * getInputRecord( int input );
 	void setResultSet (ResultSet *results, bool fromSystemCatalog = true);
 	void releaseResultSet();
@@ -187,6 +191,7 @@ public:
 	std::string			returnValueCall;	// the text of {? = call ...}, else empty
 	bool				isCallOfSelectable;	// {? = call ...} of a procedure with SUSPEND
     int                 parameterNeedData;
+	bool				waitingForData;		// SQL_NEED_DATA was returned
 	bool				eof;
 	std::atomic<bool>	cancel;				// SQLCancel was called: no more rows
 	int					countFetched;
