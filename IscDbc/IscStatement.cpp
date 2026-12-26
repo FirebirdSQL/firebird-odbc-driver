@@ -928,6 +928,7 @@ void IscStatement::executeBatch()
 {
 	struct Resources
 	{
+		IscConnection*			connection;
 		IMetadataBuilder*		builder = nullptr;
 		IMessageMetadata*		metadata = nullptr;
 		IXpbBuilder*			options = nullptr;
@@ -935,16 +936,29 @@ void IscStatement::executeBatch()
 		IBatchCompletionState*	result = nullptr;
 		IStatus*				setStatus = nullptr;
 
+		explicit Resources( IscConnection* connect ) : connection( connect ) {}
+
+		// If a cancel stopped this, the server would keep the batch open and refuse
+		// every later batch of the statement
+		void releaseBatch()
+		{
+			if ( !batch )
+				return;
+			IscConnection::Uninterruptible protect( connection );
+			batch->release();
+			batch = nullptr;
+		}
+
 		~Resources()
 		{
 			if ( setStatus ) setStatus->dispose();
 			if ( result ) result->dispose();
-			if ( batch ) batch->release();
+			releaseBatch();
 			if ( options ) options->dispose();
 			if ( metadata ) metadata->release();
 			if ( builder ) builder->release();
 		}
-	} use;
+	} use( connection );
 
 	const size_t numberColumns = batchColumns.size();
 	const size_t numberSets = numberColumns ? batchValues.size() / numberColumns : 0;
@@ -1083,8 +1097,7 @@ void IscStatement::executeBatch()
 				THROW_ISC_EXCEPTION( connection, use.setStatus );
 			}
 
-			use.batch->close( &status );
-			use.batch = nullptr;
+			use.releaseBatch();
 		}
 	}
 	catch ( const FbException& error )
