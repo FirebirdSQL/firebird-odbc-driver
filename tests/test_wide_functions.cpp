@@ -308,7 +308,7 @@ TEST_F(WideFunctionsTest, NameOfACursorThatIsCut) {
 TEST_F(WideFunctionsTest, BrowseConnect) {
     std::string conn = GetConnectionString(), driver, rest, database;
     for (size_t at = 0; at < conn.size();) {
-        const size_t end = std::min(conn.find(';', at), conn.size());
+        const size_t end = (std::min)(conn.find(';', at), conn.size());
         const std::string part = conn.substr(at, end - at), key = part.substr(0, part.find('='));
         if (key == "Driver" || key == "DRIVER") driver = part;
         else if (key == "Database" || key == "DATABASE" || key == "Dbname" || key == "DBNAME") database = part.substr(part.find('=') + 1);
