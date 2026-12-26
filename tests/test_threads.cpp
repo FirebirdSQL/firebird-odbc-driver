@@ -126,6 +126,26 @@ TEST_F(ThreadTest, WithoutAnotherConnection) {
 
 // ===== One connection for all threads =====
 
+// Without the connection of the other tests: these are the first ones of the process.
+// The client library of Firebird 3 for Windows isn't safe for threads then.
+class FirstConnectionsTest : public ThreadTest {
+protected:
+    void SetUp() override {
+        if (GetConnectionString().empty()) GTEST_SKIP() << "FIREBIRD_ODBC_CONNECTION not set";
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &hEnv)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3, 0)));
+    }
+};
+
+TEST_F(FirstConnectionsTest, ConnectAndQueryAtTheSameTime) {
+    InThreads([this](int t) {
+        SQLHDBC dbc;
+        if (!Connect(hEnv, dbc)) return;
+        Query(dbc, t, 3);
+        Disconnect(dbc);
+    });
+}
+
 TEST_F(ThreadTest, StatementsOfOneConnection) {
     InThreads([this](int t) { Query(hDbc, t, 40); });
 }

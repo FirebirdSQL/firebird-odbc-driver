@@ -33,6 +33,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <string>
+#include <map>
+#include <mutex>
+#include <utility>
+#include <vector>
 #include "IscDbc.h"
 #include "Attachment.h"
 #include "SQLError.h"
@@ -54,6 +58,101 @@ static char databaseInfoItems [] = {
 using namespace Firebird;
 
 namespace IscDbcLibrary {
+
+//////////////////////////////////////////////////////////////////////
+// First use of a client library
+//
+// Firebird 3 for Windows is built with a compiler whose static variables are not safe
+// for threads. The client library and the engine fill the function table of each of their
+// interfaces when they create its first object. A second thread could find the table there,
+// but empty, and crashed, mostly in SQLPrepare. So the driver opens the first connection
+// alone, and uses these interfaces once before the program gets the connection.
+
+#if defined(_WINDOWS) && !defined(PREPARE_FIRST_USE)
+#define PREPARE_FIRST_USE	1
+#endif
+
+static std::mutex firstUseMutex;
+// Open connections for which that is done: of a client library, embedded or over a network.
+// Without any, the libraries can be unloaded, and the next connection starts again.
+static std::map<std::pair<void*, bool>, int> preparedConnections;
+
+static bool needsPreparation( CFbDll * GDS )
+{
+#if PREPARE_FIRST_USE
+	return GDS->_master->getUtilInterface()->getClientVersion() >> 8 == 3;
+#else
+	return false;
+#endif
+}
+
+static void useInterfaces( CFbDll * GDS, IAttachment * database )
+{
+	IMaster * master = GDS->_master;
+	ThrowStatusWrapper status( GDS->_status );
+	IXpbBuilder * tpb = nullptr;
+	ITransaction * transaction = nullptr;
+	IBlob * blob = nullptr;
+	IStatement * statement = nullptr;
+	IMessageMetadata * input = nullptr;
+	IMessageMetadata * output = nullptr;
+	IMetadataBuilder * builder = nullptr;
+	IResultSet * rows = nullptr;
+
+	// Not worth an error: the program can still use the connection
+	try
+	{
+		tpb = master->getUtilInterface()->getXpbBuilder( &status, IXpbBuilder::TPB, NULL, 0 );
+		tpb->insertTag( &status, isc_tpb_read );
+		tpb->insertTag( &status, isc_tpb_nowait );
+		tpb->insertTag( &status, isc_tpb_read_committed );
+		tpb->insertTag( &status, isc_tpb_rec_version );
+		transaction = database->startTransaction( &status, tpb->getBufferLength( &status ), tpb->getBuffer( &status ) );
+
+		statement = database->prepare( &status, transaction, 0, "SELECT 1 FROM RDB$DATABASE", SQL_DIALECT_V6,
+			IStatement::PREPARE_PREFETCH_METADATA );
+		input = statement->getInputMetadata( &status );
+		output = statement->getOutputMetadata( &status );
+		builder = output->getBuilder( &status );
+		std::vector<unsigned char> row( output->getMessageLength( &status ) + 1 );
+		rows = statement->openCursor( &status, transaction, input, NULL, output, 0 );
+		rows->fetchNext( &status, row.data() );
+		rows->close( &status );
+		rows = nullptr;
+		statement->free( &status );
+		statement = nullptr;
+
+		ISC_QUAD id;
+		blob = database->createBlob( &status, transaction, &id, 0, NULL );
+		blob->putSegment( &status, 1, "x" );
+		blob->close( &status );
+		blob = nullptr;
+		blob = database->openBlob( &status, transaction, &id, 0, NULL );
+		blob->close( &status );
+		blob = nullptr;
+
+		transaction->commit( &status );
+		transaction = nullptr;
+	}
+	catch( const FbException& )
+	{
+	}
+
+	if ( rows ) rows->release();
+	if ( builder ) builder->release();
+	if ( output ) output->release();
+	if ( input ) input->release();
+	if ( statement ) statement->release();
+	if ( blob ) blob->release();
+	if ( transaction )
+	{
+		CheckStatusWrapper ignored( GDS->_status );
+		transaction->rollback( &ignored );
+		if ( ignored.getState() & IStatus::STATE_ERRORS )
+			transaction->release();
+	}
+	if ( tpb ) tpb->dispose();
+}
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
@@ -86,10 +185,19 @@ Attachment::Attachment()
 	sensitiveIdentifier = false;
 	autoQuotedIdentifier = false;
 	transactionIsolation = 0;
+	preparedFirstUse = false;
 }
 
 Attachment::~Attachment()
 {
+	if ( preparedFirstUse )
+	{
+		std::lock_guard<std::mutex> lock( firstUseMutex );
+		const auto prepared = preparedConnections.find( { GDS->_Handle, overNetwork } );
+		if ( --prepared->second == 0 )
+			preparedConnections.erase( prepared );
+	}
+
 	if ( GDS && databaseHandle ) {
 
 		ThrowStatusWrapper status( GDS->_status );
@@ -192,6 +300,16 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 {
 	if( !GDS )
 		loadClientLiblary( properties );
+
+	// The first connections wait for each other, the later ones don't
+	const bool firstUse = needsPreparation( GDS );
+	std::unique_lock<std::mutex> alone( firstUseMutex, std::defer_lock );
+	if ( firstUse )
+	{
+		alone.lock();
+		if ( preparedConnections.count( { GDS->_Handle, false } ) || preparedConnections.count( { GDS->_Handle, true } ) )
+			alone.unlock();
+	}
 
 	const char *dialect = properties->findValue ("dialect", NULL);
 
@@ -588,6 +706,17 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 		dsn = property;
 
 	checkAdmin();
+
+	if ( firstUse && databaseHandle )
+	{
+		if ( !alone.owns_lock() )
+			alone.lock();
+		int & connections = preparedConnections[ { GDS->_Handle, overNetwork } ];
+		if ( !connections )
+			useInterfaces( GDS, databaseHandle );
+		++connections;
+		preparedFirstUse = true;
+	}
 }
 
 void Attachment::addRef()
