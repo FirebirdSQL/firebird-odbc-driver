@@ -249,6 +249,50 @@ function Start-TestServer($Environment) {
 	throw "The Firebird server doesn't listen on port $ServerPort"
 }
 
+# Prints what every thread of the test programs that $Process has started, or is itself, is
+# doing: twice, to tell a thread that waits from one that is busy.
+function Show-Stacks($Process) {
+	if ($env:GITHUB_ACTIONS -and $IsLinuxOS -and -not (Get-Command gdb -ErrorAction SilentlyContinue)) {
+		sudo apt-get install -y gdb | Out-Null
+	}
+	foreach ($test in Get-Process -Name 'firebird_odbc*' -ErrorAction SilentlyContinue) {
+		$ancestor = $test
+		while ($ancestor -and $ancestor.Id -ne $Process.Id) { $ancestor = $ancestor.Parent }
+		if (-not $ancestor) { continue }
+
+		$id = $test.Id
+		if ($IsWindowsOS) {
+			$arch = if ($Architecture -eq 'Win32') { 'x86' } elseif ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+			$command = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\$arch\cdb.exe"
+			$symbols = "$BuildDir\$Configuration;$BuildDir\tests\$Configuration;srv*$BuildDir\symbols*https://msdl.microsoft.com/download/symbols"
+			$arguments = "-pv -p $id -lines -y `"$symbols`" -c `"~*kn 60;lm;qd`""
+		} elseif ($IsMacOSX) {
+			$command = 'sudo'
+			$arguments = "-n sample $id 2 -mayDie"
+		} else {
+			# Only root may look at a process that isn't a child
+			$command = 'sudo'
+			$arguments = "-n env DEBUGINFOD_URLS= gdb -p $id -batch -ex `"thread apply all backtrace 60`" -ex `"info sharedlibrary`""
+		}
+		foreach ($time in 1, 2) {
+			print Cyan "--- Threads of process $id, $time of 2 ---"
+			$output = New-TemporaryFile
+			$errors = New-TemporaryFile
+			try {
+				$debugger = Start-Process -FilePath $command -ArgumentList $arguments -NoNewWindow -PassThru `
+					-RedirectStandardOutput $output -RedirectStandardError $errors
+				if (-not $debugger.WaitForExit(120000)) {
+					$debugger.Kill($true)
+					print Red 'The debugger did not finish in time.'
+				}
+				Get-Content $output, $errors | Out-Host
+			} catch {
+				print Red "The threads cannot be shown: $_"
+			}
+		}
+	}
+}
+
 # Fails if a check fails that is not in known-failures.txt, or if one of those passes.
 function Invoke-Crusher($ConnectionString) {
 	$version = '0.8.0'
@@ -390,12 +434,14 @@ task test build, build-test-databases, install, {
 	}
 
 	# Before the time limit of the CI job, which would discard the output
-	$deadline = (Get-Date).AddMinutes(20)
+	$deadline = (Get-Date).AddMinutes(15)
 	$failed = @()
 	foreach ($run in $runs) {
 		$remaining = [Math]::Max(0, [int]($deadline - (Get-Date)).TotalMilliseconds)
 		$finished = $run.Process.WaitForExit($remaining)
 		if (-not $finished) {
+			print Red "Not finished in time: $($run.Label)"
+			Show-Stacks $run.Process
 			$run.Process.Kill($true)
 			$run.Process.WaitForExit()
 		}
