@@ -7,6 +7,7 @@
 // - BINARY/VARBINARY type support (Firebird 4.0+)
 
 #include "test_helpers.h"
+#include <algorithm>
 #include <cstring>
 
 class GuidTest : public OdbcConnectedTest {};
