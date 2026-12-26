@@ -77,6 +77,10 @@ python tests/python/test_pyodbc.py
 
 `Invoke-Build test -Python` runs it after the other tests.
 
+### Several threads
+
+`test_threads.cpp` uses the driver in several threads at once. `Invoke-Build test -Configuration Debug -Sanitizer Tsan` runs it with ThreadSanitizer, which also finds accesses without a lock that did no harm this time (Linux only).
+
 ## Test categories
 
 Tests are organized into two categories, by what is expected of the driver in master:

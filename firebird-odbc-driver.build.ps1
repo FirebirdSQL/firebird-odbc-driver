@@ -29,7 +29,7 @@ param(
 	[ValidateSet('', 'Win32')]
 	[string]$Architecture = '',
 
-	[ValidateSet('None', 'Asan', 'Valgrind')]
+	[ValidateSet('None', 'Asan', 'Tsan', 'Valgrind')]
 	[string]$Sanitizer = 'None',
 
 	[switch]$Server,
@@ -95,6 +95,7 @@ task build {
 		} else {
 			switch ($Sanitizer) {
 				'Asan'     { $cmakeArgs += '-DBUILD_WITH_ASAN=ON' }
+				'Tsan'     { $cmakeArgs += '-DBUILD_WITH_TSAN=ON' }
 				'Valgrind' { $cmakeArgs += '-DBUILD_WITH_VALGRIND=ON' }
 			}
 		}
@@ -255,6 +256,12 @@ task test build, build-test-databases, install, {
 		print Cyan "ASAN_OPTIONS=$env:ASAN_OPTIONS"
 	}
 
+	if ($Sanitizer -eq 'Tsan' -and -not $IsWindowsOS) {
+		# Without the search for deadlocks: Firebird's engine makes it stop with an internal error
+		$env:TSAN_OPTIONS = "halt_on_error=1:exitcode=66:detect_deadlocks=0:suppressions=$(Join-Path $BuildRoot 'tsan.supp')"
+		print Cyan "TSAN_OPTIONS=$env:TSAN_OPTIONS"
+	}
+
 	# Test suites that exercise charset/encoding-sensitive code paths.
 	$charsetSensitiveSuites = @(
 		'WCharTest'
@@ -286,6 +293,12 @@ task test build, build-test-databases, install, {
 		Join-Path $BuildDir 'tests' $Configuration 'firebird_odbc_tests.exe'
 	} else {
 		Join-Path $BuildDir 'tests' 'firebird_odbc_tests'
+	}
+
+	# ThreadSanitizer is for the tests with several threads
+	if ($Sanitizer -eq 'Tsan') {
+		$testConfigs = @($testConfigs[0])
+		$testConfigs[0].Filter = 'ThreadTest.*:Cancel*:NetworkTest.SeveralClients'
 	}
 
 	# Every configuration has a database of its own, so they all run at the same time.
