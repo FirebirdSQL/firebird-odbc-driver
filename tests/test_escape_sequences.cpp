@@ -379,3 +379,48 @@ TEST_F(LiteralEscapeTest, ComparedAndStored) {
     EXPECT_EQ(Value("COUNT(*)", (std::string(T) + " WHERE V = {d '2026-06-15'}").c_str()), "1");
     EXPECT_EQ(Value("V", (std::string(T) + " WHERE ID = 1").c_str()), "2026-06-15");
 }
+
+// ===== {call} of procedures without compiled code (BLR) in the database =====
+
+class CallWithoutBlrTest : public LiteralEscapeTest {};
+
+TEST_F(CallWithoutBlrTest, ExternalProcedure) {
+    // From the examples that come with Firebird
+    const char* drop = "DROP PROCEDURE ODBC_TEST_EXTERNAL";
+    ExecIgnoreError(drop);
+    Commit();
+    ReallocStmt();
+    if (!SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"CREATE PROCEDURE ODBC_TEST_EXTERNAL (A INTEGER NOT NULL, B INTEGER NOT NULL) "
+            "RETURNS (N INTEGER NOT NULL) EXTERNAL NAME 'udrcpp_example!gen_rows' ENGINE UDR", SQL_NTS)))
+        GTEST_SKIP() << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    Commit();
+    ReallocStmt();
+    EXPECT_EQ(Native("{call ODBC_TEST_EXTERNAL(3, 5)}").find("select * from "), 0u);
+    ExecDirect("{call ODBC_TEST_EXTERNAL(3, 5)}");
+    for (SQLINTEGER expected = 3; expected <= 5; ++expected) {
+        SQLINTEGER value = -1;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        SQLGetData(hStmt, 1, SQL_C_SLONG, &value, 0, NULL);
+        EXPECT_EQ(value, expected);
+    }
+    EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+    ReallocStmt();
+    ExecIgnoreError(drop);
+    Commit();
+}
+
+// Procedures of the system packages, which Firebird 4 and later have
+TEST_F(CallWithoutBlrTest, SystemProcedures) {
+    std::vector<std::string> names;
+    ExecDirect("SELECT TRIM(RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES WHERE RDB$PROCEDURE_BLR IS NULL AND RDB$SYSTEM_FLAG = 1");
+    SQLCHAR name[256];
+    while (SQL_SUCCEEDED(SQLFetch(hStmt))) {
+        SQLGetData(hStmt, 1, SQL_C_CHAR, name, sizeof(name), NULL);
+        names.push_back((const char*)name);
+    }
+    if (names.empty()) GTEST_SKIP() << "This version of Firebird has none";
+    for (const auto& procedure : names) {
+        const std::string result = Native(("{call " + procedure + "}").c_str());
+        EXPECT_NE(result.find(procedure), std::string::npos) << result;
+    }
+}

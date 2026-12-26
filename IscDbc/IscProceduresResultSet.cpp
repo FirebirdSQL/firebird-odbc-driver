@@ -64,7 +64,8 @@ void IscProceduresResultSet::getProcedures(const char * catalog, const char * sc
 	const char *sep = " where ";
 
 	if ( addBlr )
-		addString(ptFirst, ", proc.rdb$procedure_blr\n"); // 10 BLR_PROCEDURE
+		addString(ptFirst, ", proc.rdb$procedure_blr\n"		// 10 BLR_PROCEDURE
+						   ", proc.rdb$procedure_type\n");		// 11
 
 	addString(ptFirst, "from rdb$procedures proc\n");
 
@@ -116,6 +117,10 @@ static int gen_blr(int *user_arg, int /*offset*/, char * string)
 
 bool IscProceduresResultSet::canSelectFromProcedure()
 {
+	// External procedures and some system procedures have no BLR
+	if ( sqlda->isNull(10) )
+		return !sqlda->isNull(11) && sqlda->getShort(11) == 1;	// 1 = selectable
+
 	int countSUSPEND = 0;
 	//XSQLVAR *var = sqlda->Var(10);
 	auto *var = sqlda->Var(10);
