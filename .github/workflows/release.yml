@@ -331,10 +331,10 @@ jobs:
 
     steps: *package-steps
 
-  # A pre-release (v1.2.3-rc1) is published when the packages for Windows and Linux
-  # have been built and the installers have been tested. It doesn't wait for macOS.
-  pre-release:
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')
+  # Published when the packages for Windows and Linux have been built and the installers
+  # have been tested. It doesn't wait for macOS, whose computers can take hours to get.
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [version, package-windows, package-linux, test-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -344,7 +344,7 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ github.job == 'pre-release' && 'package-[wl]*' || contains(github.ref_name, '-') && 'package-macos-*' || 'package-*' }}
+          pattern: ${{ github.job == 'publish' && 'package-[wl]*' || 'package-macos-*' }}
           merge-multiple: true
           path: packages
 
@@ -368,18 +368,11 @@ jobs:
               --title "Firebird ODBC Driver v$VERSION" "${args[@]}"
           fi
 
-  # Any other release is published here, once every package has been built and tested.
-  # A pre-release gets its packages for macOS.
-  release:
-    if: >-
-      !cancelled() && startsWith(github.ref, 'refs/tags/v')
-      && needs.version.result == 'success'
-      && needs.package-windows.result == 'success'
-      && needs.package-linux.result == 'success'
-      && needs.package-macos.result == 'success'
-      && needs.test-installer.result == 'success'
-      && needs.pre-release.result == (contains(github.ref_name, '-') && 'success' || 'skipped')
-    needs: [version, package-windows, package-linux, package-macos, test-installer, pre-release]
+  # Adds the packages for macOS. If GitHub had no computer for them, "Retry release"
+  # restarts those jobs, and then this one.
+  publish-macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, package-macos, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

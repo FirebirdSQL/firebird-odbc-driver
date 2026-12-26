@@ -207,7 +207,7 @@ jobs:
           if-no-files-found: error
           path: build/libOdbcFb.dylib
 
-  # Apart from the others because its runners are scarce: a pre-release doesn't wait for them
+  # Apart from the others because its runners are scarce: a release does not wait for them
   macos:
     if: inputs.platforms != 'others'
     name: *name

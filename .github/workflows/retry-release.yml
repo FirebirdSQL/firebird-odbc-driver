@@ -1,0 +1,92 @@
+name: Retry release
+
+# GitHub cancels a job that has not got a computer after about 15 minutes, which happens
+# mostly to macOS. A workflow cannot restart its own jobs, so this one does it for Release.
+# Only such jobs are restarted: a job that ran and failed needs someone to look at it.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The number of the Release run, from its address
+        required: true
+
+permissions: {}
+
+jobs:
+  retry:
+    # The loop below follows the later attempts of the same run
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: write
+    steps:
+      - name: Restart the jobs that did not get a computer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
+          RETRIES: 8
+          PAUSE: 300  # seconds before a restart
+          POLL: 60    # seconds between two looks at the run
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo "::error::Not the number of a run: $RUN"; exit 1; }
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN"
+
+          # GitHub sometimes doesn't answer
+          ask() {
+            local try
+            for try in 1 2 3 4 5; do
+              gh api "$@" && return
+              sleep "$((try * POLL / 4))"
+            done
+            return 1
+          }
+
+          for ((retry = 0; ; retry++)); do
+            run=$(ask "$api" --jq '"\(.run_attempt) \(.status) \(.conclusion)"')
+            read -r attempt status conclusion <<< "$run"
+            while [ "$status" != completed ]; do
+              sleep "$POLL"
+              run=$(ask "$api" --jq '"\(.run_attempt) \(.status) \(.conclusion)"')
+              read -r attempt status conclusion <<< "$run"
+            done
+            echo "Attempt $attempt: $conclusion"
+            case "$conclusion" in
+              success) exit 0 ;;
+              failure) ;;
+              *) echo "Nothing is restarted."; exit 0 ;;  # cancelled by a person, for example
+            esac
+
+            jobs=$(ask --paginate "$api/attempts/$attempt/jobs?per_page=100" --jq '
+              .jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+              | (if .conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0
+                 then "waited" else "failed" end) + " " + .name')
+            echo "$jobs"
+            if [ -z "$jobs" ] || grep -q '^failed ' <<< "$jobs"; then
+              echo "::error::Release run $RUN has a job that failed. It is not restarted."
+              exit 1
+            fi
+            if [ "$retry" -ge "$RETRIES" ]; then
+              echo "::error::Release run $RUN did not get every computer after $RETRIES retries."
+              exit 1
+            fi
+
+            sleep "$PAUSE"
+            now=$(ask "$api" --jq .run_attempt)  # higher if a person has restarted it meanwhile
+            for ((try = 1; now <= attempt; try++)); do
+              if [ "$try" -gt 5 ]; then
+                echo "::error::Release run $RUN could not be restarted."
+                exit 1
+              fi
+              # An error may also mean that it has been restarted, but the answer was lost
+              gh api -X POST "$api/rerun-failed-jobs" || true
+              sleep "$POLL"
+              now=$(ask "$api" --jq .run_attempt)
+            done
+          done
+          done
