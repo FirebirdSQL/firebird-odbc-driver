@@ -110,6 +110,7 @@ TEST(IscDbcResultSetTest, AdjacentCharColumnsKeepTheirValues) {
     Properties* properties = connection->allocProperties();
     properties->putValue("user", ConnectionValue("UID").c_str());
     properties->putValue("password", ConnectionValue("PWD").c_str());
+    properties->putValue("charset", "NONE");     // one byte for each character
     const std::string client = ConnectionValue("CLIENT");
     if (!client.empty())
         properties->putValue("client", client.c_str());

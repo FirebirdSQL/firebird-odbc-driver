@@ -63,7 +63,7 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | Parameter | Aliases | Description | Values | Default |
 |-----------|---------|-------------|--------|---------|
 | **DSN** | - | Data source name | Any valid DSN | (none) |
-| **CHARSET** | - | Character set for connection | `UTF8`, `WIN1252`, `ISO8859_1`, etc. | `NONE` |
+| **CHARSET** | - | Character set for connection | `UTF8`, `WIN1252`, `ISO8859_1`, `NONE`, etc. | `UTF8` |
 | **CLIENT** | - | Path to Firebird client library | Absolute path, library name, or relative path (looked for next to the application first) | (auto-detect) |
 | **DIALECT** | - | SQL dialect | `1` or `3` | `3` |
 | **READONLY** | - | Read-only transaction mode | `Y` or `N` | `N` |
@@ -102,11 +102,19 @@ The library runs inside the application, so do not accept connection strings or 
 
 #### CHARSET
 Sets the character encoding for the connection. Common values:
-- `UTF8` - Unicode (recommended)
+- `UTF8` - Unicode (default)
 - `WIN1252` - Western European (Windows)
 - `WIN1251` - Cyrillic
 - `ISO8859_1` - Latin-1
-- `NONE` - No character set translation
+- `NONE` - No character set translation. This was the default in older versions
+
+Without `CHARSET`, programs that use the functions without `W` or `SQL_C_CHAR` get and send text as UTF-8. If yours expects something else, such as the code page of Windows, set `CHARSET` to that, or to `NONE` for the old behaviour. A database that is created with `CREATE_DB` only gets a default character set if `CHARSET` is given.
+
+Things to check before you rely on `UTF8` in a program that used `NONE`:
+- A program that stored UTF-8 with `NONE` in a column with another character set, such as `WIN1252`, stored it wrongly without noticing. It now reads `Ã©` instead of `é`. Repair such rows once, after a backup, and only the affected ones: `UPDATE t SET c = CAST(CAST(c AS VARCHAR(10) CHARACTER SET OCTETS) AS VARCHAR(10) CHARACTER SET UTF8)`, with the length of the column. Until then, use `CHARSET=NONE`.
+- Columns with character set `NONE` are passed on as they are stored. Expressions that mix them with other text, such as `c || 'x'`, fail with `Malformed string` if they hold something other than UTF-8. Say what they hold: `CAST(c AS VARCHAR(10) CHARACTER SET WIN1252)`.
+- The server sends at most 8191 characters per value in UTF8. Longer text from a `VARCHAR` with another character set gives an error, as does `CAST(... AS VARCHAR(8192))` without a character set. Use a `BLOB`, or a `CHARSET` with one byte per character.
+- Text takes up to 4 bytes per character. Size `SQL_C_CHAR` buffers by `SQL_DESC_OCTET_LENGTH`, plus one, not by the number of characters.
 
 `SQL_C_WCHAR` and the `...W` functions use UTF-16 on every platform and convert it to and from this character set. For columns and connections with `NONE`, that is the code page of the system on Windows, and elsewhere the character set of the locale, or UTF-8 if the program has set none. On Linux and macOS, and with `UTF8` also on Windows, text with characters that the character set doesn't have is refused with SQLSTATE `22018`.
 
