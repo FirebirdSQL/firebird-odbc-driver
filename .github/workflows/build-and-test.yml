@@ -37,10 +37,13 @@ jobs:
         include:
           # ── Windows x64 native ──────────────────────────────────────────────
           # python: also run the tests with pyodbc
+          # crusher: also check the driver with odbc-crusher. Its binary for Linux
+          # doesn't run on ubuntu-22.04.
           - os: windows-2022
             artifact-name: windows-x64-binaries
             firebird-version: '5.0.4'
             python: true
+            crusher: true
           - os: windows-2022
             firebird-branch: master
 
@@ -71,9 +74,11 @@ jobs:
           - os: ubuntu-26.04
             firebird-version: '5.0.4'
             python: true
+            crusher: true
           - os: ubuntu-26.04
             firebird-branch: master
             python: true
+            crusher: true
 
           # ── Firebird 3 and 4 ─────────────────────────────────────────────────
           # On Linux they need libncurses5, which only ubuntu-22.04 has.
@@ -84,8 +89,10 @@ jobs:
             python: true
           - os: windows-2022
             firebird-version: '4.0.7'
+            crusher: true
           - os: windows-2022
             firebird-version: '3.0.14'
+            crusher: true
 
           # ── Linux ARM64 native ──────────────────────────────────────────────
           - os: ubuntu-22.04-arm
@@ -166,7 +173,9 @@ jobs:
           if ('${{ matrix.server }}') { $serverArgs['Server'] = $true }
           $pythonArgs = @{}
           if ('${{ matrix.python }}') { $pythonArgs['Python'] = $true }
-          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs -File ./firebird-odbc-driver.build.ps1
+          $crusherArgs = @{}
+          if ('${{ matrix.crusher }}') { $crusherArgs['Crusher'] = $true }
+          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs @crusherArgs -File ./firebird-odbc-driver.build.ps1
 
       - name: Upload artifacts (Windows)
         if: runner.os == 'Windows' && matrix.artifact-name
