@@ -1,0 +1,5 @@
+# Checks of odbc-crusher that fail with this driver, and why that is accepted.
+# Remove a line when its check passes: Invoke-Build test -Crusher fails until then.
+
+# An unknown connection attribute is ignored. An error could break programs (#391).
+test_setconnattr_invalid_attr

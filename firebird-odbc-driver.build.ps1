@@ -20,6 +20,10 @@
 .Parameter Python
 	Also run the tests in tests/python. They need Python 3 and install pyodbc from
 	PyPI into an environment of their own in the build directory.
+
+.Parameter Crusher
+	Also check the driver with odbc-crusher, https://github.com/fdcastel/odbc-crusher,
+	which is downloaded into the build directory. For x64 Windows and Linux.
 #>
 
 param(
@@ -34,7 +38,9 @@ param(
 
 	[switch]$Server,
 
-	[switch]$Python
+	[switch]$Python,
+
+	[switch]$Crusher
 )
 
 # Detect OS
@@ -242,6 +248,47 @@ function Start-TestServer($Environment) {
 	throw "The Firebird server doesn't listen on port $ServerPort"
 }
 
+# Fails if a check fails that is not in known-failures.txt, or if one of those passes.
+function Invoke-Crusher($ConnectionString) {
+	$version = '0.8.0'
+	if ($IsWindowsOS) {
+		$archive = 'odbc-crusher-windows-x64.zip'
+		$hash = '110B6F4AAB0E67D07E79566EED04BC9D0C560295C03C24DACF04CC918D2F3B86'
+	} else {
+		$archive = 'odbc-crusher-linux-x64.tar.gz'
+		$hash = 'E8119595EB8C57FA5ED2BE270B88D102AFAB426B68E0FE7C3BE5DD07D9054A0B'
+	}
+
+	$directory = Join-Path $BuildDir "odbc-crusher-$version"
+	New-Item -ItemType Directory -Path $directory -Force | Out-Null
+	$archivePath = Join-Path $directory $archive
+	if (-not (Test-Path $archivePath)) {
+		Invoke-WebRequest "https://github.com/fdcastel/odbc-crusher/releases/download/v$version/$archive" -OutFile $archivePath -MaximumRetryCount 3 -RetryIntervalSec 5
+	}
+	assert ((Get-FileHash $archivePath -Algorithm SHA256).Hash -eq $hash) "$archive is not the expected file"
+	if ($IsWindowsOS) {
+		Expand-Archive $archivePath -DestinationPath $directory -Force
+	} else {
+		exec { tar -xzf $archivePath -C $directory }
+	}
+
+	$report = Join-Path $directory 'report.json'
+	Remove-Item $report -ErrorAction SilentlyContinue
+	# 1 = a check failed, which is decided below. Other codes: it could not run.
+	exec { & (Join-Path $directory 'odbc-crusher') $ConnectionString -v -f $report | Out-Host } (0, 1)
+
+	$result = Get-Content $report -Raw | ConvertFrom-Json
+	assert $result.complete 'odbc-crusher did not finish'
+	# A crash of the driver is reported as an ERROR of its category
+	$failed = @($result.categories.tests | Where-Object status -in 'FAIL', 'ERROR' | ForEach-Object test_name | Sort-Object -Unique)
+	$known = @(Get-Content (Join-Path $BuildRoot 'tests/odbc-crusher/known-failures.txt') | Where-Object { $_ -match '^\w' } | ForEach-Object Trim)
+	$new = @($failed | Where-Object { $_ -notin $known })
+	$fixed = @($known | Where-Object { $_ -notin $failed })
+	assert (-not $new) "odbc-crusher: failed checks: $($new -join ', ')"
+	assert (-not $fixed) "odbc-crusher: remove from known-failures.txt, no longer failing: $($fixed -join ', ')"
+	print Green "odbc-crusher: $($result.summary.passed) checks passed, $($known.Count) known failure(s)."
+}
+
 # Synopsis: Run the test suite.
 task test build, build-test-databases, install, {
 	if (-not $env:FIREBIRD_ODBC_CONNECTION) {
@@ -365,6 +412,12 @@ task test build, build-test-databases, install, {
 		$venvPython = if ($IsWindowsOS) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
 		exec { & $venvPython -m pip install --quiet --disable-pip-version-check --only-binary ':all:' -r (Join-Path $BuildRoot 'tests/python/requirements.txt') }
 		exec { & $venvPython (Join-Path $BuildRoot 'tests/python/test_pyodbc.py') }
+	}
+
+	if ($Crusher) {
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$TestRoot/TEST.FB50.FDB;UID=SYSDBA;PWD=masterkey;CHARSET=UTF8;CLIENT=$script:ClientPath"
+		print Cyan '--- Test run: odbc-crusher ---'
+		Invoke-Crusher $env:FIREBIRD_ODBC_CONNECTION
 	}
 
 	if ($script:ServerProcess) {
