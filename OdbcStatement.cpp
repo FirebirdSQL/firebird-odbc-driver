@@ -2269,6 +2269,74 @@ catch (const std::bad_alloc&)
 	return sqlReturn(SQL_ERROR, "HY001", "Memory allocation error");
 }
 
+// SQL_DIAG_DYNAMIC_FUNCTION and its code: what kind of statement was executed
+void OdbcStatement::setDynamicFunction()
+{
+	static const struct
+	{
+		const char	*first, *second;	// how the statement begins
+		const char	*name;
+		int			code;
+	} functions[] =
+	{
+		{ "SELECT", "", "SELECT CURSOR", SQL_DIAG_SELECT_CURSOR },
+		{ "INSERT", "", "INSERT", SQL_DIAG_INSERT },
+		{ "UPDATE", "", "UPDATE WHERE", SQL_DIAG_UPDATE_WHERE },
+		{ "DELETE", "", "DELETE WHERE", SQL_DIAG_DELETE_WHERE },
+		{ "EXECUTE", "PROCEDURE", "CALL", SQL_DIAG_CALL },
+		{ "CREATE", "TABLE", "CREATE TABLE", SQL_DIAG_CREATE_TABLE },
+		{ "CREATE", "VIEW", "CREATE VIEW", SQL_DIAG_CREATE_VIEW },
+		{ "CREATE", "INDEX", "CREATE INDEX", SQL_DIAG_CREATE_INDEX },
+		{ "CREATE", "DOMAIN", "CREATE DOMAIN", SQL_DIAG_CREATE_DOMAIN },
+		{ "ALTER", "TABLE", "ALTER TABLE", SQL_DIAG_ALTER_TABLE },
+		{ "ALTER", "DOMAIN", "ALTER DOMAIN", SQL_DIAG_ALTER_DOMAIN },
+		{ "DROP", "TABLE", "DROP TABLE", SQL_DIAG_DROP_TABLE },
+		{ "DROP", "VIEW", "DROP VIEW", SQL_DIAG_DROP_VIEW },
+		{ "DROP", "INDEX", "DROP INDEX", SQL_DIAG_DROP_INDEX },
+		{ "DROP", "DOMAIN", "DROP DOMAIN", SQL_DIAG_DROP_DOMAIN },
+		{ "GRANT", "", "GRANT", SQL_DIAG_GRANT },
+		{ "REVOKE", "", "REVOKE", SQL_DIAG_REVOKE },
+	};
+
+	const char *text = sqlPrepareString;
+	std::string words[2];
+
+	for ( std::string& word : words )
+	{
+		for ( ;; )
+		{
+			while ( *text && isspace( (unsigned char)*text ) )
+				++text;
+
+			const char *end = !strncmp( text, "--", 2 ) ? strchr( text, '\n' )
+							: !strncmp( text, "/*", 2 ) ? strstr( text + 2, "*/" ) : NULL;
+			if ( !end )
+				break;
+			text = end + ( *end == '*' ? 2 : 1 );
+		}
+
+		while ( isalpha( (unsigned char)*text ) )
+			word += (char)toupper( (unsigned char)*text++ );
+	}
+
+	sqlDiagDynamicFunction = NULL;
+	sqlDiagDynamicFunctionCode = SQL_DIAG_UNKNOWN_STATEMENT;
+
+	for ( const auto& function : functions )
+		if ( words[0] == function.first && ( !*function.second || words[1] == function.second ) )
+		{
+			sqlDiagDynamicFunction = function.name;
+			sqlDiagDynamicFunctionCode = function.code;
+			return;
+		}
+
+	if ( statement->isActiveSelect() )	// WITH ...
+	{
+		sqlDiagDynamicFunction = functions[0].name;
+		sqlDiagDynamicFunctionCode = functions[0].code;
+	}
+}
+
 SQLRETURN OdbcStatement::sqlExecute()
 {
 	ServerCall call( this );
@@ -2303,6 +2371,7 @@ SQLRETURN OdbcStatement::sqlExecute()
 	if (retcode && retcode != SQL_SUCCESS_WITH_INFO)
 		return retcode;
 
+	setDynamicFunction();
 	return sqlSuccess();
 }
 
@@ -2337,6 +2406,7 @@ SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
 	if (retcode && retcode != SQL_SUCCESS_WITH_INFO)
 		return retcode;
 
+	setDynamicFunction();
 	return sqlSuccess();		
 }
 
@@ -2856,6 +2926,10 @@ SQLRETURN OdbcStatement::sqlSetCursorName(SQLCHAR * name, int nameLength)
 SQLRETURN OdbcStatement::sqlCloseCursor()
 {
 	clearErrors();
+
+	// SQLFreeStmt(SQL_CLOSE) has no such error
+	if ( !resultSet )
+		return sqlReturn( SQL_ERROR, "24000", "Invalid cursor state" );
 
 	try
 	{
@@ -4031,6 +4105,8 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 		
 		if ( retcode == SQL_NEED_DATA )
 			*ptr = getParamAddress( getInputRecord ( parameterNeedData ) );
+		else if ( SQL_SUCCEEDED( retcode ) )
+			setDynamicFunction();
 	}
 	catch (const SQLException &ex)
 	{

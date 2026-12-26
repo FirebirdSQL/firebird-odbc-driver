@@ -317,8 +317,21 @@ SQLRETURN OdbcObject::sqlGetDiagField(int recNumber, int diagId, SQLPOINTER ptr,
 		return SQL_SUCCESS;
 
 	case SQL_DIAG_DYNAMIC_FUNCTION:
-		*(SQLCHAR *)ptr = 0; // sqlDiagDynamicFunction
-		return SQL_SUCCESS;
+		{
+			const char *name = sqlDiagDynamicFunction ? sqlDiagDynamicFunction : "";
+			const int length = (int)strlen( name );
+
+			if ( stringLength )
+				*stringLength = (SQLSMALLINT)length;
+
+			if ( !ptr || bufferLength <= 0 )
+				return SQL_SUCCESS;
+
+			const int copied = length < bufferLength ? length : bufferLength - 1;
+			memcpy( ptr, name, copied );
+			((char*)ptr)[copied] = 0;
+			return copied == length ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+		}
 
 	case SQL_DIAG_DYNAMIC_FUNCTION_CODE:
 		*(SQLINTEGER*)ptr = sqlDiagDynamicFunctionCode;
