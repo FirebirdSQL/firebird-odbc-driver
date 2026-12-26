@@ -546,9 +546,11 @@ TEST_F(CancelBatchTest, CancelledInsertIsNotStored) {
     SQLHSTMT driverStmt = hStmt;
     const CancelFunction cancel = DriverCancel(driverStmt);
     if (!cancel) GTEST_SKIP() << "the driver's SQLCancel cannot be reached";
-    // Every second insert takes 20 ms, or on some machines no cancel arrives during one
-    ExecDirect("CREATE TRIGGER ODBC_TEST_CBATCH_BI FOR ODBC_TEST_CBATCH BEFORE INSERT AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
-               "IF (NEW.ID >= 100) THEN WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < 20) DO BEGIN END END");
+    // Every second insert takes some time, or on some machines no cancel arrives during one.
+    // Over a network the driver sends none in the first 200 ms.
+    const std::string duration = IsOverNetwork(hDbc) ? "400" : "20";
+    ExecDirect(("CREATE TRIGGER ODBC_TEST_CBATCH_BI FOR ODBC_TEST_CBATCH BEFORE INSERT AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
+               "IF (NEW.ID >= 100) THEN WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < " + duration + ") DO BEGIN END END").c_str());
     Commit();
     SQLFreeStmt(hStmt, SQL_CLOSE);
     SQLINTEGER id = 1;
