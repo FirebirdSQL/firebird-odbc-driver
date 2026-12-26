@@ -139,7 +139,7 @@ IscConnection::~IscConnection()
 // Interrupts what the server is doing for this connection. The thread that
 // waits for the server gets isc_cancelled. This runs in another thread, so it
 // must not use the connection's own status object. Returns false while something
-// runs that must not be interrupted.
+// runs that must not be interrupted, or not yet.
 bool IscConnection::cancelOperation()
 {
 	std::lock_guard<std::mutex> lock( cancelMutex );
@@ -148,6 +148,13 @@ bool IscConnection::cancelOperation()
 		return false;
 
 	callCancelled = true;
+
+	// A server that receives the cancel together with the execution never answers the
+	// execution, and the program would wait for ever (Firebird issue #9459). So it gets
+	// some time to receive the execution first, a busy one too.
+	if ( executing && attachment && attachment->overNetwork
+		&& std::chrono::steady_clock::now() - executingSince < std::chrono::milliseconds( 200 ) )
+		return false;
 
 	if ( databaseHandle )
 	{
@@ -176,6 +183,19 @@ void IscConnection::checkCancelled()
 	ThrowStatusWrapper status( GDS->_status );
 	status.setErrors( cancelled );
 	THROW_ISC_EXCEPTION( this, (&status) );
+}
+
+IscConnection::Execution::Execution( IscConnection * connect ) : connection( connect )
+{
+	std::lock_guard<std::mutex> lock( connection->cancelMutex );
+	connection->executing = true;
+	connection->executingSince = std::chrono::steady_clock::now();
+}
+
+IscConnection::Execution::~Execution()
+{
+	std::lock_guard<std::mutex> lock( connection->cancelMutex );
+	connection->executing = false;
 }
 
 // The call has ended

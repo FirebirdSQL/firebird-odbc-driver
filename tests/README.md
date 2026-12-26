@@ -62,6 +62,10 @@ ctest --test-dir build-tests --output-on-failure
 ./build-tests/firebird_odbc_tests --gtest_output=xml:test-results.xml
 ```
 
+### Against a server
+
+Most tests don't care where the database is. With a server in the connection string, such as `Database=localhost:/path/to/test.fdb`, the tests in `test_network.cpp` run too: lost connections, failed logins, and cancels that arrive together with an execution. `Invoke-Build test -Server` starts a server on port 3055 and runs everything against it.
+
 ### Python
 
 `tests/python/test_pyodbc.py` uses the driver as Python programs do, through [pyodbc](https://github.com/mkleehammer/pyodbc). It needs `CHARSET=UTF8` in `FIREBIRD_ODBC_CONNECTION`:

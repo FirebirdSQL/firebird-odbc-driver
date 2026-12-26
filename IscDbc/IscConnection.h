@@ -25,6 +25,7 @@
 #if !defined(_ISCCONNECTION_H_)
 #define _ISCCONNECTION_H_
 
+#include <chrono>
 #include <mutex>
 #include "Connection.h"
 #include "LinkedList.h"
@@ -155,10 +156,24 @@ public:
 		IscConnection * connection;
 	};
 
-	std::mutex	cancelMutex;		// guards the three members below
+	// One execution by the server, to be left when it is done
+	class Execution
+	{
+	public:
+		explicit Execution( IscConnection * connect );
+		~Execution();
+		Execution( const Execution& ) = delete;
+		Execution& operator=( const Execution& ) = delete;
+	private:
+		IscConnection * connection;
+	};
+
+	std::mutex	cancelMutex;		// guards the members below
 	int			uninterruptible = 0;
 	bool		cancelSent = false;	// and perhaps not noticed by the server yet
 	bool		callCancelled = false;	// the call that runs now, until it ends
+	bool		executing = false;		// an Execution, that began at ...
+	std::chrono::steady_clock::time_point	executingSince;
 	InternalStatement* createInternalStatement();
 	bool getCountInputParamFromProcedure ( const char* procedureName, int &numIn, int &numOut, bool &canSelect );
 	int buildParamProcedure ( char *& string, int numInputParam );

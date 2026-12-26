@@ -109,6 +109,7 @@ bool IscCallableStatement::execute()
 		auto* _imeta = inputSqlda.useExecBufferMeta ? inputSqlda.execMeta   : inputSqlda.meta;
 		auto& _ibuf  = inputSqlda.useExecBufferMeta ? inputSqlda.execBuffer : inputSqlda.buffer;
 
+		IscConnection::Execution execution( connection );
 		statementHandle->execute( &status, transHandle, _imeta, _ibuf.data(),
 		                                                outputSqlda.meta, outputSqlda.buffer.data() );
 	}

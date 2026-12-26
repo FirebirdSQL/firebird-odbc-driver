@@ -30,7 +30,7 @@ jobs:
     if: inputs.platforms != 'macos'
     name: &name >-
       ${{ matrix.os }}${{ matrix.arch && format(' {0}', matrix.arch) }},
-      Firebird ${{ matrix.firebird-version || matrix.firebird-branch }}${{ matrix.sanitizer && format(', {0}', matrix.sanitizer) }}
+      Firebird ${{ matrix.firebird-version || matrix.firebird-branch }}${{ matrix.sanitizer && format(', {0}', matrix.sanitizer) }}${{ matrix.server && ', TCP' || '' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -97,6 +97,18 @@ jobs:
           - os: ubuntu-26.04-arm
             firebird-branch: master
 
+          # ── A server over TCP ───────────────────────────────────────────────
+          # Everything else uses the embedded engine.
+          - os: ubuntu-26.04
+            firebird-version: '5.0.4'
+            server: true
+          - os: ubuntu-22.04
+            firebird-version: '3.0.14'
+            server: true
+          - os: windows-2022
+            firebird-version: '5.0.4'
+            server: true
+
           # ── Linux x64 sanitizers (Debug, Firebird 5.0.4) ─────────────────────
           - os: ubuntu-26.04
             sanitizer: Asan
@@ -151,9 +163,11 @@ jobs:
           $sanitizerArgs = @{}
           if ('${{ matrix.sanitizer }}') { $sanitizerArgs['Sanitizer'] = '${{ matrix.sanitizer }}' }
           $config = if ('${{ matrix.sanitizer }}') { 'Debug' } else { 'Release' }
+          $serverArgs = @{}
+          if ('${{ matrix.server }}') { $serverArgs['Server'] = $true }
           $pythonArgs = @{}
           if ('${{ matrix.python }}') { $pythonArgs['Python'] = $true }
-          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs @pythonArgs -File ./firebird-odbc-driver.build.ps1
+          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs -File ./firebird-odbc-driver.build.ps1
 
       - name: Upload artifacts (Windows)
         if: runner.os == 'Windows' && matrix.artifact-name

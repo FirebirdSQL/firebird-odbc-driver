@@ -73,6 +73,7 @@ public:
 	int			versionFb;
 	int			charsetCode;
 	int			pageSize;
+	bool		overNetwork;	// not the embedded engine
 	int			connectionTimeout;
 	int			serverBaseLevel;	
 	int			databaseDialect;

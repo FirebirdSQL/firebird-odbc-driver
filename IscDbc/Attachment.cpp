@@ -78,6 +78,7 @@ Attachment::Attachment()
 	versionFb = 0;
 	// openDatabase() ends before it sets these when it only drops a database
 	pageSize = 0;
+	overNetwork = false;
 	connectionTimeout = 0;
 	serverBaseLevel = 0;
 	databaseDialect = SQL_DIALECT_V5;
@@ -399,6 +400,8 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 
 			case isc_info_firebird_version:
 				{
+					// One text of the engine. Over a network, the server and the client add theirs.
+					overNetwork = length > 0 && (unsigned char)*p > 1;
 					int level = 0;
 					char * start = p + 2;
 					char * beg = start;

@@ -777,8 +777,7 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 		}
 		else if (IS_KEYWORD(SETUP_ENABLE_WIRECOMPRESSION) || IS_KEYWORD(KEY_DSN_ENABLEWIRECOMPRESSION))
 		{
-			if (*value == 'N')
-				enableWireCompression = false;
+			enableWireCompression = *value == 'Y';
 
 			defOptions |= DEF_WIRECOMPRESSION;
 		}
@@ -1877,7 +1876,8 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 	catch (const SQLException &ex)
 	{
 		rollbackPartialConnect();
-		return sqlReturn( SQL_ERROR, "08004", ex.getText(), ex.getSqlcode() );
+		postError( "08004", ex );	// or 28000, 08001 and others if it is known better
+		return SQL_ERROR;
 	}
 	catch (const std::exception &ex)
 	{

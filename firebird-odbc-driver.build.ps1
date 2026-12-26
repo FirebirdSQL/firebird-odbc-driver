@@ -13,6 +13,10 @@
 	all other architectures are built natively by the host runner.
 	Ignored on Linux and macOS. When set, passed to cmake as '-A <arch>'.
 
+.Parameter Server
+	Run the tests against a Firebird server on this computer, over TCP, instead of
+	the embedded engine.
+
 .Parameter Python
 	Also run the tests in tests/python. They need Python 3 and install pyodbc from
 	PyPI into an environment of their own in the build directory.
@@ -27,6 +31,8 @@ param(
 
 	[ValidateSet('None', 'Asan', 'Valgrind')]
 	[string]$Sanitizer = 'None',
+
+	[switch]$Server,
 
 	[switch]$Python
 )
@@ -62,6 +68,10 @@ $FirebirdRid = switch ($Architecture) {
 
 # Where Firebird and the test databases go. The root of a macOS disk is read-only.
 $TestRoot = if ($IsMacOSX) { '/tmp/fbodbc-tests' } else { '/fbodbc-tests' }
+
+# Another port than the default, which may belong to a server that is installed here.
+$ServerPort = 3055
+$DatabaseHost = if ($Server) { "localhost/${ServerPort}:" } else { '' }
 
 # Firebird version/branch for test databases.
 # Read from environment (set by CI matrix) or fall back to defaults.
@@ -188,6 +198,38 @@ task build-test-databases {
 	}
 
 	print Green "Client library: $script:ClientPath"
+
+	if ($Server) {
+		Start-TestServer $fb
+	}
+}
+
+# The embedded engine needs no password, a server does.
+function Start-TestServer($Environment) {
+	$sql = if ($Environment.Version.Major -ge 4) {
+		"CREATE OR ALTER USER SYSDBA PASSWORD 'masterkey';"
+	} else {
+		# In Firebird 3 only a new user fills an empty security database
+		"CREATE USER SYSDBA PASSWORD 'masterkey';"
+	}
+	"$sql`nCOMMIT;" | & $Environment.GetIsqlPath() -quiet -user SYSDBA security.db
+
+	$arguments = @('-p', $ServerPort)
+	if ($IsWindowsOS) { $arguments = @('-a') + $arguments }
+	# Without its own input the server may take ours for a connection from inetd
+	$noInput = New-TemporaryFile
+	$script:ServerProcess = Start-Process -FilePath $Environment.GetServerPath() -ArgumentList $arguments -RedirectStandardInput $noInput -PassThru
+
+	for ($i = 0; $i -lt 100; $i++) {
+		try {
+			[System.Net.Sockets.TcpClient]::new('localhost', $ServerPort).Dispose()
+			print Green "Firebird server listens on port $ServerPort"
+			return
+		} catch {
+			Start-Sleep -Milliseconds 200
+		}
+	}
+	throw "The Firebird server doesn't listen on port $ServerPort"
 }
 
 # Synopsis: Run the test suite.
@@ -232,7 +274,7 @@ task test build, build-test-databases, install, {
 
 	$passed = 0
 	foreach ($cfg in $testConfigs) {
-		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
 		print Cyan "--- Test run: $($cfg.Label) ---"
 		print Cyan "    Connection: $env:FIREBIRD_ODBC_CONNECTION"
 
@@ -285,13 +327,17 @@ task test build, build-test-databases, install, {
 	print Green "All $passed test runs passed."
 
 	if ($Python) {
-		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$TestRoot/TEST.FB50.FDB;UID=SYSDBA;PWD=masterkey;CHARSET=UTF8;CLIENT=$script:ClientPath"
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$TestRoot/TEST.FB50.FDB;UID=SYSDBA;PWD=masterkey;CHARSET=UTF8;CLIENT=$script:ClientPath"
 		print Cyan '--- Test run: pyodbc ---'
 		$venv = Join-Path $BuildDir 'python'
 		exec { python -m venv $venv }
 		$venvPython = if ($IsWindowsOS) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
 		exec { & $venvPython -m pip install --quiet --disable-pip-version-check --only-binary ':all:' -r (Join-Path $BuildRoot 'tests/python/requirements.txt') }
 		exec { & $venvPython (Join-Path $BuildRoot 'tests/python/test_pyodbc.py') }
+	}
+
+	if ($script:ServerProcess) {
+		$script:ServerProcess | Stop-Process -Force
 	}
 }
 

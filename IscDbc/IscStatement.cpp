@@ -666,6 +666,7 @@ bool IscStatement::execute()
 		auto* _imeta = inputSqlda.useExecBufferMeta ? inputSqlda.execMeta   : inputSqlda.meta;
 		auto& _ibuf  = inputSqlda.useExecBufferMeta ? inputSqlda.execBuffer : inputSqlda.buffer;
 
+		IscConnection::Execution execution( connection );
 		if( openCursor == false )
 		{
 			statementHandle->execute( &status, transHandle, _imeta, _ibuf.data(), NULL, NULL);
@@ -764,6 +765,7 @@ bool IscStatement::executeProcedure()
 		auto* _imeta = inputSqlda.useExecBufferMeta ? inputSqlda.execMeta   : inputSqlda.meta;
 		auto& _ibuf  = inputSqlda.useExecBufferMeta ? inputSqlda.execBuffer : inputSqlda.buffer;
 
+		IscConnection::Execution execution( connection );
 		statementHandle->execute( &status, transHandle,
 		                          _imeta, _ibuf.data(),
 		                          outputSqlda.meta, outputSqlda.buffer.data() );
@@ -1043,7 +1045,10 @@ void IscStatement::executeBatch()
 			for ( size_t set = 0; set < numberSets; ++set )
 			{
 				connection->checkCancelled();
-				statementHandle->execute( &status, transaction, use.metadata, &messages[set * messageLength], NULL, NULL );
+				{
+					IscConnection::Execution execution( connection );
+					statementHandle->execute( &status, transaction, use.metadata, &messages[set * messageLength], NULL, NULL );
+				}
 				try
 				{
 					getUpdateCounts();
