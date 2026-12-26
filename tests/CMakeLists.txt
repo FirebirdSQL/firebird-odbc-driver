@@ -35,6 +35,7 @@ else()
     # Prevent GTest from overriding parent project settings
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
     # Build GTest as a static library (the test exe doesn't need a separate DLL)
     set(BUILD_SHARED_LIBS_SAVED ${BUILD_SHARED_LIBS})
     set(BUILD_SHARED_LIBS OFF)
@@ -130,6 +131,22 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Compile the tests faster. This changes only the test code: the driver and the
+# IscDbc objects are compiled as they are released.
+# ---------------------------------------------------------------------------
+if(MSVC)
+    # In the variable, because the compiler warns about /O2 and /Od together
+    string(REPLACE "/O2" "/Od" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+else()
+    target_compile_options(firebird_odbc_tests PRIVATE -O0)
+endif()
+if(NOT CMAKE_VERSION VERSION_LESS 3.16)
+    # Not the headers of Windows and ODBC, whose order matters to some tests
+    target_precompile_headers(firebird_odbc_tests PRIVATE
+        <gtest/gtest.h> <algorithm> <chrono> <string> <thread> <vector>)
+endif()
+
+# ---------------------------------------------------------------------------
 # Unit tests of the IscDbc classes (only when built as part of the driver)
 # ---------------------------------------------------------------------------
 if(TARGET IscDbc)
@@ -158,5 +175,8 @@ gtest_discover_tests(firebird_odbc_tests
 # ---------------------------------------------------------------------------
 add_executable(odbc_benchmark benchmark.cpp)
 target_link_libraries(odbc_benchmark PRIVATE ODBC::ODBC)
+if(MSVC)
+    target_compile_options(odbc_benchmark PRIVATE $<$<CONFIG:Release>:/O2>)
+endif()
 add_test(NAME benchmark_check COMMAND odbc_benchmark --check)
 set_tests_properties(benchmark_check PROPERTIES SKIP_RETURN_CODE 77)
