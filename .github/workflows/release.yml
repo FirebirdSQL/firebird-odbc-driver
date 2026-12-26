@@ -328,9 +328,6 @@ jobs:
           - artifact: macos-arm64-binaries
             suffix: macos-arm64
             library: libOdbcFb.dylib
-          - artifact: macos-x64-binaries
-            suffix: macos-x64
-            library: libOdbcFb.dylib
 
     steps: *package-steps
 
