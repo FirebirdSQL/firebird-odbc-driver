@@ -81,6 +81,8 @@ DescRecord::DescRecord()
 	dataPtr = NULL;
 	fnConv = NULL;
 	highSurrogate = 0;
+	hasHalfUnit = false;
+	halfUnit = 0;
 }
 
 DescRecord::~DescRecord()
@@ -210,6 +212,7 @@ void DescRecord::beginBlobDataTransfer()
 	dataBlobPtr->clear();
 	startedTransfer = true;
 	highSurrogate = 0;
+	hasHalfUnit = false;
 }
 
 void DescRecord::putBlobSegmentData (int length, const void *bytes)
@@ -227,6 +230,23 @@ void DescRecord::joinPiece(const WideChar *text, size_t length, std::vector<Wide
 	highSurrogate = isHighSurrogate( piece.back() ) ? piece.back() : 0;
 	if ( highSurrogate )
 		piece.pop_back();
+}
+
+void DescRecord::joinBytes(void *&value, SQLLEN &size, std::vector<char> &bytes)
+{
+	if ( size <= 0 || !hasHalfUnit && size % sizeof(WideChar) == 0 )
+		return;
+	if ( hasHalfUnit )
+		bytes.push_back( halfUnit );
+	bytes.insert( bytes.end(), (char*)value, (char*)value + size );
+	hasHalfUnit = bytes.size() % sizeof(WideChar) != 0;
+	if ( hasHalfUnit )
+	{
+		halfUnit = bytes.back();
+		bytes.pop_back();
+	}
+	value = bytes.data();
+	size = (SQLLEN)bytes.size();
 }
 
 void DescRecord::endBlobDataTransfer()

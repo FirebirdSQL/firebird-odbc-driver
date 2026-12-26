@@ -617,3 +617,57 @@ TEST_F(DataAtExecArrayTest, SingleNullBlob) {
     ASSERT_TRUE(SQL_SUCCEEDED(Supply(nullptr, SQL_NULL_DATA, &token)));
     EXPECT_EQ(ReadAll("SELECT CAST(A AS VARCHAR(20)) FROM ODBC_TEST_PUTD"), "null;");
 }
+
+// ===== Pieces of UTF-16 text that end anywhere, also within a character =====
+//
+// pyodbc sends long text in pieces with an odd number of bytes
+
+class PutDataPiecesTest : public PutDataBuffersTest, public ::testing::WithParamInterface<const char*> {
+protected:
+    void SetUp() override {
+        if (GetConnectionString().find("CHARSET=UTF8") == std::string::npos)
+            GTEST_SKIP() << "the text needs CHARSET=UTF8";
+        PutDataBuffersTest::SetUp();
+    }
+};
+
+TEST_P(PutDataPiecesTest, EverySizeInBytes) {
+    TempTable table(this, "ODBC_TEST_PUTD", (std::string("ID INTEGER, V ") + GetParam()).c_str());
+    // a, a letter of two bytes in UTF-8, one of three, and one that needs two units in UTF-16
+    const SQLWCHAR text[] = {'a', 0xFC, 0x65E5, 0xD83D, 0xDE00, 'b', 0xFC, 0xD83D, 0xDE00, 'c'};
+    ReallocStmt();
+    SQLINTEGER id = 0;
+    SQLLEN atExec = SQL_DATA_AT_EXEC;
+    ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUTD VALUES (?, ?)", SQL_NTS), SQL_SUCCESS);
+    ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, nullptr), SQL_SUCCESS);
+    ASSERT_EQ(SQLBindParameter(hStmt, 2, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR, 20, 0, (SQLPOINTER)1, 0, &atExec), SQL_SUCCESS);
+    const int pieces = (int)sizeof(text);
+    for (id = 1; id <= pieces; ++id) {
+        SQLPOINTER token = nullptr;
+        // An execution that is given up within a character leaves nothing for the next one
+        ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+        ASSERT_EQ(SQLPutData(hStmt, (SQLPOINTER)text, 3), SQL_SUCCESS);
+        ASSERT_EQ(SQLCancel(hStmt), SQL_SUCCESS);
+
+        ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+        for (int at = 0; at < pieces; at += id)
+            ASSERT_EQ(SQLPutData(hStmt, (char*)text + at, std::min<SQLLEN>(id, pieces - at)), SQL_SUCCESS)
+                << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLParamData(hStmt, &token))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    ReallocStmt();
+    ExecDirect("SELECT V FROM ODBC_TEST_PUTD ORDER BY ID");
+    for (int size = 1; size <= pieces; ++size) {
+        SQLWCHAR result[40] = {};
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        ASSERT_EQ(SQLGetData(hStmt, 1, SQL_C_WCHAR, result, sizeof(result), nullptr), SQL_SUCCESS);
+        EXPECT_EQ(std::vector<SQLWCHAR>(result, result + SqlWcharLen(result)), std::vector<SQLWCHAR>(std::begin(text), std::end(text)))
+            << "pieces of " << size << " bytes";
+    }
+    EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+    ReallocStmt();
+}
+
+INSTANTIATE_TEST_SUITE_P(Types, PutDataPiecesTest, ::testing::Values("VARCHAR(20) CHARACTER SET UTF8", "BLOB SUB_TYPE TEXT CHARACTER SET UTF8"));

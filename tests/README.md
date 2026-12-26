@@ -62,6 +62,17 @@ ctest --test-dir build-tests --output-on-failure
 ./build-tests/firebird_odbc_tests --gtest_output=xml:test-results.xml
 ```
 
+### Python
+
+`tests/python/test_pyodbc.py` uses the driver as Python programs do, through [pyodbc](https://github.com/mkleehammer/pyodbc). It needs `CHARSET=UTF8` in `FIREBIRD_ODBC_CONNECTION`:
+
+```bash
+pip install -r tests/python/requirements.txt
+python tests/python/test_pyodbc.py
+```
+
+`Invoke-Build test -Python` runs it after the other tests.
+
 ## Test categories
 
 Tests are organized into two categories, by what is expected of the driver in master:

@@ -37,9 +37,11 @@ jobs:
       matrix:
         include:
           # ── Windows x64 native ──────────────────────────────────────────────
+          # python: also run the tests with pyodbc
           - os: windows-2022
             artifact-name: windows-x64-binaries
             firebird-version: '5.0.4'
+            python: true
           - os: windows-2022
             firebird-branch: master
 
@@ -69,8 +71,10 @@ jobs:
             firebird-version: '5.0.4'
           - os: ubuntu-26.04
             firebird-version: '5.0.4'
+            python: true
           - os: ubuntu-26.04
             firebird-branch: master
+            python: true
 
           # ── Firebird 3 and 4 ─────────────────────────────────────────────────
           # On Linux they need libncurses5, which only ubuntu-22.04 has.
@@ -78,6 +82,7 @@ jobs:
             firebird-version: '4.0.7'
           - os: ubuntu-22.04
             firebird-version: '3.0.14'
+            python: true
           - os: windows-2022
             firebird-version: '4.0.7'
           - os: windows-2022
@@ -112,6 +117,12 @@ jobs:
         shell: pwsh
         run: ./install-prerequisites.ps1
 
+      - name: Install Python
+        if: matrix.python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
       - name: Install unixODBC (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -140,7 +151,9 @@ jobs:
           $sanitizerArgs = @{}
           if ('${{ matrix.sanitizer }}') { $sanitizerArgs['Sanitizer'] = '${{ matrix.sanitizer }}' }
           $config = if ('${{ matrix.sanitizer }}') { 'Debug' } else { 'Release' }
-          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs -File ./firebird-odbc-driver.build.ps1
+          $pythonArgs = @{}
+          if ('${{ matrix.python }}') { $pythonArgs['Python'] = $true }
+          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs @pythonArgs -File ./firebird-odbc-driver.build.ps1
 
       - name: Upload artifacts (Windows)
         if: runner.os == 'Windows' && matrix.artifact-name
