@@ -1197,6 +1197,7 @@ SQLRETURN SQL_API SQLGetEnvAttr( SQLHENV hEnv,
 							   SQLINTEGER bufferLength, SQLINTEGER *stringLength )
 {
 	TRACE ("SQLGetEnvAttr");
+	GUARD_ENV( hEnv );
 
 	return ((OdbcEnv*) hEnv)->sqlGetEnvAttr( attribute, value,
 											bufferLength, stringLength );
@@ -1269,6 +1270,7 @@ SQLRETURN SQL_API SQLSetEnvAttr( SQLHENV hEnv,
 							   SQLINTEGER stringLength )
 {
 	TRACE ("SQLSetEnvAttr");
+	GUARD_ENV( hEnv );
 
 	return ((OdbcEnv*) hEnv)->sqlSetEnvAttr( attribute, value, stringLength );
 }

@@ -120,6 +120,9 @@ jobs:
             sanitizer: Asan
             firebird-version: '5.0.4'
           - os: ubuntu-26.04
+            sanitizer: Tsan
+            firebird-version: '5.0.4'
+          - os: ubuntu-26.04
             sanitizer: Valgrind
             firebird-version: '5.0.4'
 

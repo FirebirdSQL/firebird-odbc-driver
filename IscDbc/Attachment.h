@@ -87,6 +87,7 @@ public:
 	int			useCount;
 	bool		admin;
 	bool		isRoles;
+	bool		preparedFirstUse;	// see Attachment.cpp
 	Mutex		mutex;
 };
 

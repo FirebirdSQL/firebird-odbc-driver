@@ -77,6 +77,10 @@ python tests/python/test_pyodbc.py
 
 `Invoke-Build test -Python` runs it after the other tests.
 
+### Several threads
+
+`test_threads.cpp` uses the driver in several threads at once. `Invoke-Build test -Configuration Debug -Sanitizer Tsan` runs it with ThreadSanitizer, which also finds accesses without a lock that did no harm this time (Linux only).
+
 ### odbc-crusher
 
 `Invoke-Build test -Crusher` also checks the driver with [odbc-crusher](https://github.com/fdcastel/odbc-crusher), a tool that compares ODBC drivers with the specification. It needs Windows or Linux on x64 (glibc 2.38 or later).

@@ -1786,8 +1786,6 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 	// NULL if createConnection() itself threw before assignment, so it has
 	// to be checked before close().
 	auto rollbackPartialConnect = [&]() {
-		if ( env->envShare )
-			env->envShare = NULL;
 		if ( properties )
 			properties->release();
 		if ( connection )
@@ -1805,7 +1803,6 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 		{
 			connection->close();
 			connection = NULL;
-			env->envShare = NULL;
 
 			JString text;
 			text.Format( " Unable to load %s Library : can't find ver. %s ", sharedLibrary, DRIVER_VERSION );
@@ -1863,7 +1860,10 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 		connection->openDatabase (databaseName, properties);
 		properties->release();
 
-		env->envShare = connection->getEnvironmentShare();
+		{
+			SafeEnvThread lock( env );
+			env->envShare = connection->getEnvironmentShare();
+		}
 
 		// Next two lines added by CA
 		connection->setAutoCommit( autoCommit );

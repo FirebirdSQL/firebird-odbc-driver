@@ -48,6 +48,7 @@ option(BUILD_TESTING "Build tests" ON)
 # Sanitizer options
 # ---------------------------------------------------------------------------
 option(BUILD_WITH_ASAN "Enable AddressSanitizer (-fsanitize=address)" OFF)
+option(BUILD_WITH_TSAN "Enable ThreadSanitizer (-fsanitize=thread)" OFF)
 option(BUILD_WITH_VALGRIND "Enable Valgrind memcheck via CTest" OFF)
 
 if(BUILD_WITH_ASAN AND BUILD_WITH_VALGRIND)
@@ -56,7 +57,11 @@ if(BUILD_WITH_ASAN AND BUILD_WITH_VALGRIND)
                         "They must not be combined.")
 endif()
 
-if(MSVC AND (BUILD_WITH_ASAN OR BUILD_WITH_VALGRIND))
+if(BUILD_WITH_TSAN AND (BUILD_WITH_ASAN OR BUILD_WITH_VALGRIND))
+    message(FATAL_ERROR "BUILD_WITH_TSAN can't be combined with BUILD_WITH_ASAN or BUILD_WITH_VALGRIND.")
+endif()
+
+if(MSVC AND (BUILD_WITH_ASAN OR BUILD_WITH_TSAN OR BUILD_WITH_VALGRIND))
     message(WARNING "Sanitizers are not yet supported on MSVC. "
                     "BUILD_WITH_ASAN / BUILD_WITH_VALGRIND will be ignored.")
 elseif(NOT MSVC)
@@ -64,6 +69,12 @@ elseif(NOT MSVC)
         message(STATUS "AddressSanitizer: ENABLED")
         add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
         add_link_options(-fsanitize=address)
+    endif()
+
+    if(BUILD_WITH_TSAN)
+        message(STATUS "ThreadSanitizer: ENABLED")
+        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=thread)
     endif()
 
     if(BUILD_WITH_VALGRIND)
@@ -143,7 +154,7 @@ else()
 
     # Debug macros: DEBUG and LOGGING are for Debug builds only;
     # sanitizer builds strip them for cleaner output (less noise in reports).
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT BUILD_WITH_ASAN AND NOT BUILD_WITH_VALGRIND)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT BUILD_WITH_ASAN AND NOT BUILD_WITH_TSAN AND NOT BUILD_WITH_VALGRIND)
         add_definitions(-DDEBUG)
         add_definitions(-DLOGGING)
     endif()

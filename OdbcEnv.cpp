@@ -119,7 +119,7 @@ SQLRETURN OdbcEnv::sqlEndTran(int operation)
 	clearErrors();
 	SQLRETURN ret = SQL_SUCCESS;
 
-	if ( !envShare->getCountConnection() )
+	if ( !envShare || !envShare->getCountConnection() )
 		for (OdbcConnection *connection = connections; connection;
 			 connection = (OdbcConnection*) connection->next)
 			{
