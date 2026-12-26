@@ -49,6 +49,9 @@ public:
     void endBlobDataTransfer();	
 	// One piece of SQLPutData. A character split between two pieces goes to the second.
 	void joinPiece(const WideChar *text, size_t length, std::vector<WideChar> &piece);
+	// The same for its bytes, as a piece can also end within one half of UTF-16.
+	// Changes value and size if something has to be added or kept for the next piece.
+	void joinBytes(void *&value, SQLLEN &size, std::vector<char> &bytes);
 
 	int getBufferLength()
 	{ 
@@ -125,6 +128,8 @@ public:
 	SQLPOINTER		dataPtr;
 	WideCodec		codec;			// for the character set of the column or parameter
 	WideChar		highSurrogate;	// the last piece of SQLPutData ended within a character
+	bool			hasHalfUnit;	// ... and also within a WideChar, this is its first byte
+	char			halfUnit;
 
 public:
 
