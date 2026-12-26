@@ -271,7 +271,7 @@ TEST_F(WideFunctionsTest, AttributesOfAConnection) {
     SQLINTEGER cut = -1;
     EXPECT_EQ(SQLGetConnectAttr(hDbc, SQL_ATTR_CURRENT_CATALOG, narrow, 4, &cut), SQL_SUCCESS_WITH_INFO);
     EXPECT_EQ(strlen((char*)narrow), 3u);
-    EXPECT_EQ(cut, narrowLength);
+    EXPECT_TRUE(IsLengthOfCutText(cut, narrowLength)) << cut;
     EXPECT_EQ(SQLGetConnectAttrW(hDbc, SQL_ATTR_CURRENT_CATALOG, wide, 4 * sizeof(SQLWCHAR), &cut), SQL_SUCCESS_WITH_INFO);
     EXPECT_EQ(SqlWcharLen(wide), 3u);
     EXPECT_EQ(cut, wideLength);

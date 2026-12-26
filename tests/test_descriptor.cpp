@@ -1114,7 +1114,7 @@ TEST_F(OwnDescriptorTest, NamesOfAColumn) {
     SQLINTEGER length = 0;
     EXPECT_EQ(SQLGetDescField(ird, 1, SQL_DESC_LABEL, shortName, sizeof(shortName), &length), SQL_SUCCESS_WITH_INFO);
     EXPECT_STREQ((char*)shortName, "THE");
-    EXPECT_EQ(length, 7);
+    EXPECT_TRUE(IsLengthOfCutText(length, 7)) << length;
     SQLSMALLINT nullable = 9;
     EXPECT_EQ(SQLGetDescField(ird, 1, SQL_DESC_NULLABLE, &nullable, 0, NULL), SQL_SUCCESS);
     EXPECT_EQ(nullable, SQL_NO_NULLS);

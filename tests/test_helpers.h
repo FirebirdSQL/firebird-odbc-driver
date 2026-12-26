@@ -95,6 +95,15 @@ inline size_t SqlWcharLen(const SQLWCHAR* s) {
     return n;
 }
 
+// The length that a function returns for a text that was cut. The driver manager of Windows
+// calls the ...W function of the driver and then does not convert this length from UTF-16.
+inline bool IsLengthOfCutText(long length, long expected) {
+#ifdef _WIN32
+    if (length == expected * (long)sizeof(SQLWCHAR)) return true;
+#endif
+    return length == expected;
+}
+
 // A function of the driver itself, for what a driver manager answers without asking it.
 // driverHandle comes from SQLGetInfo(SQL_DRIVER_HSTMT) and the like. It is an object with
 // virtual functions, so its first pointer leads into the driver.
