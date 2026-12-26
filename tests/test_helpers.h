@@ -223,6 +223,19 @@ private:
     std::string name_;
 };
 
+// True if the server is reached over a network, false with the embedded engine
+inline bool IsOverNetwork(SQLHDBC hDbc) {
+    SQLHSTMT stmt = SQL_NULL_HSTMT;
+    SQLCHAR protocol[40] = {};
+    SQLLEN ind = SQL_NULL_DATA;
+    SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &stmt);
+    if (SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)"SELECT RDB$GET_CONTEXT('SYSTEM', 'NETWORK_PROTOCOL') FROM RDB$DATABASE", SQL_NTS))
+        && SQL_SUCCEEDED(SQLFetch(stmt)))
+        SQLGetData(stmt, 1, SQL_C_CHAR, protocol, sizeof(protocol), &ind);
+    SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+    return ind != SQL_NULL_DATA;
+}
+
 // Returns the Firebird server major version number (e.g. 5 for Firebird 5.x, 6 for 6.x)
 // via SQL_DBMS_VER which returns strings like "05.00.0001683" or "06.00.0001884".
 inline int GetServerMajorVersion(SQLHDBC hDbc) {

@@ -12,6 +12,10 @@
 	Target architecture override for Windows. Only 'Win32' (x86) is used today;
 	all other architectures are built natively by the host runner.
 	Ignored on Linux and macOS. When set, passed to cmake as '-A <arch>'.
+
+.Parameter Server
+	Run the tests against a Firebird server on this computer, over TCP, instead of
+	the embedded engine.
 #>
 
 param(
@@ -22,7 +26,9 @@ param(
 	[string]$Architecture = '',
 
 	[ValidateSet('None', 'Asan', 'Valgrind')]
-	[string]$Sanitizer = 'None'
+	[string]$Sanitizer = 'None',
+
+	[switch]$Server
 )
 
 # Detect OS
@@ -56,6 +62,10 @@ $FirebirdRid = switch ($Architecture) {
 
 # Where Firebird and the test databases go. The root of a macOS disk is read-only.
 $TestRoot = if ($IsMacOSX) { '/tmp/fbodbc-tests' } else { '/fbodbc-tests' }
+
+# Another port than the default, which may belong to a server that is installed here.
+$ServerPort = 3055
+$DatabaseHost = if ($Server) { "localhost/${ServerPort}:" } else { '' }
 
 # Firebird version/branch for test databases.
 # Read from environment (set by CI matrix) or fall back to defaults.
@@ -182,6 +192,38 @@ task build-test-databases {
 	}
 
 	print Green "Client library: $script:ClientPath"
+
+	if ($Server) {
+		Start-TestServer $fb
+	}
+}
+
+# The embedded engine needs no password, a server does.
+function Start-TestServer($Environment) {
+	$sql = if ($Environment.Version.Major -ge 4) {
+		"CREATE OR ALTER USER SYSDBA PASSWORD 'masterkey';"
+	} else {
+		# In Firebird 3 only a new user fills an empty security database
+		"CREATE USER SYSDBA PASSWORD 'masterkey';"
+	}
+	"$sql`nCOMMIT;" | & $Environment.GetIsqlPath() -quiet -user SYSDBA security.db
+
+	$arguments = @('-p', $ServerPort)
+	if ($IsWindowsOS) { $arguments = @('-a') + $arguments }
+	# Without its own input the server may take ours for a connection from inetd
+	$noInput = New-TemporaryFile
+	$script:ServerProcess = Start-Process -FilePath $Environment.GetServerPath() -ArgumentList $arguments -RedirectStandardInput $noInput -PassThru
+
+	for ($i = 0; $i -lt 100; $i++) {
+		try {
+			[System.Net.Sockets.TcpClient]::new('localhost', $ServerPort).Dispose()
+			print Green "Firebird server listens on port $ServerPort"
+			return
+		} catch {
+			Start-Sleep -Milliseconds 200
+		}
+	}
+	throw "The Firebird server doesn't listen on port $ServerPort"
 }
 
 # Synopsis: Run the test suite.
@@ -226,7 +268,7 @@ task test build, build-test-databases, install, {
 
 	$passed = 0
 	foreach ($cfg in $testConfigs) {
-		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
 		print Cyan "--- Test run: $($cfg.Label) ---"
 		print Cyan "    Connection: $env:FIREBIRD_ODBC_CONNECTION"
 
@@ -277,6 +319,10 @@ task test build, build-test-databases, install, {
 	}
 
 	print Green "All $passed test runs passed."
+
+	if ($script:ServerProcess) {
+		$script:ServerProcess | Stop-Process -Force
+	}
 }
 
 # Synopsis: Register the ODBC driver on the system.
