@@ -38,7 +38,7 @@ double Since(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
-void Sleep(double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); }
+void Pause(double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); }
 
 // The connection string in parts: before the database, server, port, path, after it
 struct Target {
@@ -51,7 +51,7 @@ struct Target {
         for (const char* key : {"database=", "dbname="})
             if (start == std::string::npos && (start = lower.find(key)) != std::string::npos) start += strlen(key);
         if (start == std::string::npos) return;
-        const size_t end = std::min(conn.find(';', start), conn.size());
+        const size_t end = (std::min)(conn.find(';', start), conn.size());
         before = conn.substr(0, start);
         after = conn.substr(end);
         std::string db = conn.substr(start, end - start);
@@ -304,7 +304,7 @@ TEST_F(NetworkTest, LoginTimeoutWithASilentServer) {
     ASSERT_EQ(SQLSetConnectAttr(dbc, SQL_ATTR_LOGIN_TIMEOUT, (SQLPOINTER)2, 0), SQL_SUCCESS);
     std::atomic<bool> returned{false};
     std::thread limit([&] {     // so that a failure doesn't hang
-        for (int i = 0; i < 200 && !returned; ++i) Sleep(0.1);
+        for (int i = 0; i < 200 && !returned; ++i) Pause(0.1);
         proxy->Cut();
     });
     const auto start = Clock::now();
@@ -349,7 +349,7 @@ TEST_F(NetworkTest, LostBetweenTwoCalls) {
     ConnectThroughProxy();
     EXPECT_EQ(Value("SELECT 1 FROM RDB$DATABASE"), "1");
     proxy->Cut();
-    Sleep(0.2);
+    Pause(0.2);
     ASSERT_EQ(Exec("SELECT 1 FROM RDB$DATABASE"), SQL_ERROR);
     EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, stmt), "08S01") << GetOdbcError(SQL_HANDLE_STMT, stmt);
     CheckLostConnection();
@@ -360,14 +360,14 @@ TEST_F(NetworkTest, LostInATransaction) {
     ASSERT_EQ(SQLSetConnectAttr(dbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
     EXPECT_EQ(Value("SELECT 1 FROM RDB$DATABASE"), "1");
     proxy->Cut();
-    Sleep(0.2);
+    Pause(0.2);
     EXPECT_EQ(SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
     CheckLostConnection();
 }
 
 TEST_F(NetworkTest, LostDuringAnExecution) {
     ConnectThroughProxy();
-    std::thread cutter([&] { Sleep(0.5); proxy->Cut(); });
+    std::thread cutter([&] { Pause(0.5); proxy->Cut(); });
     const auto start = Clock::now();
     // The server goes on with this for some seconds
     const SQLRETURN ret = Exec("EXECUTE BLOCK AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
@@ -423,9 +423,9 @@ protected:
             proxy->holdMs = 100;
             std::atomic<bool> returned{false};
             std::thread canceller([&] {
-                Sleep(0.02);
+                Pause(0.02);
                 cancel(driverStmt);
-                for (int n = 0; n < 100 && !returned; ++n) Sleep(0.1);
+                for (int n = 0; n < 100 && !returned; ++n) Pause(0.1);
                 if (!returned) proxy->Cut();    // so that a failure doesn't hang
             });
             const auto start = Clock::now();
