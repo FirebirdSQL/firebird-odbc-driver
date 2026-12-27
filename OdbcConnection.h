@@ -25,9 +25,9 @@
 #if !defined(_ODBCCONNECTION_H_)
 #define _ODBCCONNECTION_H_
 
+#include <atomic>
 #if defined(__GNUC__)
 #include <inttypes.h>
-#include <atomic>
 #endif
 
 #include "OdbcDesc.h"
