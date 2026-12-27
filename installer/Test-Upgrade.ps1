@@ -26,6 +26,13 @@ function Get-Installed {
 
 function Get-DllPath([string]$Folder) { Join-Path $env:SystemRoot $Folder 'FirebirdODBC.dll' }
 
+# The setting for connection pools, for each kind of driver that the package has
+$driverKeys = foreach ($folder in $Dlls.Keys) {
+	$software = if ($folder -eq 'SysWOW64') { 'SOFTWARE\WOW6432Node' } else { 'SOFTWARE' }
+	"HKLM:\$software\ODBC\ODBCINST.INI\$driverName"
+}
+function Get-PoolTimeout([string]$Key) { (Get-ItemProperty $Key -ErrorAction SilentlyContinue).PSObject.Properties['CPTimeout'].Value }
+
 $errors = @()
 if (Get-Installed) { throw "'$driverName' is already installed" }
 
@@ -36,7 +43,17 @@ foreach ($folder in $Dlls.Keys) {
 	if ((Get-FileHash $path).Hash -eq (Get-FileHash $Dlls[$folder]).Hash) { throw 'The old and the new DLL are the same' }
 }
 
+# Somebody has turned on connection pools
+$timeout = 77
+foreach ($key in $driverKeys) { Set-ItemProperty $key -Name CPTimeout -Value "$($timeout++)" -Type String }
+
 Invoke-Msi '/i' $NewMsi
+$timeout = 77
+foreach ($key in $driverKeys) {
+	$value = Get-PoolTimeout $key
+	if ($value -ne "$timeout") { $errors += "CPTimeout in $key is '$value' and not $timeout after the upgrade" }
+	++$timeout
+}
 foreach ($folder in $Dlls.Keys) {
 	$path = Get-DllPath $folder
 	if (!(Test-Path $path)) {
@@ -55,6 +72,7 @@ Invoke-Msi '/x' $NewMsi
 foreach ($folder in $Dlls.Keys) {
 	if (Test-Path (Get-DllPath $folder)) { $errors += "$(Get-DllPath $folder) is left after uninstalling" }
 }
+foreach ($key in $driverKeys) { if (Test-Path $key) { $errors += "$key is left after uninstalling" } }
 if (Get-Installed) { $errors += "'$driverName' is still installed after uninstalling" }
 
 if ($errors) { throw "The upgrade failed:`n$($errors -join "`n")" }
