@@ -481,7 +481,11 @@ bool removeVersionDriver( void )
 	return ret;
 }
 
-extern "C" __declspec( dllexport ) BOOL INSTAPI ConfigDriver( HWND hwndParent, 
+#if defined __BORLANDC__ || defined __MINGW32__
+extern "C" __declspec( dllexport ) BOOL INSTAPI ConfigDriver( HWND hwndParent,
+#else
+BOOL INSTAPI ConfigDriver( HWND hwndParent,
+#endif
 						   WORD fRequest, 
                            LPCSTR lpszDriver,
 				           LPCSTR lpszArgs, 
