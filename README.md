@@ -145,6 +145,7 @@ Arrays with BLOB or array columns, with data-at-execution parameters, with `RETU
 
 - `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected.
 - `SQL_ATTR_QUERY_TIMEOUT` limits, in seconds, how long a single call such as `SQLExecute` or `SQLFetch` may take. A call that takes longer returns `HYT00`. Time that the application spends between two calls doesn't count. The default is 0, no limit.
+- `SQL_ATTR_CONNECTION_TIMEOUT` is such a limit for all statements of a connection. If both are set, the shorter one counts. A call that takes longer returns `HYT01`. Neither limit helps if the server can no longer be reached.
 
 The transaction stays usable in both cases. With autocommit off, commit or roll back what was done before.
 

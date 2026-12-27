@@ -187,6 +187,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	callNumber = 0;
 	callTimedOut = false;
 	queryTimeout = 0;
+	callLimitOfConnection = false;
 	callHasDeadline = false;
 	watchdogIdle = false;
 	watchdogStop = false;
@@ -263,12 +264,19 @@ void OdbcStatement::beginServerCall()
 
 	++callNumber;
 	callTimedOut = false;
-	callHasDeadline = queryTimeout > 0;
+
+	// The shorter of the two limits, where 0 is no limit
+	SQLULEN limit = queryTimeout;
+	const SQLULEN limitOfConnection = connection->requestTimeout;
+	callLimitOfConnection = limitOfConnection && ( !limit || limitOfConnection < limit );
+	if ( callLimitOfConnection )
+		limit = limitOfConnection;
+	callHasDeadline = limit > 0;
 
 	if ( !callHasDeadline )
 		return;
 
-	callDeadline = Clock::now() + std::chrono::seconds( queryTimeout );
+	callDeadline = Clock::now() + std::chrono::seconds( limit );
 
 	// The thread stays for the next calls. It is woken up only if it would come
 	// too late by itself, so that a loop of fetches costs no thread switches.
@@ -360,6 +368,8 @@ OdbcError* OdbcStatement::postError( const char *sqlState, const SQLException &e
 	if ( exception.getFbcode() == cancelled )
 	{
 		std::lock_guard<std::mutex> lock( callMutex );
+		if ( callTimedOut && callLimitOfConnection )
+			return OdbcObject::postError( "HYT01", JString( "Connection timeout expired" ) );
 		if ( callTimedOut )
 			return OdbcObject::postError( "HYT00", JString( "Query timeout expired" ) );
 	}

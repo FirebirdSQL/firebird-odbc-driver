@@ -48,6 +48,12 @@ protected:
     static void SetTimeout(SQLHSTMT stmt, SQLULEN seconds) {
         ASSERT_EQ(SQLSetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)seconds, 0), SQL_SUCCESS);
     }
+    void SetConnectionTimeout(SQLULEN seconds) {
+        ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT, (SQLPOINTER)seconds, SQL_IS_UINTEGER), SQL_SUCCESS);
+        SQLUINTEGER value = 999;
+        ASSERT_EQ(SQLGetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT, &value, 0, nullptr), SQL_SUCCESS);
+        ASSERT_EQ(value, seconds);
+    }
     static SQLULEN GetTimeout(SQLHSTMT stmt) {
         SQLULEN seconds = 999;
         EXPECT_EQ(SQLGetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, &seconds, 0, nullptr), SQL_SUCCESS);
@@ -246,6 +252,54 @@ TEST_F(CancelTimeoutTest, ChangedLimitIsUsed) {
     EXPECT_TRUE(SQL_SUCCEEDED(Exec(hStmt,
         WorkFor(1500).c_str())))
         << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+}
+
+// ===== SQL_ATTR_CONNECTION_TIMEOUT, a limit for all statements of the connection =====
+
+TEST_F(CancelTimeoutTest, ConnectionTimeoutStopsEveryStatement) {
+    SetConnectionTimeout(1);
+    for (SQLHSTMT stmt : {hStmt, other}) {
+        auto start = Clock::now();
+        ASSERT_EQ(Exec(stmt, ENDLESS_BLOCK), SQL_ERROR);
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, stmt), "HYT01") << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        EXPECT_GE(Since(start), 0.95);
+        EXPECT_LT(Since(start), 8);
+        EXPECT_EQ(QueryInt(stmt, "SELECT 1 FROM RDB$DATABASE"), 1);
+    }
+    SetConnectionTimeout(0);
+    EXPECT_TRUE(SQL_SUCCEEDED(Exec(hStmt, WorkFor(1500).c_str()))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+}
+
+TEST_F(CancelTimeoutTest, TheShorterLimitCounts) {
+    SetConnectionTimeout(60);
+    SetTimeout(hStmt, 1);
+    auto start = Clock::now();
+    ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT00") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_LT(Since(start), 8);
+
+    SetConnectionTimeout(1);
+    SetTimeout(hStmt, 60);
+    start = Clock::now();
+    ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYT01") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_LT(Since(start), 8);
+    EXPECT_EQ(GetTimeout(hStmt), 60u) << "the limit of the statement stays as it was set";
+}
+
+TEST_F(CancelTimeoutTest, CancelBeforeTheConnectionTimeoutIsNotATimeout) {
+    SetConnectionTimeout(60);
+    CancelLater(hStmt, 300);
+    ASSERT_EQ(Exec(hStmt, ENDLESS_BLOCK), SQL_ERROR);
+    JoinAll();
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+}
+
+TEST_F(CancelTimeoutTest, HugeConnectionTimeoutIsReducedAndWorks) {
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT, (SQLPOINTER)~(SQLULEN)0, SQL_IS_UINTEGER),
+              SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "01S02");
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 7 FROM RDB$DATABASE"), 7);
 }
 
 TEST_F(CancelTimeoutTest, CatalogFunctionsWorkWithALimit) {

@@ -260,27 +260,6 @@ TEST_F(ConnectOptionsTest, ToggleAutocommit) {
     EXPECT_EQ(value, (SQLULEN)SQL_AUTOCOMMIT_ON);
 }
 
-// Test connection timeout attribute
-TEST_F(ConnectOptionsTest, ConnectionTimeoutAttribute) {
-    AllocEnvAndDbc();
-
-    // Set connection timeout before connect
-    SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT,
-        (SQLPOINTER)30, SQL_IS_UINTEGER);
-    // May or may not succeed depending on driver support, just shouldn't crash
-    (void)ret;
-
-    Connect();
-
-    // Read it back
-    SQLULEN timeout = 0;
-    ret = SQLGetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT, &timeout, 0, NULL);
-    if (SQL_SUCCEEDED(ret)) {
-        // If supported, should return the set value or 0
-        SUCCEED();
-    }
-}
-
 // Test SQL_ATTR_ACCESS_MODE attribute
 TEST_F(ConnectOptionsTest, AccessModeAttribute) {
     AllocEnvAndDbc();
@@ -334,7 +313,6 @@ protected:
 };
 
 TEST_F(ConnectionTimeoutTest, SetAndGetConnectionTimeout) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-3): SQL_ATTR_CONNECTION_TIMEOUT support";
     AllocHandles();
 
     // Set connection timeout before connecting
@@ -374,7 +352,6 @@ TEST_F(ConnectionTimeoutTest, LoginTimeoutGetterWorks) {
 }
 
 TEST_F(ConnectionTimeoutTest, ConnectionTimeoutDefaultIsZero) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-3): SQL_ATTR_CONNECTION_TIMEOUT support";
     AllocHandles();
     Connect();
 
@@ -670,6 +647,14 @@ TEST_F(ConnectionResetTest, ResetRollsBackPendingTransaction) {
     SQLFreeStmt(hStmt, SQL_CLOSE);
     ExecIgnoreError("DROP TABLE T11_RESET_TEST");
     SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT);
+}
+
+TEST_F(ConnectionResetTest, ResetEndsTheConnectionTimeout) {
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT, (SQLPOINTER)30, SQL_IS_UINTEGER), SQL_SUCCESS);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(hDbc, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0)));
+    SQLUINTEGER timeout = 999;
+    ASSERT_EQ(SQLGetConnectAttr(hDbc, SQL_ATTR_CONNECTION_TIMEOUT, &timeout, 0, NULL), SQL_SUCCESS);
+    EXPECT_EQ(timeout, 0u);
 }
 
 // Connection should be reusable after reset

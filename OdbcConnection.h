@@ -27,6 +27,7 @@
 
 #if defined(__GNUC__)
 #include <inttypes.h>
+#include <atomic>
 #endif
 
 #include "OdbcDesc.h"
@@ -124,6 +125,7 @@ public:
 	bool		safeThread;
 	int			connectionTimeout;	// for this connection, from TIMEOUT or loginTimeout
 	int			loginTimeout;		// SQL_ATTR_LOGIN_TIMEOUT
+	std::atomic<int>	requestTimeout;	// SQL_ATTR_CONNECTION_TIMEOUT, for each call of a statement
 	JString		dsn;
 	JString		description;
 	JString		filedsn;
