@@ -210,6 +210,7 @@ SQLRETURN SQL_API SQLBindCol( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 SQLRETURN SQL_API SQLCancel( SQLHSTMT hStmt )
 {
 	TRACE ("SQLCancel");
+	CHECK_HANDLE( hStmt );	// no lock: another thread may be executing
 
 	return ((OdbcStatement*) hStmt)->sqlCancel();
 }
@@ -278,6 +279,7 @@ SQLRETURN SQL_API SQLDescribeCol( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 SQLRETURN SQL_API SQLDisconnect( SQLHDBC hDbc )
 {
 	TRACE ("SQLDisconnect");
+	CHECK_HANDLE( hDbc );
 	GUARD_ENV( ((OdbcConnection*) hDbc)->env );
 
 	return ((OdbcConnection*) hDbc)->sqlDisconnect();
@@ -309,7 +311,7 @@ SQLRETURN SQL_API SQLError( SQLHENV hEnv,
 		return ((OdbcEnv*)hEnv)->sqlError( sqlState, nativeErrorCode, msgBuffer, 
 													msgBufferLength, msgLength );
 
-	return SQL_ERROR;
+	return SQL_INVALID_HANDLE;
 }
 
 ///// SQLExecDirect /////	ODBC 1.0	///// ISO 92
@@ -358,6 +360,7 @@ SQLRETURN SQL_API SQLFreeConnect( SQLHDBC hDbc )
 SQLRETURN SQL_API SQLFreeEnv( SQLHENV hEnv )
 {
 	TRACE ("SQLFreeEnv");
+	CHECK_HANDLE( hEnv );
 
 	delete (OdbcEnv*) hEnv;
 	return SQL_SUCCESS;
@@ -1032,8 +1035,7 @@ SQLRETURN SQL_API SQLCopyDesc( SQLHDESC sourceDescHandle, SQLHDESC targetDescHan
 	TRACE ("SQLCopyDesc");
 	GUARD_HDESC( sourceDescHandle );
 
-	if( sourceDescHandle == NULL || targetDescHandle == NULL )
-		return SQL_ERROR;
+	CHECK_HANDLE( targetDescHandle );
 
 	return ((OdbcDesc*)targetDescHandle)->sqlCopyDesc( (OdbcDesc*)sourceDescHandle );
 }
@@ -1079,6 +1081,7 @@ SQLRETURN SQL_API SQLFetchScroll( SQLHSTMT hStmt,
 SQLRETURN SQL_API SQLFreeHandle( SQLSMALLINT handleType, SQLHANDLE handle )
 {
 	TRACE ("SQLFreeHandle\n");
+	CHECK_HANDLE( handle );
 
 	switch ( handleType )
 	{

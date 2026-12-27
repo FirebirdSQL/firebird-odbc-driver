@@ -132,6 +132,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <inttypes.h>
+#include <limits>
 #include "IscDbc/Connection.h"
 #include "IscDbc/SQLException.h"
 #include "OdbcEnv.h"
@@ -2241,6 +2242,22 @@ SQLRETURN OdbcStatement::prepareGetData(int column, DescRecord *recordARD)
 	return SQL_SUCCESS;
 }
 
+// How many bytes of a text or binary value fit into a buffer, without the terminator.
+// For other types there is no limit.
+static SQLLEN getRoomForData( int conciseType, SQLLEN bufferLength )
+{
+	switch ( conciseType )
+	{
+	case SQL_C_CHAR:
+		return MAX( bufferLength - 1, 0 );
+	case SQL_C_WCHAR:
+		return MAX( bufferLength / (SQLLEN)sizeof( SQLWCHAR ) - 1, 0 ) * (SQLLEN)sizeof( SQLWCHAR );
+	case SQL_C_BINARY:
+		return MAX( bufferLength, 0 );
+	}
+	return ( std::numeric_limits<SQLLEN>::max )();
+}
+
 SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN bufferLength, SQLLEN * indicatorPointer) try
 {
 	ServerCall call( this );
@@ -2313,13 +2330,35 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 				record->getDataFetched = countFetched;
 			}
 
-			int retcode = (convert->*bindCol.appRecord->fnConv)(bindCol.impRecord,bindCol.appRecord);
+			// The length is needed here even if the program doesn't ask for it
+			const SQLLEN notSet = ( std::numeric_limits<SQLLEN>::min )();
+			SQLLEN dataLength = notSet;
+			int retcode;
+			{
+				struct RestorePointer	// also after an exception
+				{
+					SQLLEN *&pointer, *value;
+					~RestorePointer() { pointer = value; }
+				} restore = { record->indicatorPtr, indicatorPointer };
+
+				record->indicatorPtr = &dataLength;
+				retcode = (convert->*bindCol.appRecord->fnConv)(bindCol.impRecord,bindCol.appRecord);
+			}
+
+			if ( indicatorPointer && dataLength != notSet )
+				*indicatorPointer = dataLength;
+
 			if ( retcode )
 			{
 				if ( retcode == SQL_NO_DATA || retcode == SQL_ERROR )
 					return retcode;
 				return SQL_SUCCESS_WITH_INFO;
 			}
+
+			// The conversions say nothing when there is no room for any data. For bound
+			// columns that stays so: programs bind them without a buffer to get the length.
+			if ( dataLength > getRoomForData( record->conciseType, bufferLength ) )
+				return sqlReturn( SQL_SUCCESS_WITH_INFO, "01004", "Data truncated" );
 		}
 		catch (const SQLException &ex)
 		{

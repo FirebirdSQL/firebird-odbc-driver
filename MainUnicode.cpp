@@ -321,7 +321,7 @@ SQLRETURN SQL_API SQLErrorW( SQLHENV hEnv,
 
 	State.finish( SQL_ERROR, NULL );
 	Buffer.finish( SQL_ERROR, NULL );
-	return SQL_ERROR;
+	return SQL_INVALID_HANDLE;
 }
 
 ///// SQLExecDirectW /////	ODBC 1.0	///// ISO 92

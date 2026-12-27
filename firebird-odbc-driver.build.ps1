@@ -235,7 +235,16 @@ function Start-TestServer($Environment) {
 	if ($IsWindowsOS) { $arguments = @('-a') + $arguments }
 	# Without its own input the server may take ours for a connection from inetd
 	$noInput = New-TemporaryFile
-	$script:ServerProcess = Start-Process -FilePath $Environment.GetServerPath() -ArgumentList $arguments -RedirectStandardInput $noInput -PassThru
+	$script:ServerPath = $Environment.GetServerPath()
+	$program = $script:ServerPath
+	if ($env:GITHUB_ACTIONS -and $IsLinuxOS) {
+		# If it crashes, Show-ServerLog needs what is left of it
+		sudo sysctl -q -w "kernel.core_pattern=$TestRoot/core.%p"
+		$arguments = @('-c', "`"ulimit -c unlimited; exec '$program' $arguments`"")
+		$program = 'bash'
+	}
+	$script:ServerProcess = Start-Process -FilePath $program -ArgumentList $arguments -RedirectStandardInput $noInput -PassThru
+	$null = $script:ServerProcess.Handle	# or Windows forgets the exit code
 
 	for ($i = 0; $i -lt 100; $i++) {
 		try {
@@ -247,6 +256,35 @@ function Start-TestServer($Environment) {
 		}
 	}
 	throw "The Firebird server doesn't listen on port $ServerPort"
+}
+
+# Prints whether the server still runs, the end of its log, and where it crashed.
+function Show-ServerLog {
+	$process = $script:ServerProcess
+	if ($process.HasExited) {
+		print Red "The Firebird server stopped at $($process.ExitTime.ToUniversalTime().ToString('HH:mm:ss')) UTC with exit code $($process.ExitCode)."
+	} else {
+		print Cyan 'The Firebird server is still running.'
+	}
+
+	# The programs are in the root of Firebird on Windows, and in bin elsewhere
+	$folder = Split-Path $script:ServerPath
+	$log = @($folder, (Split-Path $folder)) | ForEach-Object { Join-Path $_ 'firebird.log' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+	if ($log) {
+		print Cyan "--- The last lines of $log ---"
+		Get-Content $log -Tail 300 | Out-Host
+	} else {
+		print Cyan 'The Firebird server has written no log.'
+	}
+
+	$core = "$TestRoot/core.$($process.Id)"
+	if ($IsLinuxOS -and (Test-Path $core)) {
+		if (-not (Get-Command gdb -ErrorAction SilentlyContinue)) {
+			sudo apt-get install -y gdb | Out-Null
+		}
+		print Cyan '--- Threads of the server when it crashed ---'
+		sudo env DEBUGINFOD_URLS= gdb -batch -ex 'thread apply all backtrace 60' -ex 'info sharedlibrary' $script:ServerPath $core 2>&1 | Out-Host
+	}
 }
 
 # Prints what every thread of the test programs that $Process has started, or is itself, is
@@ -481,6 +519,15 @@ task test build, build-test-databases, install, {
 
 	if ($script:ServerProcess) {
 		$script:ServerProcess | Stop-Process -Force
+		$script:ServerProcess = $null
+	}
+}
+
+# Called at the end, also after an error. The server is stopped already if all tests passed.
+Exit-Build {
+	if ($script:ServerProcess) {
+		try { Show-ServerLog } catch { print Red "The log of the server cannot be shown: $_" }
+		$script:ServerProcess | Stop-Process -Force -ErrorAction SilentlyContinue
 	}
 }
 
