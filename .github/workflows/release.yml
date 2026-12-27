@@ -78,6 +78,7 @@ jobs:
         sparse-checkout: |
           installer
           README.md
+          FirebirdOdbc.h
 
     - name: Download Windows artifacts
       uses: actions/download-artifact@v8
@@ -129,6 +130,7 @@ jobs:
         Copy-Item "artifacts/FirebirdODBC.dll" -Destination $packageDir
         Copy-Item "artifacts/FirebirdODBC.lib" -Destination $packageDir -ErrorAction SilentlyContinue
         Copy-Item "README.md" -Destination $packageDir -ErrorAction SilentlyContinue
+        Copy-Item "FirebirdOdbc.h" -Destination $packageDir
 
         # x64 package also includes the 32-bit DLL for WoW64 applications
         if ('${{ matrix.target-arch }}' -eq 'x64') {
@@ -281,7 +283,9 @@ jobs:
     - uses: actions/checkout@v7
       with:
         persist-credentials: false
-        sparse-checkout: README.md
+        sparse-checkout: |
+          README.md
+          FirebirdOdbc.h
 
     - name: Download artifacts
       uses: actions/download-artifact@v8
@@ -298,6 +302,7 @@ jobs:
         cp "artifacts/${{ matrix.library }}" "$packageDir/"
 
         cp README.md "$packageDir/" 2>/dev/null || true
+        cp FirebirdOdbc.h "$packageDir/"
 
         cat > "$packageDir/odbcinst.ini.sample" << EOF
         [Firebird ODBC Driver]

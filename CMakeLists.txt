@@ -212,6 +212,7 @@ set(ODBCJDBC_SOURCES
     AsyncCall.cpp
     ConnectDialog.cpp
     DescRecord.cpp
+    FirebirdTypes.cpp
     Main.cpp
     MainUnicode.cpp
     OdbcConnection.cpp
@@ -327,3 +328,4 @@ install(TARGETS OdbcFb
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
+install(FILES FirebirdOdbc.h DESTINATION include)

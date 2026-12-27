@@ -101,6 +101,12 @@ public:
 	bool isWidenedParam(DescRecord * from, DescRecord * to);
 	ADRESS_FUNCTION getBigintParamFunction(DescRecord * from, DescRecord * to);
 	int convIntegerParam(DescRecord * from, DescRecord * to);
+	ADRESS_FUNCTION getFirebirdTypeFunction(DescRecord * from, DescRecord * to);
+	int refuseLegacyType(DescRecord * from, DescRecord * to);
+	int convStringToFirebirdType(DescRecord * from, DescRecord * to);
+	int convVarStringToFirebirdType(DescRecord * from, DescRecord * to);
+	int convFirebirdTypeToText(DescRecord * from, DescRecord * to);
+	int readFirebirdType(DescRecord * from, DescRecord * to, const char * text, int length);
 	int setParamText(DescRecord * to, char * pointer, const char * text, int len);
 	int returnWideText(DescRecord * from, DescRecord * to, struct WideBuffer * buffer, IscDbcLibrary::WideChar * pointerTo, SQLLEN * indicatorTo, bool fetched, bool keepOffset);
 	int returnAsciiText(const char * text, int len, DescRecord * to, SQLPOINTER pointer, SQLLEN * indicatorTo, bool wide);

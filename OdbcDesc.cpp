@@ -36,6 +36,7 @@
 #include "OdbcEnv.h"
 #include "OdbcConnection.h"
 #include "OdbcStatement.h"
+#include "FirebirdTypes.h"
 
 namespace OdbcJdbcLibrary {
 
@@ -1726,6 +1727,8 @@ int OdbcDesc::getConciseSize(int type, int length)
 		return sizeof(tagSQL_NUMERIC_STRUCT);
 
 	default:
+		if ( const int size = getFirebirdTypeSize( type ) )
+			return size;
 		if ( type >= SQL_C_INTERVAL_YEAR &&
 			 type <= SQL_C_INTERVAL_MINUTE_TO_SECOND )
 			return sizeof(SQL_INTERVAL_STRUCT);

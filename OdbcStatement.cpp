@@ -140,6 +140,7 @@
 #include "OdbcStatement.h"
 #include "OdbcError.h"
 #include "DescRecord.h"
+#include "FirebirdTypes.h"
 
 #ifdef DEBUG                               
 #define TRACE(msg)		OutputDebugString(#msg"\n");
@@ -1082,6 +1083,10 @@ SQLRETURN OdbcStatement::sqlBindCol(int column, int targetType, SQLPOINTER targe
 		case SQL_C_INTERVAL_HOUR_TO_SECOND:
 		case SQL_C_INTERVAL_MINUTE_TO_SECOND:
 		case SQL_C_GUID:
+		case SQL_C_FB_INT128:
+		case SQL_C_FB_DECFLOAT:
+		case SQL_C_FB_TIME_TZ:
+		case SQL_C_FB_TIMESTAMP_TZ:
 			break;
 			
 		default:
@@ -2932,6 +2937,10 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 		case SQL_C_INTERVAL_HOUR_TO_SECOND:
 		case SQL_C_INTERVAL_MINUTE_TO_SECOND:
 		case SQL_C_GUID:
+		case SQL_C_FB_INT128:
+		case SQL_C_FB_DECFLOAT:
+		case SQL_C_FB_TIME_TZ:
+		case SQL_C_FB_TIMESTAMP_TZ:
 			break;
 
 		default:
