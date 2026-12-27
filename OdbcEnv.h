@@ -69,6 +69,7 @@ public:
 	const char		*odbcIniFileName;
 	const char		*odbcInctFileName;
 	int				useAppOdbcVersion;
+	int				odbcVersion;		// as the program has set it, also 380
 
 #ifdef _WINDOWS
 	char			listDSN[1024];

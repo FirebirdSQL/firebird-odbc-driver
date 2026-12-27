@@ -1316,3 +1316,25 @@ TEST_F(LongConnectionStringTest, LongReturnedString) {
     EXPECT_NE(std::string((char*)out).find(dots), std::string::npos);
     EXPECT_EQ(outLen, (SQLSMALLINT)strlen((char*)out));
 }
+
+// ===== The ODBC version of the program =====
+
+class OdbcVersionTest : public ::testing::TestWithParam<int> {};
+
+// Python and other programs show or refuse the warning of the driver manager
+TEST_P(OdbcVersionTest, ConnectsWithoutAWarning) {
+    if (GetConnectionString().empty()) GTEST_SKIP() << "FIREBIRD_ODBC_CONNECTION not set";
+    SQLHENV env = SQL_NULL_HENV;
+    SQLHDBC dbc = SQL_NULL_HDBC;
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &env), SQL_SUCCESS);
+    ASSERT_EQ(SQLSetEnvAttr(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)GetParam(), 0), SQL_SUCCESS);
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_DBC, env, &dbc), SQL_SUCCESS);
+    EXPECT_EQ(SQLDriverConnect(dbc, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
+                               NULL, 0, NULL, SQL_DRIVER_NOPROMPT), SQL_SUCCESS)
+        << GetOdbcError(SQL_HANDLE_DBC, dbc);
+    SQLDisconnect(dbc);
+    SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+    SQLFreeHandle(SQL_HANDLE_ENV, env);
+}
+
+INSTANTIATE_TEST_SUITE_P(Versions, OdbcVersionTest, ::testing::Values((int)SQL_OV_ODBC2, (int)SQL_OV_ODBC3, 380));
