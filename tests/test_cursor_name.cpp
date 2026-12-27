@@ -112,7 +112,6 @@ TEST_F(CursorNameTest, TwoStatementsHaveDifferentNames) {
 // --- Cursor name buffer too small returns SQL_SUCCESS_WITH_INFO ---
 
 TEST_F(CursorNameTest, CursorNameBufferTooSmall) {
-    GTEST_SKIP() << "Vanilla driver does not return SQL_SUCCESS_WITH_INFO for truncated cursor name";
     SQLRETURN rc = SQLSetCursorName(hStmt, (SQLCHAR*)"LONG_CURSOR_NAME", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(rc));
 

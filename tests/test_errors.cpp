@@ -444,7 +444,6 @@ TEST_F(DiagRowCountCallsTest, CursorRowCountFillsTheWholeField) {
 class TruncationIndicatorTest : public OdbcConnectedTest {};
 
 TEST_F(TruncationIndicatorTest, GetConnectAttrTruncationReportsFullLength) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-5): returnStringInfo truncation fix";
     // SQL_ATTR_CURRENT_CATALOG returns the database path, which is typically long
     // First, get the full length
     SQLINTEGER fullLen = 0;

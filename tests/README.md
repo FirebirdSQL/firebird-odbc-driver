@@ -125,9 +125,7 @@ Tests of behaviour that the driver doesn't have yet are marked with `GTEST_SKIP(
 | `test_guid_and_binary.cpp` | `SQL_GUID` as a column type, and types of Firebird 4 and later in `SQLGetTypeInfo` |
 | `test_escape_sequences.cpp` | Tests that expect no support for escape sequences |
 | `test_conn_settings.cpp` | `ConnSettings` in the connection string |
-| `test_catalogfunctions.cpp`, `test_cursor_name.cpp`, `test_errors.cpp`, `test_server_version.cpp`, `test_descriptor.cpp` | Single tests |
-
-`test_phase7_crusher_fixes.cpp` and `test_phase11_typeinfo_timeout_pool.cpp` are not compiled. Their tests are in the files above.
+| `test_catalogfunctions.cpp`, `test_server_version.cpp`, `test_descriptor.cpp` | Single tests |
 
 ### Excluded
 
