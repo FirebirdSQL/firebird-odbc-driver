@@ -164,6 +164,8 @@ task build-test-databases {
 		print Green "Firebird environment created: $envPath"
 	}
 
+	Set-GarbageCollection $fb
+
 	# Stop any running Firebird processes so database files can be replaced
 	if ($IsWindowsOS) {
 		Get-Service -Name 'FirebirdServer*' -ErrorAction SilentlyContinue |
@@ -219,6 +221,19 @@ task build-test-databases {
 	if ($Server) {
 		Start-TestServer $fb
 	}
+}
+
+# In Firebird 3, 4 and 5 the garbage collector can still work on a table that is being
+# dropped. Then it stops and leaves a page locked, and the tests wait for that page for ever:
+# https://github.com/FirebirdSQL/firebird/issues/9189
+# Without that thread, the connections remove the garbage themselves.
+function Set-GarbageCollection($Environment) {
+	if ($Environment.Version.Major -ge 6) { return }
+	$config = Join-Path $Environment.Path 'firebird.conf'
+	if (-not (Select-String -Path $config -Pattern '^\s*GCPolicy\s*=' -Quiet)) {
+		Add-Content -Path $config -Value "`nGCPolicy = cooperative"
+	}
+	print Cyan "Garbage collection: $((Select-String -Path $config -Pattern '^\s*GCPolicy\s*=.*').Matches.Value)"
 }
 
 # The embedded engine needs no password, a server does.
