@@ -348,7 +348,7 @@ TEST_F(SetPosTest, DeleteReturnsNotImplementedAndLeavesTableUnchanged) {
     EXPECT_EQ(ValForId(1), "val1");
 }
 
-TEST_F(SetPosTest, RefreshReturnsNotImplemented) {
+TEST_F(SetPosTest, RefreshNeedsAScrollableCursor) {
     OpenCursor();
 
     SQLRETURN rc = SQLSetPos(hStmt, 1, SQL_REFRESH, SQL_LOCK_NO_CHANGE);
@@ -529,4 +529,156 @@ TEST_F(SetPosTest, PositionStillSucceeds) {
     SQLLEN ind = 0;
     SQLGetData(hStmt, 1, SQL_C_SLONG, &id, 0, &ind);
     EXPECT_EQ(id, 3);
+}
+
+// ===== SQL_REFRESH writes rows of the rowset to the bound columns again =====
+
+class RefreshTest : public SetPositionTest, public ::testing::WithParamInterface<bool> {
+protected:
+    struct Row { SQLINTEGER id; SQLLEN idLength; char text[12]; SQLLEN textLength; } rows[3];
+    SQLINTEGER columnIds[3];
+    SQLLEN idLengths[3], textLengths[3];
+    char texts[3][12];
+    SQLUSMALLINT status[3];
+
+    // Bound row by row, or column by column
+    void OpenAndFetch(int from) {
+        ASSERT_NO_FATAL_FAILURE(Open(true, 3));
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_STATUS_PTR, status, 0), SQL_SUCCESS);
+        if (GetParam()) {
+            ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_BIND_TYPE, (SQLPOINTER)sizeof(Row), 0), SQL_SUCCESS);
+            ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_SLONG, &rows[0].id, 0, &rows[0].idLength), SQL_SUCCESS);
+            ASSERT_EQ(SQLBindCol(hStmt, 2, SQL_C_CHAR, rows[0].text, sizeof(rows[0].text), &rows[0].textLength), SQL_SUCCESS);
+        } else {
+            ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_SLONG, columnIds, 0, idLengths), SQL_SUCCESS);
+            ASSERT_EQ(SQLBindCol(hStmt, 2, SQL_C_CHAR, texts, sizeof(texts[0]), textLengths), SQL_SUCCESS);
+        }
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetchScroll(hStmt, SQL_FETCH_ABSOLUTE, from))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    void Clear() {
+        memset(rows, 0, sizeof(rows));
+        memset(columnIds, 0, sizeof(columnIds));
+        memset(idLengths, 0, sizeof(idLengths));
+        memset(textLengths, 0, sizeof(textLengths));
+        memset(texts, 0, sizeof(texts));
+    }
+    // id 0: the row was not written
+    void ExpectBuffers(int first, int second, int third) {
+        const int expected[] = {first, second, third};
+        for (int i = 0; i < 3; ++i) {
+            SCOPED_TRACE(i);
+            const std::string text = expected[i] ? "val" + std::to_string(expected[i]) : "";
+            EXPECT_EQ(GetParam() ? rows[i].id : columnIds[i], expected[i]);
+            EXPECT_EQ(GetParam() ? rows[i].idLength : idLengths[i], expected[i] ? 4 : 0);
+            EXPECT_EQ(std::string(GetParam() ? rows[i].text : texts[i]), text);
+            EXPECT_EQ(GetParam() ? rows[i].textLength : textLengths[i], (SQLLEN)text.size());
+        }
+    }
+    SQLRETURN Refresh(int row) {
+        return SQLSetPos(hStmt, (SQLUSMALLINT)row, SQL_REFRESH, SQL_LOCK_NO_CHANGE);
+    }
+};
+
+TEST_P(RefreshTest, WritesOneRowOrAll) {
+    ASSERT_NO_FATAL_FAILURE(OpenAndFetch(3));
+    ExpectBuffers(3, 4, 5);
+    for (int i = 0; i < 2; ++i) {
+        Clear();
+        ASSERT_EQ(Refresh(2), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ExpectBuffers(0, 4, 0);
+        ExpectRow(4);   // the cursor is on this row now
+        Clear();
+        ASSERT_EQ(Refresh(0), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ExpectBuffers(3, 4, 5);
+        ExpectRow(4);   // and stays there
+    }
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    ExpectBuffers(6, 7, 5);
+}
+
+TEST_P(RefreshTest, SkipsIgnoredRowsOnlyForAll) {
+    ASSERT_NO_FATAL_FAILURE(OpenAndFetch(1));
+    SQLUSMALLINT operations[] = {SQL_ROW_PROCEED, SQL_ROW_IGNORE, SQL_ROW_PROCEED};
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_OPERATION_PTR, operations, 0), SQL_SUCCESS);
+    Clear();
+    ASSERT_EQ(Refresh(0), SQL_SUCCESS);
+    ExpectBuffers(1, 0, 3);
+    ASSERT_EQ(Refresh(2), SQL_SUCCESS);
+    ExpectBuffers(1, 2, 3);
+}
+
+// The last rowset can be shorter, and an offset moves all buffers
+TEST_P(RefreshTest, ShortRowsetAndOffset) {
+    ASSERT_NO_FATAL_FAILURE(OpenAndFetch(7));
+    Clear();
+    ASSERT_EQ(Refresh(0), SQL_SUCCESS);
+    ExpectBuffers(7, 0, 0);
+    EXPECT_EQ(Refresh(2), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY107");
+
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    if (GetParam()) {
+        SQLLEN offset = sizeof(Row);
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, &offset, 0), SQL_SUCCESS);
+        Clear();
+        EXPECT_EQ(Refresh(2), SQL_SUCCESS);
+        ExpectBuffers(0, 0, 2);
+        SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, nullptr, 0);
+    }
+}
+
+// A column that is bound after the fetch gets its value, and truncation is reported
+TEST_P(RefreshTest, FillsColumnsBoundLater) {
+    ASSERT_NO_FATAL_FAILURE(OpenAndFetch(1));
+    char piece[3][3] = {};
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_BIND_TYPE, (SQLPOINTER)(GetParam() ? sizeof(piece[0]) : 0), 0), SQL_SUCCESS);
+    ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_SLONG, nullptr, 0, nullptr), SQL_SUCCESS);
+    ASSERT_EQ(SQLBindCol(hStmt, 2, SQL_C_CHAR, piece, sizeof(piece[0]), nullptr), SQL_SUCCESS);
+    EXPECT_EQ(Refresh(3), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "01004");
+    EXPECT_STREQ(piece[2], "va");
+    EXPECT_STREQ(piece[0], "");
+}
+
+TEST_P(RefreshTest, RefusesWhatItCannotDo) {
+    ASSERT_NO_FATAL_FAILURE(OpenAndFetch(1));
+    EXPECT_EQ(SQLSetPos(hStmt, 1, SQL_REFRESH, SQL_LOCK_EXCLUSIVE), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HYC00");
+    EXPECT_EQ(Refresh(4), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY107");
+    ExpectRow(1);
+}
+
+INSTANTIATE_TEST_SUITE_P(RowWise, RefreshTest, ::testing::Bool());
+
+// ===== The driver uses static cursors instead of the types it doesn't have, and says so =====
+
+TEST_F(SetPosTest, OtherCursorTypesBecomeStatic) {
+    for (SQLULEN type : {SQL_CURSOR_KEYSET_DRIVEN, SQL_CURSOR_DYNAMIC}) {
+        SCOPED_TRACE(type);
+        ReallocStmt();
+        EXPECT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)type, 0), SQL_SUCCESS_WITH_INFO);
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "01S02");
+        SQLULEN used = 0;
+        ASSERT_EQ(SQLGetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, &used, 0, nullptr), SQL_SUCCESS);
+        EXPECT_EQ(used, (SQLULEN)SQL_CURSOR_STATIC);
+        ASSERT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT ID FROM ODBC_TEST_SETPOS ORDER BY ID", SQL_NTS), SQL_SUCCESS);
+        EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_LAST, 0), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    ReallocStmt();
+    EXPECT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_STATIC, 0), SQL_SUCCESS);
+}
+
+TEST_F(SetPosTest, ReportsWhatCursorsCanDo) {
+    const struct { SQLUSMALLINT type; SQLUINTEGER has, hasNot; } infos[] = {
+        {SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1, SQL_CA1_NEXT, SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE | SQL_CA1_BOOKMARK | SQL_CA1_POS_REFRESH},
+        {SQL_STATIC_CURSOR_ATTRIBUTES1, SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE | SQL_CA1_POS_POSITION | SQL_CA1_POS_REFRESH, SQL_CA1_POS_UPDATE | SQL_CA1_POS_DELETE},
+        {SQL_KEYSET_CURSOR_ATTRIBUTES1, 0, 0xFFFFFFFF}, {SQL_KEYSET_CURSOR_ATTRIBUTES2, 0, 0xFFFFFFFF},
+        {SQL_DYNAMIC_CURSOR_ATTRIBUTES1, 0, 0xFFFFFFFF}, {SQL_DYNAMIC_CURSOR_ATTRIBUTES2, 0, 0xFFFFFFFF}};
+    for (const auto& info : infos) {
+        SQLUINTEGER value = 0;
+        ASSERT_EQ(SQLGetInfo(hDbc, info.type, &value, sizeof(value), nullptr), SQL_SUCCESS);
+        EXPECT_EQ(value & info.has, info.has) << info.type;
+        EXPECT_EQ(value & info.hasNot, 0u) << info.type;
+    }
 }
