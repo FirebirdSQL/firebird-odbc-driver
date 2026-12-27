@@ -221,6 +221,8 @@ public:
 	SQLLEN				updateCountParamArray;
 	SQLULEN				keysetSize;
 	int					lastRowsetSize;
+	int					rowsInRowset;		// how many rows the last fetch has returned
+	int					rowInRowset;		// where SQLSetPos has put the cursor, from 1; 0 is nowhere
 	SQLLEN				indicatorRowNumber;
 	int					maxRows;
 	int					forwardRowsFetched;	// rows read from a forward-only cursor, for maxRows
