@@ -111,6 +111,7 @@ add_executable(firebird_odbc_tests
 
     # Category C
     test_null_handles.cpp
+    test_firebird_types.cpp
     test_savepoint.cpp
     test_conn_settings.cpp
     test_odbc38_compliance.cpp
