@@ -154,6 +154,10 @@ static const int supportedFunctions [] = {
             SQL_API_SQLBINDCOL,
             SQL_API_SQLGETDESCREC,
             SQL_API_SQLCANCEL,
+#ifdef SQL_API_SQLCANCELHANDLE
+            SQL_API_SQLCANCELHANDLE,
+#endif
+            1550,	// its number on Windows; unixODBC has another one
             SQL_API_SQLGETDIAGFIELD,
             SQL_API_SQLCLOSECURSOR,
             SQL_API_SQLGETDIAGREC,
