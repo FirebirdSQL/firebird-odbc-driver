@@ -264,8 +264,7 @@ extern "C" STDAPI DllRegisterServer (void)
 
 bool installDriver( void )
 {
-	char temp [80];
-	char *fullDriverName = temp;
+	const char *fullDriverName;
 	char pathIn[MAX_PATH];
 	char pathOut [MAX_PATH];
 	WORD length = sizeof (pathOut) - 1;
@@ -430,8 +429,7 @@ bool removeVersionDriver( void )
 	bool ret = true;
 	DWORD useCount = 0;
 	BOOL fRemoveDSN = FALSE;
-	char temp [80];
-	char * fullDriverName = temp;
+	const char * fullDriverName;
 
 	fullDriverName = DRIVER_FULL_NAME;
 
@@ -483,7 +481,11 @@ bool removeVersionDriver( void )
 	return ret;
 }
 
-extern "C" __declspec( dllexport ) BOOL INSTAPI ConfigDriver( HWND hwndParent, 
+#if defined __BORLANDC__ || defined __MINGW32__
+extern "C" __declspec( dllexport ) BOOL INSTAPI ConfigDriver( HWND hwndParent,
+#else
+BOOL INSTAPI ConfigDriver( HWND hwndParent,
+#endif
 						   WORD fRequest, 
                            LPCSTR lpszDriver,
 				           LPCSTR lpszArgs, 

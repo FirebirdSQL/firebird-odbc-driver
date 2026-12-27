@@ -80,27 +80,27 @@ bool CServiceTabCtrl::OnInitDialog( HWND hDlg )
 
 	tabData.childTab[0] = backup.getObject();
 	backup.buildDlgChild( hWndTab );
-    tie.pszText = " Backup "; 
+    tie.pszText = (LPSTR)" Backup "; 
     TabCtrl_InsertItem( hWndTab, 0, &tie );
 
 	tabData.childTab[1] = restore.getObject();
 	restore.buildDlgChild( hWndTab );
-    tie.pszText = " Restore "; 
+    tie.pszText = (LPSTR)" Restore "; 
     TabCtrl_InsertItem( hWndTab, 1, &tie );
 
 	tabData.childTab[2] = statistic.getObject();
 	statistic.buildDlgChild( hWndTab );
-    tie.pszText = " Statistics "; 
+    tie.pszText = (LPSTR)" Statistics "; 
     TabCtrl_InsertItem( hWndTab, 2, &tie );
 
 	tabData.childTab[3] = repair.getObject();
 	repair.buildDlgChild( hWndTab );
-    tie.pszText = " Repair "; 
+    tie.pszText = (LPSTR)" Repair "; 
     TabCtrl_InsertItem( hWndTab, 3, &tie );
 
 	tabData.childTab[4] = users.getObject();
 	users.buildDlgChild( hWndTab );
-    tie.pszText = " Users "; 
+    tie.pszText = (LPSTR)" Users "; 
     TabCtrl_InsertItem( hWndTab, 4, &tie );
 
 	setExecutorForViewLogFile();

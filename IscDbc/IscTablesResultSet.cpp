@@ -52,8 +52,8 @@ void IscTablesResultSet::getTables(const char * catalog, const char * schemaPatt
 {
 	const char *sqlAll =  "%";
 	char sql[8192] = "";
-	char * ptSql = sql;
-	char * pt = ptSql;
+	const char * ptSql = sql;
+	char * pt = sql;
 
 	addString(pt, "select cast( '");
 	if (catalog && *catalog)
@@ -80,8 +80,8 @@ void IscTablesResultSet::getTables(const char * catalog, const char * schemaPatt
 			&& !(schemaPattern && *schemaPattern)
 			&& !(tableNamePattern && *tableNamePattern) )
 		{
-			*ptSql = '\0';
-			pt = ptSql;
+			*sql = '\0';
+			pt = sql;
 			addString(pt, "select cast( '");
 			addString(pt, getLiteral( metaData->getDSN() ).c_str());
 			addString(pt, "' as varchar(" MACRO_TO_STR(MAX_META_IDENT_LEN) ")) as table_cat,\n"			// 1

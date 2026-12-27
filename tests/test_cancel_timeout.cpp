@@ -63,7 +63,7 @@ protected:
     // returned: the first call can come before the statement has started
     void CancelLater(SQLHSTMT stmt, int ms) {
         returned = false;
-        threads.emplace_back([=] {
+        threads.emplace_back([this, stmt, ms] {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             for (int i = 0; i < 100 && !returned; ++i) {
                 SQLCancel(stmt);
@@ -86,6 +86,10 @@ protected:
 
     // The driver's own SQLCancel, and in stmt the driver's own handle
     CancelFunction DriverCancel(SQLHSTMT& stmt) {
+        return (CancelFunction)DriverFunction(stmt, "SQLCancel");
+    }
+
+    void* DriverFunction(SQLHSTMT& stmt, const char* name) {
         if (!SQL_SUCCEEDED(SQLGetInfo(hDbc, SQL_DRIVER_HSTMT, &stmt, sizeof(stmt), nullptr)) || !stmt)
             return nullptr;
         // The handle is an object of the driver with virtual functions, so its
@@ -96,12 +100,12 @@ protected:
         if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 (LPCSTR)inDriver, &library))
             return nullptr;
-        return (CancelFunction)GetProcAddress(library, "SQLCancel");
+        return (void*)GetProcAddress(library, name);
 #else
         Dl_info info;
         if (!dladdr(inDriver, &info)) return nullptr;
         void* library = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
-        return library ? (CancelFunction)dlsym(library, "SQLCancel") : nullptr;
+        return library ? dlsym(library, name) : nullptr;
 #endif
     }
 
@@ -427,6 +431,83 @@ TEST_F(CancelTimeoutTest, CancelGivesUpDataAtExecution) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLParamData(hStmt, &token))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     EXPECT_EQ(QueryInt(other, "SELECT SUM(ID) FROM ODBC_TEST_CANCEL"), 42);
     EXPECT_EQ(QueryInt(other, "SELECT COUNT(*) FROM ODBC_TEST_CANCEL"), 1);
+}
+
+// ===== SQLCancelHandle =====
+
+class CancelHandleTest : public CancelTimeoutTest {
+protected:
+    typedef SQLRETURN (SQL_API *CancelHandleFunction)(SQLSMALLINT, SQLHANDLE);
+    CancelHandleFunction cancelHandle = nullptr;
+    SQLHSTMT driverStmt = SQL_NULL_HSTMT;   // the driver's own handles
+    SQLHDBC driverDbc = SQL_NULL_HDBC;
+
+    void SetUp() override {
+        CancelTimeoutTest::SetUp();
+        if (::testing::Test::IsSkipped()) return;
+        driverStmt = hStmt;
+        cancelHandle = (CancelHandleFunction)DriverFunction(driverStmt, "SQLCancelHandle");
+        ASSERT_NE(cancelHandle, nullptr) << "the driver has no SQLCancelHandle";
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLGetInfo(hDbc, SQL_DRIVER_HDBC, &driverDbc, sizeof(driverDbc), nullptr)));
+    }
+    void CancelHandleLater(SQLSMALLINT type, SQLHANDLE handle) {
+        returned = false;
+        threads.emplace_back([this, type, handle] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            for (int i = 0; i < 100 && !returned; ++i) {
+                EXPECT_EQ(cancelHandle(type, handle), SQL_SUCCESS);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        });
+    }
+};
+
+TEST_F(CancelHandleTest, StatementStopsLikeWithSQLCancel) {
+    CancelHandleLater(SQL_HANDLE_STMT, driverStmt);
+    SQLRETURN rc = Exec(hStmt, ENDLESS_BLOCK);
+    returned = true;
+    ASSERT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY008") << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    JoinAll();
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 3 FROM RDB$DATABASE"), 3);
+}
+
+// A program may cancel its connection at any time; the statements of it go on
+TEST_F(CancelHandleTest, ConnectionStopsNoStatement) {
+    CancelHandleLater(SQL_HANDLE_DBC, driverDbc);
+    SQLRETURN rc = Exec(hStmt, WorkFor(900).c_str());
+    returned = true;
+    EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    JoinAll();
+    EXPECT_EQ(QueryInt(hStmt, "SELECT 3 FROM RDB$DATABASE"), 3);
+}
+
+TEST_F(CancelHandleTest, GivesUpDataAtExecution) {
+    SQLINTEGER id = 0;
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    SQLPOINTER token = nullptr;
+    SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, &ind);
+    ASSERT_EQ(Exec(hStmt, "SELECT CAST(? AS INTEGER) FROM RDB$DATABASE"), SQL_NEED_DATA);
+    ASSERT_EQ(cancelHandle(SQL_HANDLE_STMT, driverStmt), SQL_SUCCESS);
+    EXPECT_EQ(SQLParamData(hStmt, &token), SQL_ERROR);
+}
+
+TEST_F(CancelHandleTest, OtherHandlesAreInvalid) {
+    for (SQLSMALLINT type : {(SQLSMALLINT)SQL_HANDLE_ENV, (SQLSMALLINT)SQL_HANDLE_DESC, (SQLSMALLINT)99})
+        EXPECT_EQ(cancelHandle(type, driverDbc), SQL_INVALID_HANDLE) << type;
+}
+
+// Programs and driver managers ask for it by number
+TEST_F(CancelHandleTest, IsReportedAsSupported) {
+    typedef SQLRETURN (SQL_API *GetFunctions)(SQLHDBC, SQLUSMALLINT, SQLUSMALLINT*);
+    auto get = (GetFunctions)DriverFunction(driverStmt = hStmt, "SQLGetFunctions");
+    ASSERT_NE(get, nullptr);
+    SQLUSMALLINT all[SQL_API_ODBC3_ALL_FUNCTIONS_SIZE] = {}, one = SQL_FALSE;
+    ASSERT_EQ(get(driverDbc, SQL_API_ODBC3_ALL_FUNCTIONS, all), SQL_SUCCESS);
+    EXPECT_TRUE(SQL_FUNC_EXISTS(all, 1550));
+    EXPECT_FALSE(SQL_FUNC_EXISTS(all, 1551));   // SQLCompleteAsync
+    ASSERT_EQ(get(driverDbc, 1550, &one), SQL_SUCCESS);
+    EXPECT_EQ(one, SQL_TRUE);
 }
 
 // SQLCancel at any moment of many short calls: each call succeeds or reports

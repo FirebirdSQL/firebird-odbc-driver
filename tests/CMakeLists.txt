@@ -14,7 +14,7 @@
 if(NOT CMAKE_PROJECT_NAME OR CMAKE_PROJECT_NAME STREQUAL "FirebirdOdbcTests")
     cmake_minimum_required(VERSION 3.14)
     project(FirebirdOdbcTests LANGUAGES CXX)
-    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
@@ -111,6 +111,7 @@ add_executable(firebird_odbc_tests
 
     # Category C
     test_null_handles.cpp
+    test_firebird_types.cpp
     test_savepoint.cpp
     test_conn_settings.cpp
     test_odbc38_compliance.cpp

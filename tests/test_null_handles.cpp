@@ -158,6 +158,7 @@ TEST_F(NullHandleTests, EveryFunctionRefusesNull) {
     CHECK_FUNCTION(SQLAllocStmt);
     CHECK_FUNCTION(SQLBindCol);
     CHECK_FUNCTION(SQLCancel);
+    CHECK_FUNCTION(SQLCancelHandle);
     CHECK_FUNCTION(SQLColAttributes);
     CHECK_FUNCTION(SQLConnect);
     CHECK_FUNCTION(SQLDescribeCol);
@@ -661,6 +662,27 @@ TEST_F(StringHelpersTest, OnlyKnownOdbcVersionsAreAccepted)
         EXPECT_EQ(set(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)version, 0), SQL_SUCCESS) << version;
     for (int version : {0, 1, 4, 381, 400, 999})
         EXPECT_EQ(set(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)version, 0), SQL_ERROR) << version;
+}
+
+// unixODBC reads the version back and warns about every connection if it is another one
+TEST_F(StringHelpersTest, OdbcVersionIsReadBackAsItWasSet)
+{
+    using SetEnvAttr_t = SQLRETURN (SQL_API*)(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER);
+    using GetEnvAttr_t = SQLRETURN (SQL_API*)(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER, SQLINTEGER*);
+    auto set = getDriverFunc<SetEnvAttr_t>("SQLSetEnvAttr");
+    auto get = getDriverFunc<GetEnvAttr_t>("SQLGetEnvAttr");
+    ASSERT_NE(set, nullptr);
+    ASSERT_NE(get, nullptr);
+    for (int version : {2, 380, 3}) {
+        ASSERT_EQ(set(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)version, 0), SQL_SUCCESS);
+        SQLINTEGER value = 0, length = 0;
+        EXPECT_EQ(get(env, SQL_ATTR_ODBC_VERSION, &value, sizeof(value), &length), SQL_SUCCESS);
+        EXPECT_EQ(value, version);
+        EXPECT_EQ(length, (SQLINTEGER)sizeof(value));
+        EXPECT_EQ(set(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)381, 0), SQL_ERROR);
+        EXPECT_EQ(get(env, SQL_ATTR_ODBC_VERSION, &value, sizeof(value), nullptr), SQL_SUCCESS);
+        EXPECT_EQ(value, version);  // a refused version changes nothing
+    }
 }
 
 TEST_F(StringHelpersTest, CopyDescRefusesANullTargetOrSource) {

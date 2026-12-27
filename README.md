@@ -78,8 +78,8 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | **LOCKTIMEOUT** | - | How long a transaction waits for a lock before the statement fails with SQLSTATE `40001`. Not used with `NOWAIT=Y` | Seconds, up to 32767 | `0` (no limit) |
 | **SAFETHREAD** | - | Thread-safe operations | `Y` or `N` | `Y` |
 | **PAGESIZE** | - | Database page size (creation only) | `4096`, `8192`, `16384` | `8192` |
-| **ENABLECOMPATBIND** | - | Enable compatible bindings | `Y` or `N` | `Y` |
-| **SETCOMPATBIND** | - | Set compatibility binding mode | Firebird compat string | (none) |
+| **ENABLECOMPATBIND** | - | Let the server convert the types of Firebird 4 and later that ODBC doesn't have, see [below](#types-of-firebird-4) | `Y` or `N` | `Y` |
+| **SETCOMPATBIND** | - | How the server converts them. Used with `ENABLECOMPATBIND=Y` | Rules of `SET BIND` in braces | `{int128 to varchar;decfloat to legacy;time zone to legacy}` |
 | **ENABLEWIRECOMPRESSION** | - | Enable wire protocol compression | `Y` or `N` | `N` |
 
 ### Parameter Details
@@ -141,9 +141,30 @@ With Firebird 4 and later, client and server, the driver sends the sets of a par
 
 Arrays with BLOB or array columns, with data-at-execution parameters, with `RETURNING`, and for stored procedures are executed set by set.
 
+### Types of Firebird 4
+
+ODBC has no types for `INT128`, `DECFLOAT`, and `TIME` and `TIMESTAMP` with a time zone. By default, programs get `INT128` (also `NUMERIC` and `DECIMAL` with more than 18 digits) as text, `DECFLOAT` as `DOUBLE PRECISION`, which rounds it, and the types with a time zone without the zone.
+
+To get the exact values, connect with
+
+    SetCompatBind={int128 to varchar;decfloat to varchar;time zone to varchar}
+
+All these columns and parameters are then `SQL_VARCHAR`, for example `1.50E-20` or `2024-10-27 02:30:00.1234 Europe/Berlin`. Programs that use ODBC 3.8 (`SQL_OV_ODBC3_80`) can also exchange them as numbers and dates, with the C types in [FirebirdOdbc.h](FirebirdOdbc.h):
+
+| C type | Structure | For |
+|--------|-----------|-----|
+| `SQL_C_FB_INT128` | `SQL_FB_INT128_STRUCT` | `INT128`, and `NUMERIC` and `DECIMAL` with more than 18 digits |
+| `SQL_C_FB_DECFLOAT` | `SQL_FB_DECFLOAT_STRUCT` | `DECFLOAT(16)` and `DECFLOAT(34)` |
+| `SQL_C_FB_TIME_TZ` | `SQL_FB_TIME_TZ_STRUCT` | `TIME WITH TIME ZONE` |
+| `SQL_C_FB_TIMESTAMP_TZ` | `SQL_FB_TIMESTAMP_TZ_STRUCT` | `TIMESTAMP WITH TIME ZONE` |
+
+They work with `SQLBindCol`, `SQLGetData`, `SQLBindParameter` (with `SQL_VARCHAR` as SQL type) and descriptors, also for arrays. If the server would round the value or drop the zone, the driver refuses the C type with SQLSTATE `07006`. When clocks are set back, an hour occurs twice. The text of Firebird doesn't tell which one is meant, so use an offset such as `+01:00` where that matters.
+
+The driver's own attributes and information types with older numbers (180 to 182, 201 to 203 and 11997 to 11999) keep these numbers.
+
 ### Cancelling and time limits
 
-- `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected.
+- `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected. `SQLCancelHandle` does the same for a statement; for a connection it succeeds and stops nothing, because a commit or rollback is never interrupted.
 - `SQL_ATTR_QUERY_TIMEOUT` limits, in seconds, how long a single call such as `SQLExecute` or `SQLFetch` may take. A call that takes longer returns `HYT00`. Time that the application spends between two calls doesn't count. The default is 0, no limit.
 - `SQL_ATTR_CONNECTION_TIMEOUT` is such a limit for all statements of a connection. If both are set, the shorter one counts. A call that takes longer returns `HYT01`. Neither limit helps if the server can no longer be reached.
 

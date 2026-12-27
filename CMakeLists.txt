@@ -32,7 +32,7 @@ configure_file(
 )
 
 # Set C++ standard
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -211,6 +211,7 @@ endif()
 set(ODBCJDBC_SOURCES
     ConnectDialog.cpp
     DescRecord.cpp
+    FirebirdTypes.cpp
     Main.cpp
     MainUnicode.cpp
     OdbcConnection.cpp
@@ -326,3 +327,4 @@ install(TARGETS OdbcFb
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
+install(FILES FirebirdOdbc.h DESTINATION include)
