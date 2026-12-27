@@ -3078,13 +3078,20 @@ bool OdbcStatement::needsSqlParamData()
 	return false;
 }
 
+bool OdbcStatement::isConnectionBusy()
+{
+	return connection->asyncCall.isPending();
+}
+
 // A driver can always do a call at once, even if SQL_ATTR_ASYNC_ENABLE is on
 bool OdbcStatement::canExecuteAsync( SQLUSMALLINT functionId )
 {
 	if ( !asyncCall.enabled )
 		return false;
 
-#if !defined(_WINDOWS) && !defined(ASYNC_FOR_ALL_FUNCTIONS)
+	if ( connection->fullAsync )
+		return true;
+
 	// unixODBC (at least up to 2.3.14) mistakes the state of a statement after these functions
 	// have returned SQL_STILL_EXECUTING. When SQLFetch then finds no more rows, the statement
 	// can't be closed or freed any more.
@@ -3104,7 +3111,6 @@ bool OdbcStatement::canExecuteAsync( SQLUSMALLINT functionId )
 	case SQL_API_SQLEXECUTE:
 		return !needsSqlParamData();
 	}
-#endif
 
 	return true;
 }

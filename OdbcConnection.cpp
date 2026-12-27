@@ -100,6 +100,17 @@
 #ifndef SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE
 #define SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE	117
 #endif
+#ifndef SQL_ATTR_ASYNC_DBC_EVENT
+#define SQL_ATTR_ASYNC_DBC_EVENT			119
+#endif
+#ifndef SQL_ASYNC_DBC_ENABLE_ON
+#define SQL_ASYNC_DBC_ENABLE_ON				1UL
+#define SQL_ASYNC_DBC_ENABLE_OFF			0UL
+#endif
+#ifndef SQL_ASYNC_DBC_CAPABLE
+#define SQL_ASYNC_DBC_NOT_CAPABLE			0x00000000L
+#define SQL_ASYNC_DBC_CAPABLE				0x00000001L
+#endif
 #ifndef SQL_GD_OUTPUT_PARAMS
 #define SQL_GD_OUTPUT_PARAMS				0x00000010L
 #endif
@@ -327,6 +338,7 @@ static int getDriverBuildKey()
 //////////////////////////////////////////////////////////////////////
 
 OdbcConnection::OdbcConnection(OdbcEnv *parent)
+	: fullAsync( managerSupportsAsync() )
 {
 	env					= parent;
 	connected			= false;
@@ -392,6 +404,7 @@ void OdbcConnection::resetConnectParameters()
 
 OdbcConnection::~OdbcConnection()
 {
+	asyncCall.stop();
 	releaseObjects();	
 }
 
@@ -425,6 +438,20 @@ void OdbcConnection::releaseObjects()
 
 	if ( env )
 		env->connectionClosed (this);
+}
+
+// SQLCancelHandle was called. Firebird can't stop an attempt to connect, so the connection is
+// closed again when there is one. A commit or rollback that has begun is always completed.
+SQLRETURN OdbcConnection::cancelledCall( SQLUSMALLINT functionId, bool connecting )
+{
+	if ( connecting )
+	{
+		SafeEnvThread lock( env );
+		sqlDisconnect();
+		levelBrowseConnect = 0;
+	}
+	clearErrors();
+	return sqlReturn( SQL_ERROR, "HY008", "Operation canceled" );
 }
 
 OdbcConnection* OdbcConnection::getConnection()
@@ -484,6 +511,7 @@ SQLRETURN OdbcConnection::resetConnection()
 	loginTimeout = 0;
 	requestTimeout = 0;
 	asyncEnabled = false;
+	asyncCall.enabled = false;
 
 	return sqlSuccess();
 }
@@ -546,9 +574,15 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 		return resetConnection();
 
 	case SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE:
-		if ( value )
+		if ( (uintptr_t) value != SQL_ASYNC_DBC_ENABLE_OFF && (uintptr_t) value != SQL_ASYNC_DBC_ENABLE_ON )
+			return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
+		if ( value && !fullAsync )
 			return sqlReturn( SQL_ERROR, "HY114", "Driver does not support connection-level asynchronous function execution" );
+		asyncCall.enabled = (uintptr_t) value == SQL_ASYNC_DBC_ENABLE_ON;
 		break;
+
+	case SQL_ATTR_ASYNC_DBC_EVENT:	// only for the driver manager. One that passes it on doesn't know it
+		return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
 
 	case SQL_ATTR_LOGIN_TIMEOUT:
 		loginTimeout = (intptr_t) value;
@@ -1366,6 +1400,7 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 		case SQL_ODBC_VER:
 		case SQL_DRIVER_ODBC_VER:
 		case SQL_ODBC_API_CONFORMANCE:
+		case SQL_ASYNC_DBC_FUNCTIONS:	// a driver manager may want to know before connecting
 			break;
 
 		default:
@@ -1374,6 +1409,10 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 
 	switch (type)
 	{
+	case SQL_ASYNC_DBC_FUNCTIONS:
+		value = fullAsync ? SQL_ASYNC_DBC_CAPABLE : SQL_ASYNC_DBC_NOT_CAPABLE;
+		break;
+
 	case SQL_FBGETPAGEDB:
 		metaData->getSqlStrPageSizeBd(ptr,maxLength,actualLength);
 		return SQL_SUCCESS;
@@ -1763,6 +1802,8 @@ SQLRETURN OdbcConnection::allocHandle(int handleType, SQLHANDLE * outputHandle)
 	else if (handleType == SQL_HANDLE_STMT)
 	{
 		*outputHandle = SQL_NULL_HDBC;
+		if ( !connection )
+			return sqlReturn( SQL_ERROR, "08003", "Connection does not exist" );
 
 		OdbcStatement *statement = new OdbcStatement (this, statementNumber++);
 		statement->next = statements;
@@ -2335,6 +2376,10 @@ SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int b
 	{
 	case SQL_ATTR_ASYNC_ENABLE:
 		value = asyncEnabled ? SQL_ASYNC_ENABLE_ON : SQL_ASYNC_ENABLE_OFF;
+		break;
+
+	case SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE:
+		value = asyncCall.enabled ? SQL_ASYNC_DBC_ENABLE_ON : SQL_ASYNC_DBC_ENABLE_OFF;
 		break;
 
 	case SQL_ATTR_LOGIN_TIMEOUT:

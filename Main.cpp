@@ -249,9 +249,12 @@ SQLRETURN SQL_API SQLCancelHandle( SQLSMALLINT handleType, SQLHANDLE handle )
 		return cancelStatement( handle );
 
 	case SQL_HANDLE_DBC:
-		// Firebird can't stop a connection attempt, and a commit or rollback must not be
-		// left half done. So there is nothing to stop. That is no error: success only says
-		// that the request was processed. It never stops a statement of the connection.
+		// Firebird can't stop an attempt to connect, but the connection is closed again as
+		// soon as there is one. A commit or rollback must not be left half done. That is no
+		// error: success only says that the request was processed. It never stops a
+		// statement of the connection.
+		if ( ((OdbcConnection*) handle)->asyncCall.isPending() )
+			((OdbcConnection*) handle)->asyncCall.cancel();
 		return SQL_SUCCESS;
 	}
 
@@ -281,10 +284,18 @@ SQLRETURN SQL_API SQLConnect( SQLHDBC hDbc,
 						   SQLCHAR *authentication, SQLSMALLINT nameLength3 )
 {
 	TRACE ("SQLConnect");
-	GUARD_HDBC( hDbc );
 
-	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlConnect( serverName, nameLength1, userName,
-												nameLength2, authentication, nameLength3 );
+	const bool copy = copiesConnectText( hDbc );
+	InputText ServerName( copy, serverName, nameLength1 );
+	InputText UserName( copy, userName, nameLength2 );
+	InputText Authentication( copy, authentication, nameLength3 );
+
+	SQLRETURN ret = runConnection( hDbc, SQL_API_SQLCONNECT, true, [=]() mutable
+	{
+		LOCK_HDBC( hDbc );
+		return ((OdbcConnection*) hDbc)->sqlConnect( ServerName, nameLength1, UserName,
+												nameLength2, Authentication, nameLength3 );
+	} );
 	LOG_PRINT(( logFile, 
 				"SQLConnect            : Line %d\n"
 				"   +status            : %d\n"
@@ -322,11 +333,12 @@ SQLRETURN SQL_API SQLDescribeCol( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 SQLRETURN SQL_API SQLDisconnect( SQLHDBC hDbc )
 {
 	TRACE ("SQLDisconnect");
-	CHECK_HANDLE( hDbc );
-	REFUSE_BUSY( (OdbcConnection*) hDbc );
-	GUARD_ENV( ((OdbcConnection*) hDbc)->env );
 
-	return ((OdbcConnection*) hDbc)->sqlDisconnect();
+	return runConnection( hDbc, SQL_API_SQLDISCONNECT, true, [=]()
+	{
+		LOCK_ENV( ((OdbcConnection*) hDbc)->env );
+		return ((OdbcConnection*) hDbc)->sqlDisconnect();
+	} );
 }
 
 ///// SQLError /////	ODBC 1.0	///// Deprecated
@@ -520,8 +532,7 @@ SQLRETURN SQL_API SQLTransact( SQLHENV hEnv, SQLHDBC hDbc,
 
 	if ( hEnv == SQL_NULL_HENV )
 	{
-		GUARD_HDBC( hDbc );
-		return ((OdbcConnection*) hDbc)->sqlEndTran( completionType );
+		return SQLEndTran( SQL_HANDLE_DBC, hDbc, completionType );
 	}
 
 	GUARD_ENV( hEnv );
@@ -560,11 +571,17 @@ SQLRETURN SQL_API SQLDriverConnect( SQLHDBC hDbc, SQLHWND hWnd, SQLCHAR *szConnS
 									SQLUSMALLINT fDriverCompletion )
 {
 	TRACE ("SQLDriverConnect");
-	GUARD_HDBC( hDbc );
 
-	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlDriverConnect( hWnd, szConnStrIn, cbConnStrIn,
+	InputText ConnStrIn( copiesConnectText( hDbc ), szConnStrIn, cbConnStrIn );
+
+	// A dialog belongs into the thread of the program
+	SQLRETURN ret = runConnection( hDbc, SQL_API_SQLDRIVERCONNECT, fDriverCompletion == SQL_DRIVER_NOPROMPT, [=]() mutable
+	{
+		LOCK_HDBC( hDbc );
+		return ((OdbcConnection*) hDbc)->sqlDriverConnect( hWnd, ConnStrIn, cbConnStrIn,
 													szConnStrOut, cbConnStrOutMax, pcbConnStrOut,
 													fDriverCompletion );
+	} );
 	LOG_PRINT(( logFile, 
 				"SQLDriverConnect   : Line %d\n"
 				"   +status         : %d\n"
@@ -786,11 +803,16 @@ SQLRETURN SQL_API SQLBrowseConnect( SQLHDBC hDbc,
 									SQLSMALLINT *pcbConnStrOut )
 {
 	TRACE ("SQLBrowseConnect");
-	GUARD_HDBC( hDbc );
 
-	return ((OdbcConnection*) hDbc)->sqlBrowseConnect( szConnStrIn, cbConnStrIn,
+	InputText ConnStrIn( copiesConnectText( hDbc ), szConnStrIn, cbConnStrIn );
+
+	return runConnection( hDbc, SQL_API_SQLBROWSECONNECT, true, [=]() mutable
+	{
+		LOCK_HDBC( hDbc );
+		return ((OdbcConnection*) hDbc)->sqlBrowseConnect( ConnStrIn, cbConnStrIn,
 														szConnStrOut, cbConnStrOutMax,
 														pcbConnStrOut );
+	} );
 }
 
 ///// SQLDataSources /////
@@ -1188,10 +1210,11 @@ SQLRETURN SQL_API SQLEndTran( SQLSMALLINT handleType, SQLHANDLE handle,
 	switch ( handleType )
 	{
 	case SQL_HANDLE_DBC:
+		return runConnection( handle, SQL_API_SQLENDTRAN, true, [=]()
 		{
-			GUARD_HDBC( handle );
+			LOCK_HDBC( handle );
 			return ((OdbcConnection*) handle)->sqlEndTran( completionType );
-		}
+		} );
 
 	case SQL_HANDLE_ENV:
 		{

@@ -1,7 +1,8 @@
-// A call that a statement makes in a thread of its own (SQL_ATTR_ASYNC_ENABLE)
+// A call that a statement makes in a thread of its own (SQL_ATTR_ASYNC_ENABLE), or a
+// connection (SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE)
 //
 // The function that starts it returns SQL_STILL_EXECUTING. The program calls the same
-// function again until it returns something else. Until then the statement belongs to the
+// function again until it returns something else. Until then the handle belongs to the
 // thread, and every other function except SQLCancel and the diagnostics is refused.
 
 #ifndef _ASYNCCALL_H_
@@ -19,6 +20,16 @@
 #include "OdbcError.h"
 
 namespace OdbcJdbcLibrary {
+
+// Whether the driver manager can handle SQL_STILL_EXECUTING from every function. unixODBC
+// can't: it unloads the driver when SQLDriverConnect returns that, and loses track of a
+// statement after SQLFetch. The tests call the driver directly and set the variable
+// FIREBIRD_ODBC_ASYNC_TEST. Don't set it for programs.
+bool managerSupportsAsync();
+
+// Whether the thread works for another user, as services do for their clients. The thread of
+// an asynchronous call would connect as the user of the program instead.
+bool isImpersonating();
 
 // What a program is told about a handle that it can't use at the moment. The thread writes
 // to the errors of the statement itself.

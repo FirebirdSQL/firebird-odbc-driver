@@ -180,7 +180,16 @@ With `SQL_ATTR_ASYNC_ENABLE` set to `SQL_ASYNC_ENABLE_ON`, for a statement or fo
 - `SQLCancel` and the time limits work as usual. Go on calling the function after `SQLCancel`: it returns `HY008` when the work has stopped.
 - Until the function is done, other functions of the statement and of its connection, such as `SQLEndTran` and `SQLDisconnect`, return `HY010`. Bound buffers must stay valid.
 - A connection does one thing at a time. Other statements of the connection wait, and their order isn't fixed. Use several connections to work in parallel.
-- Notifications and asynchronous connecting (ODBC 3.8) aren't supported.
+
+On Windows, programs of ODBC 3.8 can also connect, disconnect, and commit or roll back this way. They set `SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE` to `SQL_ASYNC_DBC_ENABLE_ON` for the connection, before or after connecting. unixODBC can't do this, so the driver refuses it there with `HY114`.
+
+- It applies to `SQLConnect`, `SQLDriverConnect` without a dialog, `SQLBrowseConnect`, `SQLDisconnect`, and `SQLEndTran` for a connection. `SQLSetConnectAttr` waits until it is done.
+- Until the function is done, all other functions of the connection and its statements return `HY010`, and `SQLEndTran` for the environment returns `HY115`.
+- `SQLCancelHandle` can't interrupt an attempt to connect. When it succeeds, the driver closes the connection again and returns `HY008`. Limit the time with `SQL_ATTR_LOGIN_TIMEOUT`. A commit or rollback that has begun is always completed.
+- `SQL_ATTR_CONNECTION_TIMEOUT` applies only to statements.
+- A thread that impersonates another user waits until it is connected, because the driver's thread would connect as the user of the program.
+
+Notifications (ODBC 3.8) aren't supported.
 
 ### Connection pools
 

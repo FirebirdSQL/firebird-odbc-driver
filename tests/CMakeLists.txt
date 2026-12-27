@@ -113,6 +113,7 @@ add_executable(firebird_odbc_tests
     # Category C
     test_null_handles.cpp
     test_async.cpp
+    test_async_connection.cpp
     test_firebird_types.cpp
     test_savepoint.cpp
     test_conn_settings.cpp
