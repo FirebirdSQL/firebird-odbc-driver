@@ -206,6 +206,8 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	needDataParamArray = false;
 	registrationOutParameter = false;
 	isRegistrationOutParameter = false;
+	currentStream = -1;
+	outputStreamed = false;
 	outputMarkers = 0;
 	isCallOfSelectable = false;
 	isResultSetFromSystemCatalog = false;
@@ -573,13 +575,78 @@ static bool hasReturnValue( const char * text )
 	return *text == '?' && *skipSpaces( text + 1 ) == '=';
 }
 
+// ODBC 3.8, missing in older headers of unixODBC
+#ifndef SQL_PARAM_INPUT_OUTPUT_STREAM
+#define SQL_PARAM_INPUT_OUTPUT_STREAM	8
+#define SQL_PARAM_OUTPUT_STREAM			16
+#endif
+#ifndef SQL_PARAM_DATA_AVAILABLE
+#define SQL_PARAM_DATA_AVAILABLE		101
+#endif
+#ifndef SQL_APD_TYPE
+#define SQL_APD_TYPE					(-100)
+#endif
+
+static bool isStreamedParamType( int parameterType )
+{
+	return parameterType == SQL_PARAM_OUTPUT_STREAM || parameterType == SQL_PARAM_INPUT_OUTPUT_STREAM;
+}
+
+static bool isOutputType( int parameterType )
+{
+	return parameterType == SQL_PARAM_OUTPUT || parameterType == SQL_PARAM_OUTPUT_STREAM;
+}
+
 // ODBC has the return value of {? = call P(...)} as parameter 1, followed by the inputs.
 // Programs can also bind only the inputs, or the output after them, as in other calls.
 bool OdbcStatement::isReturnValueBound()
 {
 	return !returnValueCall.empty() && applicationParamDescriptor->headCount > 0
 		&& applicationParamDescriptor->getDescRecord( 1 )->isDefined
-		&& implementationParamDescriptor->getDescRecord( 1 )->parameterType == SQL_PARAM_OUTPUT;
+		&& isOutputType( implementationParamDescriptor->getDescRecord( 1 )->parameterType );
+}
+
+// The program reads the value of such a parameter with SQLGetData. What it has bound as its
+// address is only a token, never a buffer.
+bool OdbcStatement::isStreamedParam( int param )
+{
+	return isStreamedParamType( implementationParamDescriptor->getDescRecord( param )->parameterType );
+}
+
+bool OdbcStatement::hasStreamedParam()
+{
+	for ( int param = 1; param <= applicationParamDescriptor->headCount; ++param )
+		if ( applicationParamDescriptor->getDescRecord( param )->isDefined && isStreamedParam( param ) )
+			return true;
+	return false;
+}
+
+// The procedure has returned its values. The transaction stays open until they are read.
+void OdbcStatement::beginOutputStream()
+{
+	const int inputs = implementationParamDescriptor->metaDataIn->getColumnCount();
+
+	for ( CBindColumn * bindParam = listBindOut->GetHeadPosition(); bindParam; bindParam = listBindOut->GetNext() )
+		if ( isStreamedParamType( bindParam->impRecord->parameterType ) )
+		{
+			const bool isReturnValue = implementationParamDescriptor->isReturnValueFirst && bindParam->column == 1;
+			streamedParams.push_back( { isReturnValue ? 1 : inputs + bindParam->column, bindParam->column } );
+		}
+
+	currentStream = -1;
+	outputStreamed = !streamedParams.empty();
+}
+
+// All values are read, or the program doesn't want the rest
+void OdbcStatement::endOutputStream()
+{
+	if ( !outputStreamed )
+		return;
+
+	streamedParams.clear();
+	currentStream = -1;
+	outputStreamed = false;
+	statement->commitAutoProcedure();
 }
 
 // The parameters can be bound in the other order after the statement was prepared
@@ -831,6 +898,16 @@ void OdbcStatement::releaseStatement()
 
 void OdbcStatement::releaseResultSet()
 {
+	try
+	{
+		endOutputStream();
+	}
+	catch ( const std::exception& )
+	{
+		// Only without a driver manager: it doesn't let a program execute or prepare again
+		// before the values are read or given up, and those calls report the error
+	}
+
 	if (resultSet)
 	{
 		resultSet->release();
@@ -1917,6 +1994,7 @@ SQLRETURN OdbcStatement::sqlFreeStmt(int option)
 		{
 		case SQL_CLOSE:
 			setPreCursorName = false;
+			endOutputStream();
 			releaseResultSet();
 			statement->close();
 			implementationParamDescriptor->setDefined( false );
@@ -2263,6 +2341,22 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 	ServerCall call( this );
 	clearErrors();
 
+	if ( outputStreamed )
+	{
+		// When SQLParamData has sent the last input value, unixODBC lets the program read at
+		// once. Otherwise a driver manager asks for another call of SQLParamData first.
+		if ( currentStream < 0 && column == streamedParams[0].param )
+			currentStream = 0;
+		if ( currentStream < 0 )
+			return sqlReturn( SQL_ERROR, "07009", "Invalid descriptor index: another parameter is available" );
+		if ( column != streamedParams[currentStream].param )
+			return sqlReturn( SQL_ERROR, "07009", "Invalid descriptor index: another parameter is available" );
+		if ( cType == SQL_APD_TYPE )
+			cType = applicationParamDescriptor->getDescRecord( column )->conciseType;
+		column = streamedParams[currentStream].column;
+		convert->setBindOffsetPtrFrom( NULL, NULL );
+	}
+
 	if( !implementationGetDataDescriptor )
 	{
 		if ( !listBindGetData )
@@ -2314,7 +2408,7 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 
 	if ( fetchRetData == SQL_RD_ON )
 	{
-		if ( isStaticCursor() )
+		if ( resultSet && isStaticCursor() )
 			resultSet->getDataFromStaticCursor (column);
 
 		try
@@ -2478,11 +2572,11 @@ SQLRETURN OdbcStatement::sqlExecute()
 		retcode = SQL_ERROR;
 	}
 
-	if (retcode && retcode != SQL_SUCCESS_WITH_INFO)
+	if (retcode && retcode != SQL_SUCCESS_WITH_INFO && retcode != SQL_PARAM_DATA_AVAILABLE)
 		return retcode;
 
 	setDynamicFunction();
-	return sqlSuccess();
+	return retcode == SQL_PARAM_DATA_AVAILABLE ? retcode : sqlSuccess();
 }
 
 SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
@@ -2513,11 +2607,11 @@ SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
 		return SQL_ERROR;
 	}
 
-	if (retcode && retcode != SQL_SUCCESS_WITH_INFO)
+	if (retcode && retcode != SQL_SUCCESS_WITH_INFO && retcode != SQL_PARAM_DATA_AVAILABLE)
 		return retcode;
 
 	setDynamicFunction();
-	return sqlSuccess();		
+	return retcode == SQL_PARAM_DATA_AVAILABLE ? retcode : sqlSuccess();		
 }
 
 // What the program has bound for an input value of the statement
@@ -2644,12 +2738,9 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 	case SQL_PARAM_INPUT:
 	case SQL_PARAM_OUTPUT:
 	case SQL_PARAM_INPUT_OUTPUT:
+	case SQL_PARAM_OUTPUT_STREAM:
+	case SQL_PARAM_INPUT_OUTPUT_STREAM:
 		break;
-
-	case 8:		// SQL_PARAM_INPUT_OUTPUT_STREAM
-	case 16:	// SQL_PARAM_OUTPUT_STREAM
-		// The pointer is a token of the program here, it must not be used as a buffer
-		return sqlReturn (SQL_ERROR, "HYC00", "Streamed output parameters are not supported");
 
 	default:
 		return sqlReturn (SQL_ERROR, "HY105", "Invalid parameter type");
@@ -3324,7 +3415,7 @@ void OdbcStatement::bindInputOutputParam(int param, DescRecord * recordApp)
 	if ( ipd->isReturnValueFirst && param <= inputs + 1 )
 		param = param == 1 ? inputs + 1 : param - 1;
 
-	if ( record->parameterType == SQL_PARAM_OUTPUT && param <= inputs )
+	if ( isOutputType( record->parameterType ) && param <= inputs )
 		throw std::runtime_error( "An input value of the statement is bound as an output parameter" );
 
 	if ( param <= inputs )
@@ -3605,6 +3696,12 @@ SQLRETURN OdbcStatement::inputParam( bool arrayColumnWiseBinding, bool newParamS
 				waitingForData = true;
 				return SQL_NEED_DATA;
 			}
+			else if ( isStreamedParam( n + implementationParamDescriptor->isReturnValueFirst )
+					 && !( record->indicatorPtr && *record->indicatorPtr == SQL_NULL_DATA ) )
+			{
+				parameterNeedData = 0;
+				return sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length: a streamed parameter gets its value at execution" );
+			}
 			else if( record->dataPtr || 
 					 (record->indicatorPtr && *record->indicatorPtr == SQL_NULL_DATA) )
 			{
@@ -3678,6 +3775,9 @@ SQLRETURN OdbcStatement::executeStatementParamArray()
 	bool arrayColumnWiseBinding = rowSize == SQL_PARAM_BIND_BY_COLUMN;
 	bool resume = needDataParamArray && parameterNeedData;	// the data of the current set has arrived
 	bool isProcedureArray = isProcedure();
+
+	if ( !resume && hasStreamedParam() )
+		return sqlReturn( SQL_ERROR, "HYC00", "Streamed parameters are not supported with arrays of parameters" );
 
 	// Every way out: the array is finished, unless it waits for data
 	auto restoreBindOffset = [&]( bool needData = false )
@@ -3931,6 +4031,8 @@ SQLRETURN OdbcStatement::executeProcedure()
 		return ret;
 
 	sqlDiagRowCount = statement->getUpdateCount();
+	if ( outputStreamed )
+		return SQL_PARAM_DATA_AVAILABLE;
 	setProcedureResultSet();
 	return ret;
 }
@@ -3978,6 +4080,12 @@ SQLRETURN OdbcStatement::executeProcedureParamSet( SQLRETURN ret, bool arrayColu
 			CBindColumn * bindParam = listBindOut->GetHeadPosition();
 			while( bindParam )
 			{
+				if ( isStreamedParamType( bindParam->impRecord->parameterType ) )
+				{
+					bindParam = listBindOut->GetNext();
+					continue;
+				}
+
 				if ( arrayColumnWiseBinding )
 				{
 					bindOffsetColumnWiseBinding = *bindOffsetPtr
@@ -4005,7 +4113,12 @@ SQLRETURN OdbcStatement::executeProcedureParamSet( SQLRETURN ret, bool arrayColu
 	if ( ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO )
 		statement->rollbackAutoProcedure();
 	else if ( !hasOutput || isRegistrationOutParameter )
-		statement->commitAutoProcedure();
+	{
+		if ( hasOutput )
+			beginOutputStream();
+		if ( !outputStreamed )
+			statement->commitAutoProcedure();
+	}
 
 	return ret;
 }
@@ -4108,6 +4221,7 @@ SQLRETURN OdbcStatement::executeParamSet()
 		break;	// not processed yet, SQLParamData comes back here
 	case SQL_SUCCESS:
 	case SQL_NO_DATA:
+	case SQL_PARAM_DATA_AVAILABLE:
 		report( SQL_PARAM_SUCCESS );
 		break;
 	case SQL_SUCCESS_WITH_INFO:
@@ -4161,6 +4275,31 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 	SQLRETURN retcode = sqlSuccess();
 
 	clearErrors();
+
+	if ( outputStreamed )
+	{
+		if ( ++currentStream < (int)streamedParams.size() )
+		{
+			*ptr = getParamAddress( applicationParamDescriptor->getDescRecord( streamedParams[currentStream].param ) );
+			return SQL_PARAM_DATA_AVAILABLE;
+		}
+
+		try
+		{
+			endOutputStream();
+		}
+		catch ( const SQLException& ex )
+		{
+			postError( "HY000", ex );
+			return SQL_ERROR;
+		}
+		catch ( const std::exception& ex )
+		{
+			postError( "HY000", ex );
+			return SQL_ERROR;
+		}
+		return sqlSuccess();
+	}
 
 	if (parameterNeedData == 0)
 		return sqlReturn (SQL_ERROR, "HY010", "Function sequence error :: OdbcStatement::sqlParamData");
@@ -4219,7 +4358,10 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 		
 		if ( retcode == SQL_NEED_DATA )
 			*ptr = getParamAddress( getInputRecord ( parameterNeedData ) );
-		else if ( SQL_SUCCEEDED( retcode ) )
+		else if ( retcode == SQL_PARAM_DATA_AVAILABLE )
+			*ptr = getParamAddress( applicationParamDescriptor->getDescRecord( streamedParams[0].param ) );
+
+		if ( SQL_SUCCEEDED( retcode ) || retcode == SQL_PARAM_DATA_AVAILABLE )
 			setDynamicFunction();
 	}
 	catch (const SQLException &ex)
@@ -4871,6 +5013,13 @@ SQLRETURN OdbcStatement::sqlColAttribute( int column, int fieldId, SQLPOINTER at
 SQLRETURN OdbcStatement::sqlMoreResults()
 {
 	clearErrors();
+
+	if ( outputStreamed )
+	{
+		// The program doesn't want the rest of the parameters
+		SQLRETURN ret = sqlFreeStmt( SQL_CLOSE );
+		return SQL_SUCCEEDED( ret ) ? SQL_NO_DATA : ret;
+	}
 
 	if (!statement->isActive() || !statement->getMoreResults() || statement->isActiveProcedure() )
 		return SQL_NO_DATA;
