@@ -53,6 +53,7 @@ OdbcEnv::OdbcEnv()
 	envShare = NULL;
 	connections = NULL;
 	useAppOdbcVersion = SQL_OV_ODBC3;
+	odbcVersion = SQL_OV_ODBC3;
 
 #ifdef _WINDOWS
 	activeDrv = NULL;
@@ -180,7 +181,7 @@ SQLRETURN OdbcEnv::sqlGetEnvAttr(int attribute, SQLPOINTER ptr, int bufferLength
 				break;
 
 			case SQL_ATTR_ODBC_VERSION:
-				value = SQL_OV_ODBC3;
+				value = odbcVersion;
 				break;
 
 			case SQL_ATTR_OUTPUT_NTS:
@@ -229,6 +230,7 @@ SQLRETURN OdbcEnv::sqlSetEnvAttr(int attribute, SQLPOINTER value, int length)
 		case SQL_ATTR_ODBC_VERSION:
 			if ( (intptr_t)value != SQL_OV_ODBC2 && (intptr_t)value != SQL_OV_ODBC3 && (intptr_t)value != 380 )
 				return sqlReturn (SQL_ERROR, "HY024", "Invalid attribute value");
+			odbcVersion = (int)(intptr_t)value;
 			// The driver does the same for programs of ODBC 3.8 as for those of ODBC 3
 			useAppOdbcVersion = (intptr_t)value == SQL_OV_ODBC2 ? SQL_OV_ODBC2 : SQL_OV_ODBC3;
 			break;
