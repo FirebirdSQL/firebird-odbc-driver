@@ -54,6 +54,11 @@ public:
         return "EXECUTE BLOCK AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
                "WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < " + std::to_string(ms) + ") DO BEGIN END END";
     }
+    // A query whose first fetch takes 300 ms, whatever the speed of the computer
+    static std::string SlowRows(const std::string& end) {
+        return "EXECUTE BLOCK RETURNS (N INTEGER) AS DECLARE T TIMESTAMP = 'NOW'; BEGIN N = 1; "
+               "WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < 300) DO BEGIN END " + end + " END";
+    }
     static std::string Error(SQLHSTMT stmt) { return GetOdbcError(SQL_HANDLE_STMT, stmt); }
     static std::string State(SQLHSTMT stmt) { return GetSqlState(SQL_HANDLE_STMT, stmt); }
 
@@ -150,8 +155,7 @@ TEST_F(AsyncTest, SlowStatementReturnsAtOnce) {
 }
 
 TEST_F(AsyncTest, SlowPreparedExecuteAndFetch) {
-    const std::string sql = "SELECT COUNT(*) FROM RDB$FIELDS A CROSS JOIN RDB$FIELDS B CROSS JOIN RDB$TYPES C "
-                            "WHERE A.RDB$FIELD_LENGTH + B.RDB$FIELD_LENGTH + C.RDB$TYPE < 0";
+    const std::string sql = SlowRows("N = 0; SUSPEND;");
     ASSERT_EQ(Wait([&] { return SQLPrepare(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS) << Error(hStmt);
     ASSERT_EQ(Wait([&] { return SQLExecute(hStmt); }), SQL_SUCCESS) << Error(hStmt);
     int polls = 0;
@@ -191,9 +195,8 @@ TEST_F(AsyncTest, ErrorsArrive) {
 
 // The statement stays usable when a slow fetch finds nothing or fails
 TEST_F(AsyncTest, SlowFetchWithoutRows) {
-    const std::string slow = "SELECT A.RDB$FIELD_NAME FROM RDB$FIELDS A CROSS JOIN RDB$FIELDS B CROSS JOIN RDB$TYPES C "
-                             "WHERE A.RDB$FIELD_LENGTH + B.RDB$FIELD_LENGTH + C.RDB$TYPE < 0";
-    const std::string failing = "SELECT 1 / (COUNT(*) - COUNT(*)) FROM RDB$FIELDS A CROSS JOIN RDB$FIELDS B";
+    const std::string slow = SlowRows("");
+    const std::string failing = SlowRows("N = 1 / (N - N); SUSPEND;");
     for (bool fails : {false, true}) {
         SCOPED_TRACE(fails);
         ASSERT_EQ(Exec(hStmt, fails ? failing : slow), SQL_SUCCESS) << Error(hStmt);
