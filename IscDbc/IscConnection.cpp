@@ -44,6 +44,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
+#include <exception>
 #include <time.h>
 #include <locale.h>
 #include <string.h>
@@ -251,8 +252,19 @@ bool IscConnection::isConnected()
 
 void IscConnection::close()
 {
+	// Everything is released, then the first error is reported
+	std::exception_ptr error;
+
 	FOR_OBJECTS (IscStatement*, statement, &statements)
-		statement->close();
+		try
+		{
+			statement->close();
+		}
+		catch (...)
+		{
+			if ( !error )
+				error = std::current_exception();
+		}
 		statement->freeStatementHandle();
 		statement->connection = NULL; // NOMEY
 	END_FOR;
@@ -261,6 +273,9 @@ void IscConnection::close()
 		connectionFromEnvShare();
 
 	delete this;
+
+	if ( error )
+		std::rethrow_exception( error );
 }
 
 PreparedStatement* IscConnection::prepareStatement(const char * sqlString)

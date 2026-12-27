@@ -1379,32 +1379,33 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 	charsetCode = 0;
 	codec = WideCodec();
 
-	auto handle_error = [&](const char* state, auto& ex) ->  SQLRETURN
+	// The connection is released even when a step fails, for example because it was lost
+	bool failed = false;
+	auto attempt = [&]( auto&& step )
 	{
-		postError("01002", ex);
-		connection = NULL;
-		connected = false;
-		return SQL_SUCCESS_WITH_INFO;
+		try
+		{
+			step();
+		}
+		catch (const SQLException &ex)
+		{
+			postError("01002", ex);
+			failed = true;
+		}
+		catch (const std::exception &ex)
+		{
+			postError("01002", ex);
+			failed = true;
+		}
 	};
 
-	try
-	{
-		if ( !lost )
-			connection->commit();
-		releaseObjects();
-		connection = NULL;
-		connected = false;
-	}
-	catch (const SQLException &ex)
-	{
-		return handle_error("01002", ex);
-	}
-	catch (const std::exception &ex)
-	{
-		return handle_error("01002", ex);
-	}
+	if ( !lost )
+		attempt( [&] { connection->commit(); } );
+	attempt( [&] { releaseObjects(); } );
+	connection = NULL;
+	connected = false;
 
-	return sqlSuccess();
+	return failed ? SQL_SUCCESS_WITH_INFO : sqlSuccess();
 }
 
 SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMALLINT maxLength, SQLSMALLINT * actualLength )

@@ -314,6 +314,14 @@ TEST_P(LostConnectionTest, SendingABlobReportsTheError) {
         ret = SQLParamData(hStmt, &token);
     EXPECT_EQ(ret, SQL_ERROR);
     EXPECT_NE(GetOdbcError(SQL_HANDLE_STMT, hStmt), "");
+
+    // Everything is released, which Valgrind checks, although the commit can't work any more
+    ret = SQLDisconnect(hDbc);
+    ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    hStmt = SQL_NULL_HSTMT;     // Released by SQLDisconnect
+    ret = SQLDriverConnect(hDbc, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
+                           nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+    ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
 }
 
 INSTANTIATE_TEST_SUITE_P(CommitFirst, LostConnectionTest, ::testing::Bool());

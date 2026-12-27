@@ -700,7 +700,9 @@ TEST_F(DataAtExecInvalidTest, RefusesInvalidArguments) {
                 SQLCancel(hStmt);
                 ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
                 ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
-                EXPECT_EQ(SQLPutData(hStmt, text, 4), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                SQLWCHAR wide[] = {'a', 'b'};
+                const bool isWide = type == SQL_C_WCHAR;
+                EXPECT_EQ(SQLPutData(hStmt, isWide ? (SQLPOINTER)wide : text, isWide ? sizeof(wide) : 4), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
                 EXPECT_EQ(SQLParamData(hStmt, &token), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
             }
     ReallocStmt();
