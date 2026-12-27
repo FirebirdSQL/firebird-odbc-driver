@@ -2348,7 +2348,7 @@ SQLRETURN OdbcStatement::sqlGetData(int column, int cType, PTR pointer, SQLLEN b
 		if ( currentStream < 0 && column == streamedParams[0].param )
 			currentStream = 0;
 		if ( currentStream < 0 )
-			return sqlReturn( SQL_ERROR, "07009", "Invalid descriptor index: another parameter is available" );
+			return sqlReturn( SQL_ERROR, "HY010", "Function sequence error: SQLParamData comes first" );
 		if ( column != streamedParams[currentStream].param )
 			return sqlReturn( SQL_ERROR, "07009", "Invalid descriptor index: another parameter is available" );
 		if ( cType == SQL_APD_TYPE )
