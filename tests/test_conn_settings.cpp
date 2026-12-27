@@ -116,9 +116,15 @@ TEST_F(ConnSettingsTest, AnErrorRefusesTheConnection) {
     EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, other), "42000") << Error();
     EXPECT_NE(Error().find("ConnSettings"), std::string::npos) << Error();
 
-    // What is not closed is reported too, and earlier statements stay
-    EXPECT_FALSE(Connect("{INSERT INTO CONN_SETTINGS VALUES ('first'); INSERT INTO CONN_SETTINGS VALUES ('open}"));
+    // Earlier statements stay
+    EXPECT_FALSE(Connect("{INSERT INTO CONN_SETTINGS VALUES ('first'); INSERT INTO NO_SUCH_TABLE VALUES ('second')}"));
     EXPECT_EQ(Rows(), "first|");
+
+    // What is not closed is reported too. The line number in this message of Firebird is not
+    // initialised, which Valgrind would report wherever the text is used.
+    const char* preload = getenv("LD_PRELOAD");
+    if (!preload || !strstr(preload, "vgpreload"))
+        EXPECT_FALSE(Connect("{INSERT INTO CONN_SETTINGS VALUES ('second'); INSERT INTO CONN_SETTINGS VALUES ('open}"));
 
     // The handle can be used again, and doesn't remember the settings
     ASSERT_TRUE(ConnectTo(GetConnectionString())) << Error();
