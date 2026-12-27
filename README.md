@@ -160,6 +160,8 @@ To get the exact values, connect with
 
     SetCompatBind={int128 to varchar;decfloat to varchar;time zone to varchar}
 
+`SQLGetTypeInfo` lists these types only for programs that use ODBC 3.8, with the type that they are converted to.
+
 All these columns and parameters are then `SQL_VARCHAR`, for example `1.50E-20` or `2024-10-27 02:30:00.1234 Europe/Berlin`. Programs that use ODBC 3.8 (`SQL_OV_ODBC3_80`) can also exchange them as numbers and dates, with the C types in [FirebirdOdbc.h](FirebirdOdbc.h):
 
 | C type | Structure | For |
