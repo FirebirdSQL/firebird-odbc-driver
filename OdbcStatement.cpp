@@ -142,6 +142,11 @@
 #include "DescRecord.h"
 #include "FirebirdTypes.h"
 
+#ifndef SQL_ATTR_ASYNC_STMT_NOTIFICATION_CALLBACK	// sqlspi.h
+#define SQL_ATTR_ASYNC_STMT_NOTIFICATION_CALLBACK	30
+#define SQL_ATTR_ASYNC_STMT_NOTIFICATION_CONTEXT	31
+#endif
+
 #ifdef DEBUG                               
 #define TRACE(msg)		OutputDebugString(#msg"\n");
 #define TRACE02(msg,val)  TraceOutput(#msg,val)
@@ -4849,6 +4854,17 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 			if ( (intptr_t) ptr != SQL_ASYNC_ENABLE_OFF && (intptr_t) ptr != SQL_ASYNC_ENABLE_ON )
 				return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
 			asyncCall.enabled = (intptr_t) ptr == SQL_ASYNC_ENABLE_ON;
+			break;
+
+		// The driver manager sets these when the program has set an event or a callback
+		case SQL_ATTR_ASYNC_STMT_NOTIFICATION_CALLBACK:
+		case SQL_ATTR_ASYNC_STMT_NOTIFICATION_CONTEXT:
+			if ( !connection->fullAsync )
+				return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
+			if ( attribute == SQL_ATTR_ASYNC_STMT_NOTIFICATION_CALLBACK )
+				asyncCall.setNotification( (AsyncNotification)ptr );
+			else
+				asyncCall.setNotificationContext( ptr );
 			break;
 
 		case SQL_ATTR_MAX_ROWS:					// SQL_MAX_ROWS 1

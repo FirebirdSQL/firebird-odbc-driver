@@ -48,9 +48,22 @@ void BusyHandle::forget()
 }
 
 AsyncCall::AsyncCall()
-	: stopped( false ), done( false ), result( SQL_SUCCESS ), function( 0 ), pending( false ), cancelled( false ),
+	: notification( NULL ), notificationContext( NULL ), notificationOwed( false ),
+	  stopped( false ), done( false ), result( SQL_SUCCESS ), function( 0 ), pending( false ), cancelled( false ),
 	  enabled( false )
 {
+}
+
+void AsyncCall::setNotification( AsyncNotification function )
+{
+	std::lock_guard<std::mutex> lock( mutex );
+	notification = function;
+}
+
+void AsyncCall::setNotificationContext( SQLPOINTER context )
+{
+	std::lock_guard<std::mutex> lock( mutex );
+	notificationContext = context;
 }
 
 SQLRETURN AsyncCall::start( SQLUSMALLINT functionId, Work call )
@@ -84,7 +97,12 @@ SQLRETURN AsyncCall::start( SQLUSMALLINT functionId, Work call )
 
 SQLRETURN AsyncCall::poll( SQLUSMALLINT functionId )
 {
-	if ( functionId != function )
+	bool other;
+	{
+		std::lock_guard<std::mutex> lock( mutex );
+		other = functionId != function;
+	}
+	if ( other )
 		return busy.refuse();
 	busy.forget();
 	return wait();
@@ -96,7 +114,10 @@ SQLRETURN AsyncCall::wait()
 {
 	std::unique_lock<std::mutex> lock( mutex );
 	if ( !finished.wait_for( lock, std::chrono::milliseconds( 1 ), [this] { return done; } ) )
+	{
+		notificationOwed = notification != NULL;
 		return SQL_STILL_EXECUTING;
+	}
 	pending = false;
 	return result;
 }
@@ -120,6 +141,17 @@ void AsyncCall::run()
 		result = returned;
 		done = true;
 		finished.notify_all();
+
+		if ( notificationOwed )
+		{
+			// The driver manager calls the function again after this, perhaps before this returns
+			notificationOwed = false;
+			const AsyncNotification notify = notification;
+			const SQLPOINTER context = notificationContext;
+			lock.unlock();
+			notify( context, 1 );
+			lock.lock();
+		}
 	}
 }
 

@@ -103,6 +103,10 @@
 #ifndef SQL_ATTR_ASYNC_DBC_EVENT
 #define SQL_ATTR_ASYNC_DBC_EVENT			119
 #endif
+#ifndef SQL_ATTR_ASYNC_DBC_NOTIFICATION_CALLBACK	// sqlspi.h
+#define SQL_ATTR_ASYNC_DBC_NOTIFICATION_CALLBACK	120
+#define SQL_ATTR_ASYNC_DBC_NOTIFICATION_CONTEXT	121
+#endif
 #ifndef SQL_ASYNC_DBC_ENABLE_ON
 #define SQL_ASYNC_DBC_ENABLE_ON				1UL
 #define SQL_ASYNC_DBC_ENABLE_OFF			0UL
@@ -122,6 +126,10 @@
 #endif
 #ifndef SQL_ASYNC_NOTIFICATION
 #define SQL_ASYNC_NOTIFICATION				10025
+#endif
+#ifndef SQL_ASYNC_NOTIFICATION_CAPABLE
+#define SQL_ASYNC_NOTIFICATION_NOT_CAPABLE	0x00000000L
+#define SQL_ASYNC_NOTIFICATION_CAPABLE		0x00000001L
 #endif
 #ifndef SQL_RESET_CONNECTION_YES
 #define SQL_RESET_CONNECTION_YES	1UL
@@ -512,6 +520,8 @@ SQLRETURN OdbcConnection::resetConnection()
 	requestTimeout = 0;
 	asyncEnabled = false;
 	asyncCall.enabled = false;
+	asyncCall.setNotification( NULL );
+	asyncCall.setNotificationContext( NULL );
 
 	return sqlSuccess();
 }
@@ -579,6 +589,17 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 		if ( value && !fullAsync )
 			return sqlReturn( SQL_ERROR, "HY114", "Driver does not support connection-level asynchronous function execution" );
 		asyncCall.enabled = (uintptr_t) value == SQL_ASYNC_DBC_ENABLE_ON;
+		break;
+
+	// The driver manager sets these when the program has set an event or a callback
+	case SQL_ATTR_ASYNC_DBC_NOTIFICATION_CALLBACK:
+	case SQL_ATTR_ASYNC_DBC_NOTIFICATION_CONTEXT:
+		if ( !fullAsync )
+			return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
+		if ( attribute == SQL_ATTR_ASYNC_DBC_NOTIFICATION_CALLBACK )
+			asyncCall.setNotification( (AsyncNotification)value );
+		else
+			asyncCall.setNotificationContext( value );
 		break;
 
 	case SQL_ATTR_ASYNC_DBC_EVENT:	// only for the driver manager. One that passes it on doesn't know it
@@ -1400,7 +1421,8 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 		case SQL_ODBC_VER:
 		case SQL_DRIVER_ODBC_VER:
 		case SQL_ODBC_API_CONFORMANCE:
-		case SQL_ASYNC_DBC_FUNCTIONS:	// a driver manager may want to know before connecting
+		case SQL_ASYNC_DBC_FUNCTIONS:	// a driver manager may want to know these before connecting
+		case SQL_ASYNC_NOTIFICATION:
 			break;
 
 		default:
@@ -1411,6 +1433,10 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 	{
 	case SQL_ASYNC_DBC_FUNCTIONS:
 		value = fullAsync ? SQL_ASYNC_DBC_CAPABLE : SQL_ASYNC_DBC_NOT_CAPABLE;
+		break;
+
+	case SQL_ASYNC_NOTIFICATION:
+		value = fullAsync ? SQL_ASYNC_NOTIFICATION_CAPABLE : SQL_ASYNC_NOTIFICATION_NOT_CAPABLE;
 		break;
 
 	case SQL_FBGETPAGEDB:

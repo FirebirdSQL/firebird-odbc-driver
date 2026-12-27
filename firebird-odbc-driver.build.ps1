@@ -442,7 +442,7 @@ task test build, build-test-databases, install, {
 	# ThreadSanitizer is for the tests with several threads
 	if ($Sanitizer -eq 'Tsan') {
 		$testConfigs = @($testConfigs[0])
-		$testConfigs[0].Filter = 'ThreadTest.*:AsyncTest.*:AsyncConnectionTest.*:FirstConnectionsTest.*:Cancel*:NetworkTest.SeveralClients'
+		$testConfigs[0].Filter = 'ThreadTest.*:AsyncTest.*:AsyncConnectionTest.*:NotificationTest.*:FirstConnectionsTest.*:Cancel*:NetworkTest.SeveralClients'
 	}
 
 	# Every configuration has a database of its own, so they all run at the same time.

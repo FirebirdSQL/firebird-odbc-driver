@@ -21,6 +21,10 @@
 
 namespace OdbcJdbcLibrary {
 
+// How the driver tells the driver manager that a call is done, so that nobody has to ask.
+// SQL_ASYNC_NOTIFICATION_CALLBACK in sqlspi.h, which not all systems have.
+typedef SQLRETURN (SQL_API *AsyncNotification)( SQLPOINTER context, int last );
+
 // Whether the driver manager can handle SQL_STILL_EXECUTING from every function. unixODBC
 // can't: it unloads the driver when SQLDriverConnect returns that, and loses track of a
 // statement after SQLFetch. The tests call the driver directly and set the variable
@@ -64,10 +68,13 @@ class AsyncCall
 	std::condition_variable	finished;
 	std::thread				thread;			// stays for the next calls
 	Work					work;
+	AsyncNotification		notification;	// NULL: the program polls
+	SQLPOINTER				notificationContext;
+	bool					notificationOwed;	// one for a SQL_STILL_EXECUTING
 	bool					stopped;
 	bool					done;
 	SQLRETURN				result;
-	SQLUSMALLINT			function;		// SQL_API_..., only the program's thread uses it
+	SQLUSMALLINT			function;		// SQL_API_...
 	std::atomic<bool>		pending;		// from the start until the program has the result
 	std::atomic<bool>		cancelled;
 
@@ -84,6 +91,8 @@ public:
 	AsyncCall& operator=( const AsyncCall& ) = delete;
 
 	bool isPending() const { return pending; }
+	void setNotification( AsyncNotification function );
+	void setNotificationContext( SQLPOINTER context );
 	void cancel() { cancelled = true; }
 	bool isCancelled() const { return cancelled; }
 

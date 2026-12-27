@@ -189,7 +189,7 @@ On Windows, programs of ODBC 3.8 can also connect, disconnect, and commit or rol
 - `SQL_ATTR_CONNECTION_TIMEOUT` applies only to statements.
 - A thread that impersonates another user waits until it is connected, because the driver's thread would connect as the user of the program.
 
-Notifications (ODBC 3.8) aren't supported.
+On Windows 8 and later, programs don't have to ask again and again: they set an event with `SQL_ATTR_ASYNC_STMT_EVENT` or `SQL_ATTR_ASYNC_DBC_EVENT`, wait for it, and get the result with `SQLCompleteAsync`.
 
 ### Connection pools
 
