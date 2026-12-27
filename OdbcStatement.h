@@ -128,6 +128,11 @@ public:
 	void rebindColumn();
 	void rebindParam(bool initAttrDataAtExec = false);
 	bool isReturnValueBound();
+	bool hasStreamedParam();
+	bool isStreamedParam( int param );
+	void beginOutputStream();
+	void endOutputStream();
+	bool hasOutputStream() { return outputStreamed; }
 	SQLRETURN updateReturnValue();
 	void resetBindings();
 	void descriptorChanged(OdbcDesc * descriptor);
@@ -187,6 +192,15 @@ public:
 	int					numberColumns;
 	bool				registrationOutParameter;
 	bool				isRegistrationOutParameter;
+	// Streamed output parameters that the program has not finished reading
+	struct StreamedParam
+	{
+		int	param;		// its number for the program
+		int	column;		// which output value of the procedure it is
+	};
+	std::vector<StreamedParam>	streamedParams;
+	int					currentStream;		// the one SQLParamData has returned, -1 is none yet
+	std::atomic<bool>	outputStreamed;		// SQLCancel asks from another thread
 	int					outputMarkers;		// of an escape sequence for a call, see sqlPrepare()
 	std::string			returnValueCall;	// the text of {? = call ...}, else empty
 	bool				isCallOfSelectable;	// {? = call ...} of a procedure with SUSPEND

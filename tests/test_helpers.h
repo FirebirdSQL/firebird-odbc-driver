@@ -141,7 +141,7 @@ public:
         ret = SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &hEnv);
         ASSERT_TRUE(SQL_SUCCEEDED(ret)) << "Failed to allocate ENV handle";
 
-        ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3, 0);
+        ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)(intptr_t)odbcVersion, 0);
         ASSERT_TRUE(SQL_SUCCEEDED(ret)) << "Failed to set ODBC version";
 
         ret = SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hDbc);
@@ -201,6 +201,8 @@ public:
         SQLExecDirect(stmt, (SQLCHAR*)sql, SQL_NTS);
         SQLFreeHandle(SQL_HANDLE_STMT, stmt);
     }
+
+    int odbcVersion = SQL_OV_ODBC3;     // a test for ODBC 3.8 sets 380 before SetUp
 
     // Execute SQL and assert success
     void ExecDirect(const char* sql) {
