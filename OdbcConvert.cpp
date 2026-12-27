@@ -41,6 +41,7 @@
 #include "IscDbc/SQLException.h"
 
 #include "TemplateConvert.h"
+#include "FirebirdTypes.h"
 #include <vector>
 
 #ifdef _BIG_ENDIAN // Big endian architectures (IBM PowerPC, Sun Sparc, HP PA-RISC, ... )
@@ -207,6 +208,135 @@ ADRESS_FUNCTION OdbcConvert::getBigintParamFunction(DescRecord * from, DescRecor
 	return NULL;
 }
 
+static int getCharLength( DescRecord * from, const char * text );
+
+// The C types of FirebirdOdbc.h are read from text and sent as text
+ADRESS_FUNCTION OdbcConvert::getFirebirdTypeFunction(DescRecord * from, DescRecord * to)
+{
+	if ( to->isIndicatorSqlDa )
+	{
+		if ( from->isIndicatorSqlDa || to->isBlobOrArray )
+			return &OdbcConvert::notYetImplemented;
+
+		// The server would round the value or drop the time zone
+		switch ( to->conciseType )
+		{
+		case SQL_C_FLOAT:
+		case SQL_C_DOUBLE:
+			if ( from->conciseType == SQL_C_FB_DECFLOAT )
+				return &OdbcConvert::refuseLegacyType;
+			break;
+		case SQL_C_DATE:
+		case SQL_C_TYPE_DATE:
+		case SQL_C_TIME:
+		case SQL_C_TYPE_TIME:
+		case SQL_C_TIMESTAMP:
+		case SQL_C_TYPE_TIMESTAMP:
+			return &OdbcConvert::refuseLegacyType;
+		}
+		to->headSqlVarPtr->setTypeText();
+		return &OdbcConvert::convFirebirdTypeToText;
+	}
+
+	if ( !from->isIndicatorSqlDa )
+		return &OdbcConvert::notYetImplemented;
+
+	switch ( from->conciseType )
+	{
+	case SQL_C_CHAR:
+	case SQL_C_WCHAR:
+		switch ( from->type )
+		{
+		case JDBC_VARCHAR:
+		case JDBC_WVARCHAR:
+			return &OdbcConvert::convVarStringToFirebirdType;
+		case JDBC_CHAR:
+		case JDBC_WCHAR:
+			return &OdbcConvert::convStringToFirebirdType;
+		}
+		return &OdbcConvert::notYetImplemented;	// a BLOB
+	}
+	return &OdbcConvert::refuseLegacyType;
+}
+
+int OdbcConvert::refuseLegacyType(DescRecord * from, DescRecord * to)
+{
+	parentStmt->postError ("07006", "Restricted data type attribute violation: this C type needs a column or parameter "
+		"that the server gives and takes as text, see SetCompatBind in the documentation of the driver");
+	return SQL_ERROR;
+}
+
+int OdbcConvert::convStringToFirebirdType(DescRecord * from, DescRecord * to)
+{
+	const char * text = (const char*)getAdressBindDataFrom((char*)from->dataPtr);
+	return readFirebirdType( from, to, text, text ? getCharLength( from, text ) : 0 );
+}
+
+int OdbcConvert::convVarStringToFirebirdType(DescRecord * from, DescRecord * to)
+{
+	const char * text = (const char*)getAdressBindDataFrom((char*)from->dataPtr);
+	return readFirebirdType( from, to, text + sizeof( short ), *(unsigned short*)text );
+}
+
+int OdbcConvert::readFirebirdType(DescRecord * from, DescRecord * to, const char * text, int length)
+{
+	SQLPOINTER pointer = getAdressBindDataTo((char*)to->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+
+	if ( checkIndicatorPtr( indicatorFrom, SQL_NULL_DATA, from ) )
+	{
+		if ( indicatorTo )
+			setIndicatorPtr( indicatorTo, SQL_NULL_DATA, to );
+		return SQL_SUCCESS;
+	}
+	if ( pointer )
+	{
+		if ( const char * state = textToFirebirdType( to->conciseType, text, length, pointer ) )
+		{
+			parentStmt->postError( state, "The value can't be converted to this C type" );
+			return SQL_ERROR;
+		}
+	}
+	if ( indicatorTo )
+		setIndicatorPtr( indicatorTo, getFirebirdTypeSize( to->conciseType ), to );
+	return SQL_SUCCESS;
+}
+
+int OdbcConvert::convFirebirdTypeToText(DescRecord * from, DescRecord * to)
+{
+	SQLPOINTER pointer = getAdressBindDataFrom((char*)from->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+
+	if ( checkIndicatorPtr( indicatorFrom, SQL_NULL_DATA, from ) )
+	{
+		if ( indicatorTo )
+			setIndicatorPtr( indicatorTo, SQL_NULL_DATA, to );
+		return SQL_SUCCESS;
+	}
+	if ( !pointer )
+	{
+		parentStmt->postError( "HY009", "Invalid use of null pointer" );
+		return SQL_ERROR;
+	}
+
+	std::string text;
+	if ( const char * state = firebirdTypeToText( from->conciseType, pointer, text ) )
+	{
+		parentStmt->postError( state, "The value of the parameter isn't valid for this C type" );
+		return SQL_ERROR;
+	}
+
+	if ( indicatorTo )
+		setIndicatorPtr( indicatorTo, 0, to );
+	to->allocateLocalDataPtr( (int)text.size() + 1 );
+	memcpy( to->localDataPtr, text.c_str(), text.size() + 1 );
+	to->headSqlVarPtr->setSqlLen( (short)text.size() );
+	to->headSqlVarPtr->setSqlData( to->localDataPtr );
+	return SQL_SUCCESS;
+}
+
 int OdbcConvert::convIntegerParam(DescRecord * from, DescRecord * to)
 {
 	SQLPOINTER pointer = getAdressBindDataFrom((char*)from->dataPtr);
@@ -257,6 +387,9 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 
 	if ( to->isIndicatorSqlDa && !from->isIndicatorSqlDa && isWidenedParam ( from, to ) )
 		return &OdbcConvert::convIntegerParam;
+
+	if ( getFirebirdTypeSize( from->conciseType ) || getFirebirdTypeSize( to->conciseType ) )
+		return getFirebirdTypeFunction( from, to );
 
 	switch(from->conciseType)
 	{
