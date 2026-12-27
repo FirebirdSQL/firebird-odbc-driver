@@ -248,6 +248,7 @@ public:
 	virtual void		connectionToEnvShare() = 0;
 	virtual void		connectionFromEnvShare() = 0;
 	virtual void		resetSession() = 0;
+	virtual void		executeSettings( const char * sql ) = 0;
 	virtual void		resetTransactions( int isolation, int optTpb ) = 0;
 	virtual int			getUseAppOdbcVersion () = 0;
 	virtual void		setUseAppOdbcVersion ( int appOdbcVersion ) = 0;

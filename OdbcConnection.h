@@ -149,6 +149,7 @@ public:
 	JString		jdbcDriver;
 	JString		pageSize;
 	JString		setCompatBindStr;
+	JString		connSettings;		// SQL to execute after connecting
 	bool		enableCompatBind;
 	bool		enableWireCompression;
 	int			optTpb;

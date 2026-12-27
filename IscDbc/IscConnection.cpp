@@ -2390,6 +2390,100 @@ void IscConnection::resetSession()
 	}
 }
 
+// The statements of ConnSettings, separated by semicolons. EXECUTE BLOCK contains semicolons
+// itself, so it takes the rest of the text.
+static std::vector<std::string> splitSettings( const char * sql )
+{
+	std::vector<std::string> statements;
+	const char * p = sql;
+
+	while ( *p )
+	{
+		while ( *p == ';' || isspace( (unsigned char)*p ) )
+			++p;
+
+		const char * start = p;
+		const char * word = p;
+
+		if ( !strncasecmp( word, "EXECUTE", 7 ) && isspace( (unsigned char)word[7] ) )
+		{
+			for ( word += 7; isspace( (unsigned char)*word ); )
+				++word;
+			if ( !strncasecmp( word, "BLOCK", 5 ) && !isalnum( (unsigned char)word[5] ) && word[5] != '_' && word[5] != '$' )
+			{
+				statements.push_back( start );
+				break;
+			}
+		}
+
+		while ( *p && *p != ';' )
+		{
+			const char * end = NULL;
+
+			if ( *p == '\'' || *p == '"' )
+				end = strchr( p + 1, *p );
+			else if ( p[0] == '-' && p[1] == '-' )
+				end = strchr( p, '\n' );
+			else if ( p[0] == '/' && p[1] == '*' )
+			{
+				end = strstr( p + 2, "*/" );
+				if ( end )
+					++end;
+			}
+			else
+				end = p;
+
+			p = end ? end + 1 : p + strlen( p );	// the server reports what is not closed
+		}
+
+		if ( p > start )
+			statements.push_back( std::string( start, p ) );
+	}
+
+	return statements;
+}
+
+void IscConnection::executeSettings( const char * sql )
+{
+	if ( !sql || !*sql )
+		return;
+
+	Uninterruptible protect( this );
+
+	for ( const std::string & statement : splitSettings( sql ) )
+	{
+		ThrowStatusWrapper status( GDS->_status );
+		ITransaction * transaction = NULL;
+
+		try
+		{
+			transaction = attachment->databaseHandle->startTransaction( &status, 0, NULL );
+			ITransaction * after = attachment->databaseHandle->execute( &status, transaction, 0, statement.c_str(),
+																		getDatabaseDialect(), NULL, NULL, NULL, NULL );
+			if ( after != transaction )
+			{
+				transaction = NULL;		// COMMIT or ROLLBACK has ended it
+				throw SQLEXCEPTION( SYNTAX_ERROR, "ConnSettings can't contain statements that end a transaction" );
+			}
+
+			transaction->commit( &status );
+		}
+		catch( const FbException& error )
+		{
+			if ( transaction )
+			{
+				CheckStatusWrapper ignored( GDS->_status );		// error has its own copy
+				transaction->rollback( &ignored );
+			}
+
+			JString text;
+			text.Format( "ConnSettings: %s", (const char*)getIscStatusText( error.getStatus() ) );
+			const ISC_STATUS * vector = error.getStatus()->getErrors();
+			throw SQLEXCEPTION( GDS->getSqlCode( vector ), vector[1], text );
+		}
+	}
+}
+
 JString IscConnection::getDatabaseServerName()
 {
 	if ( attachment->databaseServerName.IsEmpty() )
