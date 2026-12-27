@@ -1752,6 +1752,7 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 		++countFetched;		// SQLGetData begins again
 		break;
 	case SQL_REFRESH:
+		return refreshRows( row, lockType );
 	case SQL_UPDATE:
 	case SQL_DELETE:
 	case SQL_ADD:
@@ -1761,6 +1762,92 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 	}
 
 	return sqlSuccess();
+}
+
+// Writes a row of the rowset, or all of them if row is 0, to the bound columns again. The
+// rows of a static cursor are in memory, and don't show later changes.
+SQLRETURN OdbcStatement::refreshRows( int row, int lockType )
+{
+	ServerCall call( this );	// a blob is read from the server
+
+	if ( lockType == SQL_LOCK_EXCLUSIVE || lockType == SQL_LOCK_UNLOCK )
+		return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
+	if ( lockType != SQL_LOCK_NO_CHANGE )
+		return sqlReturn( SQL_ERROR, "HY092", "Invalid attribute/option identifier" );
+	if ( !resultSet || enFetch == NoneFetch )
+		return sqlReturn( SQL_ERROR, "24000", "Invalid cursor state" );
+	if ( !isFetchStaticCursor )
+		return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented: the cursor is forward-only" );
+	if ( !rowsInRowset )
+		return sqlReturn( SQL_ERROR, "HY109", "Invalid cursor position" );
+	if ( row > rowsInRowset )
+		return sqlReturn( SQL_ERROR, "HY107", "Row value out of range" );
+
+	const int firstRow = resultSet->getPosRowInSet() - ( rowInRowset ? rowInRowset - 1 : 0 );
+	const int current = row ? row : rowInRowset ? rowInRowset : 1;
+	const SQLUSMALLINT *operations = row ? NULL : applicationRowDescriptor->headArrayStatusPtr;
+	SQLLEN *&bindOffsetPtr = applicationRowDescriptor->headBindOffsetPtr;
+	SQLLEN *const savedOffsetPtr = bindOffsetPtr;
+	const SQLLEN bindOffset = savedOffsetPtr ? *savedOffsetPtr : 0;
+	SQLLEN dataOffset = bindOffset;
+	SQLLEN indicatorOffset = bindOffset;
+	SQLRETURN ret = SQL_SUCCESS;
+
+	if ( fetchRetData == SQL_RD_ON )
+	{
+		try
+		{
+			if ( schemaFetchData )
+			{
+				bindOffsetPtr = &dataOffset;
+				convert->setBindOffsetPtrTo( &dataOffset, &dataOffset );
+			}
+			else
+				convert->setBindOffsetPtrTo( &dataOffset, &indicatorOffset );
+
+			for ( int n = row ? row - 1 : 0; n < ( row ? row : rowsInRowset ); ++n )
+			{
+				if ( operations && operations[n] == SQL_ROW_IGNORE )
+					continue;
+
+				resultSet->setCurrentRowInBufferStaticCursor( firstRow + n );
+				resultSet->copyNextSqldaFromBufferStaticCursor();
+				++countFetched;
+				rowNumber = firstRow + n + 1;
+
+				if ( schemaFetchData )
+				{
+					dataOffset = bindOffset + (SQLLEN)applicationRowDescriptor->headBindType * n;
+					returnData();
+				}
+				else
+				{
+					indicatorOffset = bindOffset + (SQLLEN)sizeof(SQLLEN) * n;
+					returnDataFromExtendedFetch( n, bindOffset );
+				}
+			}
+		}
+		catch ( const SQLException &ex )
+		{
+			postError( "HY000", ex );
+			ret = SQL_ERROR;
+		}
+		catch ( const std::exception &ex )
+		{
+			postError( "HY000", ex );
+			ret = SQL_ERROR;
+		}
+
+		bindOffsetPtr = savedOffsetPtr;
+		convert->setBindOffsetPtrTo( bindOffsetPtr, bindOffsetPtr );
+	}
+
+	rowInRowset = current;
+	resultSet->setPosRowInSet( firstRow + current - 1 );
+	rowNumber = firstRow + current;
+	++countFetched;		// SQLGetData begins again
+
+	return ret == SQL_SUCCESS ? (SQLRETURN)sqlSuccess() : ret;
 }
 
 SQLRETURN OdbcStatement::sqlBulkOperations( int operation )
@@ -1925,17 +2012,15 @@ SQLRETURN OdbcStatement::sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN 
         InfoType = SQL_STATIC_CURSOR_ATTRIBUTES2;
         break;
 
+      // A static cursor is used instead of these
       case SQL_SCROLL_KEYSET_DRIVEN:
-        InfoType = SQL_KEYSET_CURSOR_ATTRIBUTES2;
-        break;
-
       case SQL_SCROLL_DYNAMIC:
-        InfoType = SQL_DYNAMIC_CURSOR_ATTRIBUTES2;
+        InfoType = SQL_STATIC_CURSOR_ATTRIBUTES2;
         break;
 
       default:
         if ( crowKeyset > crowRowset )
-            InfoType = SQL_KEYSET_CURSOR_ATTRIBUTES2;
+            InfoType = SQL_STATIC_CURSOR_ATTRIBUTES2;
         else
 			return sqlReturn (SQL_ERROR, "S1107", "Row value out of range");
         break;
@@ -1988,6 +2073,9 @@ SQLRETURN OdbcStatement::sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN 
 		sqlSetStmtAttr(SQL_ATTR_KEYSET_SIZE, (SQLPOINTER)crowKeyset, 0);
 	else
 		sqlSetStmtAttr(SQL_ROWSET_SIZE, (SQLPOINTER)crowRowset, 0);
+
+	if ( crowKeyset > crowRowset || crowKeyset == SQL_SCROLL_KEYSET_DRIVEN || crowKeyset == SQL_SCROLL_DYNAMIC )
+		postError( "01S02", "Option value changed: a static cursor is used" );
 
 	return sqlSuccess();
 }
@@ -4813,21 +4901,14 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 
 		case SQL_ATTR_CURSOR_TYPE:			// SQL_CURSOR_TYPE 6
 			cursorType = (intptr_t) ptr;
-			if ( cursorType == SQL_CURSOR_DYNAMIC )
+			if ( cursorType == SQL_CURSOR_DYNAMIC || cursorType == SQL_CURSOR_KEYSET_DRIVEN )
 			{
-				cursorScrollable = SQL_SCROLLABLE;
-				if(currency != SQL_CONCUR_READ_ONLY)
-					cursorSensitivity = SQL_SENSITIVE;
+				cursorType = SQL_CURSOR_STATIC;
+				postError( "01S02", "Option value changed: a static cursor is used" );
 			}
-			else if ( cursorType == SQL_CURSOR_FORWARD_ONLY )
+			if ( cursorType == SQL_CURSOR_FORWARD_ONLY )
 			{
 				cursorScrollable = SQL_NONSCROLLABLE;
-			}
-			else if ( cursorType == SQL_CURSOR_KEYSET_DRIVEN )
-			{
-				cursorScrollable = SQL_SCROLLABLE;
-				if(currency != SQL_CONCUR_READ_ONLY)
-					cursorSensitivity = SQL_UNSPECIFIED;
 			}
 			else if ( cursorType == SQL_CURSOR_STATIC )
 			{
