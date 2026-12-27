@@ -1288,7 +1288,7 @@ SQLRETURN OdbcStatement::sqlFetch()
 }
 
 #ifdef DEBUG
-char *strDebOrientFetch[]=
+const char *strDebOrientFetch[]=
 {
 	"",
 	"SQL_FETCH_NEXT",
@@ -1691,7 +1691,7 @@ SQLRETURN OdbcStatement::sqlExtendedFetch(int orientation, int offset, SQLULEN *
 }
 
 #ifdef DEBUG
-char *strDebOrientSetPos[]=
+const char *strDebOrientSetPos[]=
 {
 	"SQL_POSITION",
 	"SQL_REFRESH",

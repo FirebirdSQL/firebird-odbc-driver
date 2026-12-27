@@ -413,7 +413,7 @@ BOOL CDsnDialog::OnFindFile()
     OPENFILENAME ofn;
     char strFullPathFileName[256];
     char achPathFileName[256];
-	char * szOpenFilter =	"Firebird Database Files (*.fdb;*.gdb)\0*.fdb;*.gdb\0"
+	const char * szOpenFilter =	"Firebird Database Files (*.fdb;*.gdb)\0*.fdb;*.gdb\0"
 							"All files (*.*)\0*.*\0"
 							"\0";
 
@@ -483,7 +483,7 @@ BOOL CDsnDialog::OnFindFileClient()
     OPENFILENAME ofn;
     char strFullPathFileName[256];
     char achPathFileName[256];
-	char * szOpenFilter =	"Firebird Client Files (*.dll)\0*.dll\0"
+	const char * szOpenFilter =	"Firebird Client Files (*.dll)\0*.dll\0"
 							"All files (*.*)\0*.*\0"
 							"\0";
 

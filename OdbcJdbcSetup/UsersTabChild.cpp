@@ -136,13 +136,13 @@ bool CUsersTabChild::createDialogIndirect( CServiceTabUsers *parentTabCtrl )
 	return true;
 }
 
-void CUsersTabChild::addColumnToListView( HWND hWnd, int i, char *name, int width )
+void CUsersTabChild::addColumnToListView( HWND hWnd, int i, const char *name, int width )
 {
     LV_COLUMN col;
 
     col.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT;
     col.fmt  = LVCFMT_LEFT;
-    col.pszText = name;
+    col.pszText = (LPSTR)name;	// it is only read
     col.cchTextMax = 0;
     col.cx = width;
     col.iSubItem = 0;

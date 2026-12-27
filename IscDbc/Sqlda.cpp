@@ -1350,7 +1350,7 @@ char * Sqlda::getText (int index, int &len)
 	if( isNull ( index) )
 	{
 		len = 0;
-		return "";
+		return const_cast<char*>( "" );
 	}
 	len = Var(index)->sqllen;
 	return Var(index)->sqldata;
@@ -1362,7 +1362,7 @@ char * Sqlda::getVarying (int index, int &len)
 	if( isNull ( index) )
 	{
 		len = 0;
-		return "";
+		return const_cast<char*>( "" );
 	}
 	auto * buf = Var(index)->sqldata;
 	len = *(short*)buf;
