@@ -82,6 +82,14 @@ static WideInput inputOf( SQLHSTMT hStmt, const SQLWCHAR *wide, SQLINTEGER lengt
 	return WideInput( GETCONNECT_STMT( hStmt ), wide, length );
 }
 
+// The same for a connection
+static WideInput inputOfConnection( SQLHDBC hDbc, const SQLWCHAR *wide, SQLINTEGER length )
+{
+	if ( !hDbc || ((OdbcConnection*)hDbc)->isBusy() )
+		return WideInput( NULL, NULL, 0 );
+	return WideInput( (OdbcConnection*)hDbc, wide, length );
+}
+
 // Text for the application. The function writes it to this buffer, and finish(), or the
 // destructor, converts it. The buffer has more room than the application's, as a character
 // can need more bytes, and as the length of the whole text is wanted.
@@ -247,14 +255,17 @@ SQLRETURN SQL_API SQLConnectW( SQLHDBC hDbc,
 						      SQLWCHAR *authentication, SQLSMALLINT nameLength3 )
 {
 	TRACE ("SQLConnectW");
-	GUARD_HDBC( hDbc );
 
-	WideInput ServerName( (OdbcConnection*)hDbc, serverName, nameLength1 );
-	WideInput UserName( (OdbcConnection*)hDbc, userName, nameLength2 );
-	WideInput Authentication( (OdbcConnection*)hDbc, authentication, nameLength3 );
+	WideInput ServerName = inputOfConnection( hDbc, serverName, nameLength1 );
+	WideInput UserName = inputOfConnection( hDbc, userName, nameLength2 );
+	WideInput Authentication = inputOfConnection( hDbc, authentication, nameLength3 );
 
-	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlConnect( ServerName, ServerName.getLength(), UserName,
+	SQLRETURN ret = runConnection( hDbc, SQL_API_SQLCONNECT, true, [=]() mutable
+	{
+		LOCK_HDBC( hDbc );
+		return ((OdbcConnection*) hDbc)->sqlConnect( ServerName, ServerName.getLength(), UserName,
 												UserName.getLength(), Authentication, Authentication.getLength() );
+	} );
 	LOG_PRINT(( logFile, 
 				"SQLConnectW           : Line %d\n"
 				"   +status            : %d\n"
@@ -430,27 +441,31 @@ SQLRETURN SQL_API SQLDriverConnectW( SQLHDBC hDbc, SQLHWND hWnd, SQLWCHAR *szCon
 									SQLUSMALLINT fDriverCompletion )
 {
 	TRACE ("SQLDriverConnectW");
-	GUARD_HDBC( hDbc );
 
-	WideInput ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, cbConnStrIn );
-	// The connection string goes back the way it came: its character set is only
-	// that of the connection once there is one
-	WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
+	WideInput ConnStrIn = inputOfConnection( hDbc, szConnStrIn, cbConnStrIn );
 
-	SQLRETURN ret = ConnStrOut.finish( ((OdbcConnection*) hDbc)->sqlDriverConnect( hWnd, ConnStrIn, ConnStrIn.getLength(),
+	// A dialog belongs into the thread of the program
+	SQLRETURN ret = runConnection( hDbc, SQL_API_SQLDRIVERCONNECT, fDriverCompletion == SQL_DRIVER_NOPROMPT, [=]() mutable
+	{
+		LOCK_HDBC( hDbc );
+		// The connection string goes back the way it came: its character set is only
+		// that of the connection once there is one
+		WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
+		return ConnStrOut.finish( ((OdbcConnection*) hDbc)->sqlDriverConnect( hWnd, ConnStrIn, ConnStrIn.getLength(),
 													ConnStrOut, ConnStrOut.getLength(), pcbConnStrOut,
 													fDriverCompletion ), (OdbcConnection*) hDbc );
+	} );
 	LOG_PRINT(( logFile, 
 				"SQLDriverConnectW     : Line %d\n"
 				"   +status            : %d\n"
 				"   +hDbc              : %p\n"
 				"   +szConnStrIn       : %s\n"
-				"   +szConnStrOut      : %s\n\n",
+				"   +szConnStrOut      : %S\n\n",
 					__LINE__,
 					ret,
 					hDbc,
 					szConnStrIn ? (char*)(SQLCHAR*)ConnStrIn : "",
-					(SQLCHAR*)ConnStrOut ? (char*)(SQLCHAR*)ConnStrOut : "" ));
+					szConnStrOut ? (wchar_t*)szConnStrOut : L"" ));
 
 	return ret;
 }
@@ -671,20 +686,24 @@ SQLRETURN SQL_API SQLBrowseConnectW( SQLHDBC hDbc,
 									SQLSMALLINT *pcbConnStrOut )
 {
 	TRACE ("SQLBrowseConnectW");
-	GUARD_HDBC( hDbc );
 
-	WideInput ConnStrIn( (OdbcConnection*)hDbc, szConnStrIn, cbConnStrIn );
-	WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
+	WideInput ConnStrIn = inputOfConnection( hDbc, szConnStrIn, cbConnStrIn );
 
-	SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlBrowseConnect( ConnStrIn, ConnStrIn.getLength(),
+	return runConnection( hDbc, SQL_API_SQLBROWSECONNECT, true, [=]() mutable
+	{
+		LOCK_HDBC( hDbc );
+		WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, cbConnStrOutMax, szConnStrOut, pcbConnStrOut, false );
+
+		SQLRETURN ret = ((OdbcConnection*) hDbc)->sqlBrowseConnect( ConnStrIn, ConnStrIn.getLength(),
 													  ConnStrOut, ConnStrOut.getLength(),
 													  pcbConnStrOut );
-	if ( ret == SQL_NEED_DATA )		// the string says what is missing
-	{
-		ConnStrOut.finish( SQL_SUCCESS, NULL );
-		return ret;
-	}
-	return ConnStrOut.finish( ret, (OdbcConnection*) hDbc );
+		if ( ret == SQL_NEED_DATA )		// the string says what is missing
+		{
+			ConnStrOut.finish( SQL_SUCCESS, NULL );
+			return ret;
+		}
+		return ConnStrOut.finish( ret, (OdbcConnection*) hDbc );
+	} );
 }
 
 ///// SQLDataSourcesW /////

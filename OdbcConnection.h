@@ -78,9 +78,11 @@ public:
 	SQLRETURN sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMALLINT maxLength, SQLSMALLINT * actualLength );
 	SQLRETURN sqlDisconnect();
 
-	// While a statement executes asynchronously, most functions of the connection are refused
-	bool isBusy() const { return asyncCalls > 0; }
-	SQLRETURN refuseBusy() { return busy.refuse(); }
+	// While a statement or the connection itself executes asynchronously, most functions of
+	// the connection are refused
+	bool isBusy() const { return asyncCalls > 0 || asyncCall.isPending(); }
+	SQLRETURN refuseBusy() { return asyncCall.busy.refuse(); }
+	SQLRETURN cancelledCall( SQLUSMALLINT functionId, bool connecting );
 	SQLRETURN sqlGetFunctions (SQLUSMALLINT functionId, SQLUSMALLINT *supportedPtr);
 	JString readAttribute (const char *attribute);
 	JString readAttributeFileDSN (const char * attribute);
@@ -133,7 +135,8 @@ public:
 	std::atomic<int>	requestTimeout;	// SQL_ATTR_CONNECTION_TIMEOUT, for each call of a statement
 	std::atomic<int>	asyncCalls;		// of its statements, not finished
 	bool		asyncEnabled;			// SQL_ATTR_ASYNC_ENABLE for new statements
-	BusyHandle	busy;
+	const bool	fullAsync;				// see managerSupportsAsync()
+	AsyncCall	asyncCall;				// connecting, disconnecting and ending transactions
 	JString		dsn;
 	JString		description;
 	JString		filedsn;

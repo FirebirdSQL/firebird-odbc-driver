@@ -50,6 +50,9 @@ void trace (const char *msg);
 // A handle with an asynchronous call that isn't finished
 #define REFUSE_BUSY(arg)		if ( ((arg))->isBusy() ) return ((arg))->refuseBusy()
 
+// A connection that commits or disconnects at the moment
+#define REFUSE_CONNECTION_BUSY(arg)	if ( ((arg))->isConnectionBusy() ) return ((arg))->refuseBusy()
+
 // LOCK_... only lock. GUARD_... return from the function if the handle is null or busy
 // with an asynchronous call, and then lock.
 
@@ -86,12 +89,16 @@ void trace (const char *msg);
 #endif
 
 #define GUARD_ENV(arg)			CHECK_HANDLE(arg); LOCK_ENV(arg)
-#define GUARD_HSTMT(arg)		CHECK_HANDLE(arg); REFUSE_BUSY((OdbcStatement*)arg); LOCK_HSTMT(arg)
+#define GUARD_HSTMT(arg)		CHECK_HANDLE(arg); REFUSE_BUSY((OdbcStatement*)arg);		\
+								REFUSE_CONNECTION_BUSY((OdbcStatement*)arg); LOCK_HSTMT(arg)
 #define GUARD_HDBC(arg)			CHECK_HANDLE(arg); REFUSE_BUSY((OdbcConnection*)arg); LOCK_HDBC(arg)
 #define GUARD_HDESC(arg)		CHECK_HANDLE(arg); LOCK_HDESC(arg)
 
-// Allowed also while an asynchronous call is executing
-#define GUARD_HDBC_ALWAYS(arg)	CHECK_HANDLE(arg); LOCK_HDBC(arg)
+// Allowed also while a statement of the connection is executing asynchronously
+#define GUARD_HDBC_ALWAYS(arg)	CHECK_HANDLE(arg);													\
+								if ( ((OdbcConnection*)arg)->asyncCall.isPending() )				\
+									return ((OdbcConnection*)arg)->refuseBusy();					\
+								LOCK_HDBC(arg)
 
 namespace OdbcJdbcLibrary {
 
@@ -112,6 +119,8 @@ SQLRETURN runStatement( SQLHSTMT hStmt, SQLUSMALLINT functionId, F work )
 	if ( statement->isBusy() )
 		return statement->pollAsyncCall( functionId );
 
+	REFUSE_CONNECTION_BUSY( statement );
+
 	if ( statement->canExecuteAsync( functionId ) )
 		return statement->startAsyncCall( functionId, [=]() mutable
 		{
@@ -126,15 +135,53 @@ SQLRETURN runStatement( SQLHSTMT hStmt, SQLUSMALLINT functionId, F work )
 	return work();
 }
 
+// The same for the text of a connection
+inline bool copiesConnectText( SQLHDBC hDbc )
+{
+	OdbcConnection *connection = (OdbcConnection*)hDbc;
+	return connection && connection->asyncCall.enabled && !connection->isBusy();
+}
+
+// Does the work of a function of a connection that can execute asynchronously. The work locks
+// what it needs. canWait: false if this call must be done at once.
+template <typename F>
+SQLRETURN runConnection( SQLHDBC hDbc, SQLUSMALLINT functionId, bool canWait, F work )
+{
+	CHECK_HANDLE( hDbc );
+	OdbcConnection *connection = (OdbcConnection*)hDbc;
+
+	if ( connection->asyncCall.isPending() )
+		return connection->asyncCall.poll( functionId );
+	REFUSE_BUSY( connection );
+
+	if ( !connection->asyncCall.enabled || !canWait )
+		return work();
+
+	const bool connecting = functionId != SQL_API_SQLDISCONNECT && functionId != SQL_API_SQLENDTRAN;
+	if ( connecting && isImpersonating() )
+		return work();
+
+	return connection->asyncCall.start( functionId, [=]() mutable
+	{
+		if ( connection->asyncCall.isCancelled() )
+			return connection->cancelledCall( functionId, false );
+		const SQLRETURN ret = work();
+		if ( connecting && connection->asyncCall.isCancelled() && SQL_SUCCEEDED( ret ) )
+			return connection->cancelledCall( functionId, true );
+		return ret;
+	} );
+}
+
 // Diagnostics of a handle. Those of a busy one belong to the thread that uses it.
 template <typename F>
 SQLRETURN readDiagnostics( SQLSMALLINT handleType, SQLHANDLE handle, F function )
 {
 	CHECK_HANDLE( handle );
-	if ( handleType == SQL_HANDLE_STMT && ((OdbcStatement*)handle)->isBusy() )
+	if ( handleType == SQL_HANDLE_STMT
+		&& ( ((OdbcStatement*)handle)->isBusy() || ((OdbcStatement*)handle)->isConnectionBusy() ) )
 		return ((OdbcStatement*)handle)->asyncCall.busy.read( function );
 	if ( handleType == SQL_HANDLE_DBC && ((OdbcConnection*)handle)->isBusy() )
-		return ((OdbcConnection*)handle)->busy.read( function );
+		return ((OdbcConnection*)handle)->asyncCall.busy.read( function );
 
 	LOCK_HTYPE( handle, handleType );
 	return function( (OdbcObject*)handle );

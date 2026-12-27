@@ -123,6 +123,8 @@ SQLRETURN OdbcEnv::sqlEndTran(int operation)
 	for (OdbcConnection *connection = connections; connection; connection = (OdbcConnection*) connection->next)
 		if ( connection->isBusy() )
 			return sqlReturn( SQL_ERROR, "HY010", "Function sequence error: an asynchronous call is still executing" );
+		else if ( connection->asyncCall.enabled )
+			return sqlReturn( SQL_ERROR, "HY115", "SQLEndTran is not allowed for an environment that contains a connection with asynchronous function execution enabled" );
 
 	if ( !envShare || !envShare->getCountConnection() )
 		for (OdbcConnection *connection = connections; connection;

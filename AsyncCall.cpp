@@ -1,10 +1,38 @@
-// A call that a statement makes in a thread of its own (SQL_ATTR_ASYNC_ENABLE)
+// A call that a statement or a connection makes in a thread of its own
 
+#ifdef _WINDOWS
+#include <windows.h>
+#endif
+#include <stdlib.h>
 #include <string.h>
 #include <system_error>
 #include "AsyncCall.h"
 
 namespace OdbcJdbcLibrary {
+
+bool managerSupportsAsync()
+{
+#ifdef _WINDOWS
+	return true;
+#else
+	return getenv( "FIREBIRD_ODBC_ASYNC_TEST" ) != NULL;
+#endif
+}
+
+bool isImpersonating()
+{
+#ifdef _WINDOWS
+	HANDLE token = NULL;
+	if ( OpenThreadToken( GetCurrentThread(), TOKEN_QUERY, TRUE, &token ) )
+	{
+		CloseHandle( token );
+		return true;
+	}
+	return GetLastError() != ERROR_NO_TOKEN;
+#else
+	return false;
+#endif
+}
 
 SQLRETURN BusyHandle::refuse()
 {

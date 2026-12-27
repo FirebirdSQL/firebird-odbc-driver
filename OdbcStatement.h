@@ -111,6 +111,7 @@ public:
 
 	bool isBusy() const { return asyncCall.isPending(); }
 	SQLRETURN refuseBusy() { return asyncCall.busy.refuse(); }
+	bool isConnectionBusy();	// with a call of its own, such as SQLEndTran
 	SQLRETURN startAsyncCall( SQLUSMALLINT functionId, std::function<SQLRETURN()> work );
 	SQLRETURN pollAsyncCall( SQLUSMALLINT functionId );
 	SQLRETURN cancelledBeforeStart( SQLUSMALLINT functionId );
