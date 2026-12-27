@@ -324,7 +324,7 @@ public:
 	virtual ResultSet* getTables (const char *catalog, const char *schemaPattern, const char *tableNamePattern, int typeCount, const char **types) = 0;
 	virtual ResultSet* getTableTypes() = 0;
 	virtual const char* getTimeDateFunctions() = 0;
-	virtual ResultSet* getTypeInfo(int dataType) = 0;
+	virtual ResultSet* getTypeInfo(int dataType, bool firebirdTypes) = 0;
 	virtual const char* getURL() = 0;
 	virtual const char* getUserName() = 0;
 	virtual ResultSet* getVersionColumns(const char* catalog, const char* schema, const char* table) = 0;

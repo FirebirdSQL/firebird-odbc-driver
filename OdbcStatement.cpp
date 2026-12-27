@@ -4394,7 +4394,9 @@ SQLRETURN OdbcStatement::sqlGetTypeInfo(int dataType)
 	try
 	{
 		DatabaseMetaData *metaData = connection->getMetaData();
-		setResultSet (metaData->getTypeInfo (dataType), false);
+		// Programs of ODBC 3.8 can handle types that ODBC doesn't have. Others might take the last
+		// name of a type instead of the first, and create INT128 columns for text.
+		setResultSet (metaData->getTypeInfo (dataType, connection->env->odbcVersion == 380), false);
 	}
 	catch (const SQLException &ex)
 	{
