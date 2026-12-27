@@ -1,16 +1,20 @@
-// tests/test_async_connection.cpp — connections that work asynchronously, with polling (#380)
+// tests/test_async_connection.cpp — connections that work asynchronously, and notifications (#380)
 //
 // unixODBC can't do this, so most tests call the driver directly.
 
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(_WIN32) && __has_include(<sqlspi.h>)
+#include <sqlspi.h>
+#endif
 
 #ifndef SQL_OV_ODBC3_80
 #define SQL_OV_ODBC3_80 380UL
@@ -29,6 +33,14 @@
 #define SQL_ATTR_ASYNC_DBC_EVENT 119
 #endif
 
+#ifdef SQL_ATTR_ASYNC_DBC_NOTIFICATION_CALLBACK
+static_assert(SQL_ATTR_ASYNC_DBC_NOTIFICATION_CALLBACK == 120 && SQL_ATTR_ASYNC_DBC_NOTIFICATION_CONTEXT == 121, "");
+static_assert(SQL_ATTR_ASYNC_STMT_NOTIFICATION_CALLBACK == 30 && SQL_ATTR_ASYNC_STMT_NOTIFICATION_CONTEXT == 31, "");
+#endif
+#ifndef SQL_ASYNC_NOTIFICATION
+#define SQL_ASYNC_NOTIFICATION 10025
+#endif
+
 using Clock = std::chrono::steady_clock;
 
 // The functions of the driver itself
@@ -38,6 +50,10 @@ struct Driver {
     DRIVER_FUNCTION(SQLFreeHandle);
     DRIVER_FUNCTION(SQLSetEnvAttr);
     DRIVER_FUNCTION(SQLSetConnectAttr);
+    DRIVER_FUNCTION(SQLSetStmtAttr);
+    DRIVER_FUNCTION(SQLPrepare);
+    DRIVER_FUNCTION(SQLExecute);
+    DRIVER_FUNCTION(SQLTables);
     DRIVER_FUNCTION(SQLGetConnectAttr);
     DRIVER_FUNCTION(SQLGetInfo);
     DRIVER_FUNCTION(SQLConnect);
@@ -64,7 +80,7 @@ struct Driver {
         LOAD(SQLAllocHandle); LOAD(SQLFreeHandle); LOAD(SQLSetEnvAttr); LOAD(SQLSetConnectAttr);
         LOAD(SQLGetConnectAttr); LOAD(SQLGetInfo); LOAD(SQLConnect); LOAD(SQLDriverConnect); LOAD(SQLDriverConnectW);
         LOAD(SQLBrowseConnect); LOAD(SQLDisconnect); LOAD(SQLEndTran); LOAD(SQLExecDirect); LOAD(SQLFetch);
-        LOAD(SQLGetData); LOAD(SQLFreeStmt); LOAD(SQLGetDiagRec); LOAD(SQLCancelHandle);
+        LOAD(SQLGetData); LOAD(SQLFreeStmt); LOAD(SQLSetStmtAttr); LOAD(SQLPrepare); LOAD(SQLExecute); LOAD(SQLTables); LOAD(SQLGetDiagRec); LOAD(SQLCancelHandle);
 #undef LOAD
         return all;
     }
@@ -428,6 +444,202 @@ TEST_F(AsyncConnectionTest, CancelAtAnyMoment) {
     EXPECT_EQ(Rows(), "36");
 }
 
+// ===== Notifications =====
+
+// What the driver manager does: it calls the function again only after a notification
+struct Notified {
+    std::atomic<int> calls{0};
+    std::atomic<int> notLast{0};
+    std::thread::id thread;
+    int stillExecuting = 0;
+
+    static SQLRETURN SQL_API Callback(SQLPOINTER context, int last) {
+        Notified* self = (Notified*)context;
+        self->thread = std::this_thread::get_id();
+        if (!last) ++self->notLast;
+        ++self->calls;
+        return SQL_SUCCESS;
+    }
+
+    template <typename F>
+    SQLRETURN Run(F function) {
+        const int before = calls;
+        SQLRETURN ret = function();
+        if (ret != SQL_STILL_EXECUTING) {
+            EXPECT_EQ(calls, before) << "a notification that nobody waits for";
+            return ret;
+        }
+        ++stillExecuting;
+        const auto end = Clock::now() + std::chrono::seconds(60);
+        while (calls == before && Clock::now() < end) std::this_thread::sleep_for(std::chrono::microseconds(100));
+        EXPECT_EQ(calls, before + 1);
+        ret = function();
+        EXPECT_NE(ret, SQL_STILL_EXECUTING) << "it must be done after the notification";
+        return ret;
+    }
+};
+
+class NotificationTest : public AsyncConnectionTest {
+public:
+    Notified notified;      // outlives the statement
+
+    void SetUp() override {
+        AsyncConnectionTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        ASSERT_EQ(driver.SQLSetConnectAttr(dbc, 120, (SQLPOINTER)&Notified::Callback, SQL_IS_POINTER), SQL_SUCCESS) << Error(dbc);
+        ASSERT_EQ(driver.SQLSetConnectAttr(dbc, 121, &notified, SQL_IS_POINTER), SQL_SUCCESS) << Error(dbc);
+    }
+    void TearDown() override {
+        if (dbc) driver.SQLSetConnectAttr(dbc, 120, NULL, SQL_IS_POINTER);
+        AsyncConnectionTest::TearDown();
+    }
+
+    SQLRETURN ConnectNotified() { return notified.Run([&] { return StartConnect(dbc); }); }
+
+    SQLHSTMT NewStatement(Notified& target) {
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        EXPECT_EQ(driver.SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt), SQL_SUCCESS) << Error(dbc);
+        EXPECT_EQ(driver.SQLSetStmtAttr(stmt, SQL_ATTR_ASYNC_ENABLE, (SQLPOINTER)SQL_ASYNC_ENABLE_ON, 0), SQL_SUCCESS);
+        EXPECT_EQ(driver.SQLSetStmtAttr(stmt, 30, (SQLPOINTER)&Notified::Callback, SQL_IS_POINTER), SQL_SUCCESS);
+        EXPECT_EQ(driver.SQLSetStmtAttr(stmt, 31, &target, SQL_IS_POINTER), SQL_SUCCESS);
+        return stmt;
+    }
+    static std::string Slow(const std::string& returns, const std::string& end) {
+        return "EXECUTE BLOCK " + returns + " AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
+               "WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < 100) DO BEGIN END " + end + " END";
+    }
+};
+
+TEST_F(NotificationTest, Reported) {
+    SQLUINTEGER value = 99;
+    ASSERT_EQ(driver.SQLGetInfo(dbc, SQL_ASYNC_NOTIFICATION, &value, sizeof(value), nullptr), SQL_SUCCESS) << Error(dbc);
+    EXPECT_EQ(value, 1u);
+}
+
+#ifndef _WIN32
+TEST_F(NotificationTest, RefusedWithUnixOdbc) {
+    SetTestVariable(false);
+    SQLHDBC other = NewConnection(false);
+    EXPECT_EQ(driver.SQLSetConnectAttr(other, 120, (SQLPOINTER)&Notified::Callback, SQL_IS_POINTER), SQL_ERROR);
+    SQLUINTEGER value = 99;
+    EXPECT_EQ(driver.SQLGetInfo(other, SQL_ASYNC_NOTIFICATION, &value, sizeof(value), nullptr), SQL_SUCCESS);
+    EXPECT_EQ(value, 0u);
+    EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_DBC, other), SQL_SUCCESS);
+    EXPECT_EQ(SQLSetStmtAttr(hStmt, 30, (SQLPOINTER)&Notified::Callback, SQL_IS_POINTER), SQL_SUCCESS) << "this connection is older";
+    ReallocStmt();
+}
+#endif
+
+TEST_F(NotificationTest, Connection) {
+    ASSERT_NO_FATAL_FAILURE(SlowTrigger("CONNECT"));
+    ASSERT_NO_FATAL_FAILURE(SlowTrigger("DISCONNECT"));
+    ASSERT_NO_FATAL_FAILURE(SlowTrigger("TRANSACTION COMMIT"));
+    ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
+    EXPECT_EQ(notified.stillExecuting, 1);
+    EXPECT_NE(notified.thread, std::this_thread::get_id());
+    ASSERT_EQ(ManualCommit(dbc), SQL_SUCCESS);
+    EXPECT_EQ(Run(dbc, "SELECT 1 FROM RDB$DATABASE"), "1");
+    EXPECT_EQ(notified.Run([&] { return driver.SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT); }), SQL_SUCCESS) << Error(dbc);
+    EXPECT_EQ(notified.Run([&] { return driver.SQLDisconnect(dbc); }), SQL_SUCCESS) << Error(dbc);
+    EXPECT_EQ(notified.stillExecuting, 3);
+    EXPECT_EQ(notified.calls, 3);
+    EXPECT_EQ(notified.notLast, 0);
+}
+
+TEST_F(NotificationTest, StatementFunctions) {
+    ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
+    Notified target;
+    SQLHSTMT stmt = NewStatement(target);
+    auto error = [&] { return Error(stmt, SQL_HANDLE_STMT); };
+
+    std::string sql = Slow("", "");
+    EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS) << error();
+    EXPECT_EQ(target.stillExecuting, 1);
+
+    // The row takes time, in SQLExecute or in SQLFetch
+    sql = Slow("RETURNS (N INTEGER)", "N = 5; SUSPEND;");
+    ASSERT_EQ(target.Run([&] { return driver.SQLPrepare(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS) << error();
+    ASSERT_EQ(target.Run([&] { return driver.SQLExecute(stmt); }), SQL_SUCCESS) << error();
+    ASSERT_EQ(target.Run([&] { return driver.SQLFetch(stmt); }), SQL_SUCCESS) << error();
+    SQLINTEGER value = 0;
+    ASSERT_EQ(target.Run([&] { return driver.SQLGetData(stmt, 1, SQL_C_SLONG, &value, 0, nullptr); }), SQL_SUCCESS) << error();
+    EXPECT_EQ(value, 5);
+    EXPECT_EQ(target.Run([&] { return driver.SQLFetch(stmt); }), SQL_NO_DATA) << error();
+    EXPECT_EQ(driver.SQLFreeStmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+    EXPECT_GE(target.stillExecuting, 2);
+
+    // Errors and catalogs
+    EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)"NONSENSE", SQL_NTS); }), SQL_ERROR);
+    EXPECT_EQ(State(stmt, SQL_HANDLE_STMT), "42000");
+    EXPECT_EQ(target.Run([&] { return driver.SQLTables(stmt, NULL, 0, NULL, 0, (SQLCHAR*)"RDB$DATABASE", SQL_NTS, NULL, 0); }),
+              SQL_SUCCESS) << error();
+    EXPECT_EQ(target.Run([&] { return driver.SQLFetch(stmt); }), SQL_SUCCESS) << error();
+    EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    EXPECT_EQ(target.calls, target.stillExecuting);
+}
+
+TEST_F(NotificationTest, CancelNotifiesToo) {
+    ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
+    Notified target;
+    SQLHSTMT stmt = NewStatement(target);
+    const char* endless = "EXECUTE BLOCK AS DECLARE I BIGINT = 0; BEGIN WHILE (1 = 1) DO I = I + 1; END";
+    std::thread canceller([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        driver.SQLCancelHandle(SQL_HANDLE_STMT, stmt);
+    });
+    EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)endless, SQL_NTS); }), SQL_ERROR);
+    canceller.join();
+    EXPECT_EQ(State(stmt, SQL_HANDLE_STMT), "HY008");
+    EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    EXPECT_EQ(target.calls, 1);
+}
+
+TEST_F(NotificationTest, WithoutACallbackNobodyIsNotified) {
+    ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
+    Notified target;
+    SQLHSTMT stmt = NewStatement(target);
+    ASSERT_EQ(driver.SQLSetStmtAttr(stmt, 30, NULL, SQL_IS_POINTER), SQL_SUCCESS);
+    const std::string sql = Slow("", "");
+    int polls = 0;
+    EXPECT_EQ(Poll([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }, &polls), SQL_SUCCESS);
+    EXPECT_GT(polls, 0);
+    EXPECT_EQ(target.calls, 0);
+    EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+}
+
+// Calls that take about as long as the driver waits before it returns SQL_STILL_EXECUTING
+TEST_F(NotificationTest, NoneIsLostOrTooMany) {
+    ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
+    std::vector<Notified> targets(3);
+    std::vector<std::thread> threads;
+    std::vector<SQLHDBC> handles;
+    for (Notified& target : targets) {
+        SQLHDBC handle = NewConnection();
+        ASSERT_TRUE(SQL_SUCCEEDED(Connect(handle))) << Error(handle);
+        handles.push_back(handle);
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        ASSERT_EQ(driver.SQLAllocHandle(SQL_HANDLE_STMT, handle, &stmt), SQL_SUCCESS);
+        ASSERT_EQ(driver.SQLSetStmtAttr(stmt, SQL_ATTR_ASYNC_ENABLE, (SQLPOINTER)SQL_ASYNC_ENABLE_ON, 0), SQL_SUCCESS);
+        ASSERT_EQ(driver.SQLSetStmtAttr(stmt, 30, (SQLPOINTER)&Notified::Callback, SQL_IS_POINTER), SQL_SUCCESS);
+        ASSERT_EQ(driver.SQLSetStmtAttr(stmt, 31, &target, SQL_IS_POINTER), SQL_SUCCESS);
+        threads.emplace_back([&target, stmt, this] {
+            for (int n = 0; n < 150; ++n) {
+                const std::string sql = "EXECUTE BLOCK AS DECLARE I INTEGER = 0; BEGIN WHILE (I < " +
+                                        std::to_string(n * 97 % 9000) + ") DO I = I + 1; END";
+                EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS)
+                    << Error(stmt, SQL_HANDLE_STMT);
+            }
+            EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    for (Notified& target : targets) EXPECT_EQ(target.calls, target.stillExecuting);
+    for (SQLHDBC handle : handles) {
+        EXPECT_EQ(Poll([&] { return driver.SQLDisconnect(handle); }), SQL_SUCCESS) << Error(handle);
+        EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_DBC, handle), SQL_SUCCESS);
+    }
+}
+
 #ifdef _WIN32
 // ===== With the driver manager of Windows =====
 
@@ -456,5 +668,58 @@ TEST_F(AsyncConnectionTest, WindowsDriverManager) {
     EXPECT_EQ(Poll([&] { return SQLDisconnect(connection); }), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_DBC, connection);
     EXPECT_EQ(SQLFreeHandle(SQL_HANDLE_DBC, connection), SQL_SUCCESS);
     EXPECT_EQ(SQLFreeHandle(SQL_HANDLE_ENV, environment), SQL_SUCCESS);
+}
+
+// Events, which the driver manager sets when the driver notifies it
+TEST_F(AsyncConnectionTest, WindowsEvents) {
+    ASSERT_NO_FATAL_FAILURE(SlowTrigger("CONNECT"));
+    HANDLE connected = CreateEventA(NULL, FALSE, FALSE, NULL), executed = CreateEventA(NULL, FALSE, FALSE, NULL);
+    SQLHENV environment = SQL_NULL_HENV;
+    SQLHDBC connection = SQL_NULL_HDBC;
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &environment), SQL_SUCCESS);
+    ASSERT_EQ(SQLSetEnvAttr(environment, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3_80, 0), SQL_SUCCESS);
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_DBC, environment, &connection), SQL_SUCCESS);
+    auto complete = [](SQLSMALLINT type, SQLHANDLE handle, HANDLE event, SQLRETURN ret) {
+        if (ret != SQL_STILL_EXECUTING) return ret;
+        EXPECT_EQ(WaitForSingleObject(event, 60000), (DWORD)WAIT_OBJECT_0) << "no notification";
+        RETCODE result = SQL_ERROR;
+        EXPECT_EQ(SQLCompleteAsync(type, handle, &result), SQL_SUCCESS) << GetOdbcError(type, handle);
+        return (SQLRETURN)result;
+    };
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(connection, SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE,
+                                                (SQLPOINTER)SQL_ASYNC_DBC_ENABLE_ON, SQL_IS_UINTEGER)))
+        << GetOdbcError(SQL_HANDLE_DBC, connection);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(connection, SQL_ATTR_ASYNC_DBC_EVENT, connected, SQL_IS_POINTER)))
+        << GetOdbcError(SQL_HANDLE_DBC, connection);
+    const std::string text = GetConnectionString();
+    SQLRETURN ret = SQLDriverConnect(connection, NULL, (SQLCHAR*)text.c_str(), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(ret, SQL_STILL_EXECUTING) << GetOdbcError(SQL_HANDLE_DBC, connection);
+    ASSERT_TRUE(SQL_SUCCEEDED(complete(SQL_HANDLE_DBC, connection, connected, ret))) << GetOdbcError(SQL_HANDLE_DBC, connection);
+
+    SQLHSTMT stmt = SQL_NULL_HSTMT;
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_STMT, connection, &stmt), SQL_SUCCESS);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(stmt, SQL_ATTR_ASYNC_ENABLE, (SQLPOINTER)SQL_ASYNC_ENABLE_ON, SQL_IS_UINTEGER)))
+        << GetOdbcError(SQL_HANDLE_STMT, stmt);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(stmt, SQL_ATTR_ASYNC_STMT_EVENT, executed, SQL_IS_POINTER)))
+        << GetOdbcError(SQL_HANDLE_STMT, stmt);
+    const std::string slow =
+        "EXECUTE BLOCK RETURNS (N INTEGER) AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
+        "WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < 200) DO BEGIN END N = 5; SUSPEND; END";
+    ASSERT_TRUE(SQL_SUCCEEDED(complete(SQL_HANDLE_STMT, stmt, executed, SQLExecDirect(stmt, (SQLCHAR*)slow.c_str(), SQL_NTS))))
+        << GetOdbcError(SQL_HANDLE_STMT, stmt);
+    ASSERT_TRUE(SQL_SUCCEEDED(complete(SQL_HANDLE_STMT, stmt, executed, SQLFetch(stmt)))) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+    SQLINTEGER value = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(complete(SQL_HANDLE_STMT, stmt, executed, SQLGetData(stmt, 1, SQL_C_SLONG, &value, 0, NULL))));
+    EXPECT_EQ(value, 5);
+    EXPECT_EQ(complete(SQL_HANDLE_STMT, stmt, executed, SQLFetch(stmt)), SQL_NO_DATA) << GetOdbcError(SQL_HANDLE_STMT, stmt);
+    EXPECT_EQ(SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    EXPECT_EQ(complete(SQL_HANDLE_DBC, connection, connected, SQLEndTran(SQL_HANDLE_DBC, connection, SQL_COMMIT)), SQL_SUCCESS)
+        << GetOdbcError(SQL_HANDLE_DBC, connection);
+    EXPECT_EQ(complete(SQL_HANDLE_DBC, connection, connected, SQLDisconnect(connection)), SQL_SUCCESS)
+        << GetOdbcError(SQL_HANDLE_DBC, connection);
+    EXPECT_EQ(SQLFreeHandle(SQL_HANDLE_DBC, connection), SQL_SUCCESS);
+    EXPECT_EQ(SQLFreeHandle(SQL_HANDLE_ENV, environment), SQL_SUCCESS);
+    CloseHandle(connected);
+    CloseHandle(executed);
 }
 #endif
