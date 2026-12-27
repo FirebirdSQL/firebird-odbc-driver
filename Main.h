@@ -39,28 +39,37 @@ void trace (const char *msg);
 #endif
 #endif
 
+#include "OdbcConnection.h"
+#include "OdbcStatement.h"
+#include "OdbcDesc.h"
+#include "OdbcEnv.h"
+
 // A driver manager checks handles itself, but a program can also call the driver directly
 #define CHECK_HANDLE(arg)		if ( !(arg) ) return SQL_INVALID_HANDLE
 
-// Each of these returns from the function if the handle is null, and then locks.
+// A handle with an asynchronous call that isn't finished
+#define REFUSE_BUSY(arg)		if ( ((arg))->isBusy() ) return ((arg))->refuseBusy()
+
+// LOCK_... only lock. GUARD_... return from the function if the handle is null or busy
+// with an asynchronous call, and then lock.
 
 #if(DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_ENV)
 
 #define GUARD					SafeDllThread wt
-#define GUARD_ENV(arg)			CHECK_HANDLE(arg); GUARD
-#define GUARD_HSTMT(arg)		CHECK_HANDLE(arg); GUARD
-#define GUARD_HDBC(arg)			CHECK_HANDLE(arg); GUARD
-#define GUARD_HDESC(arg)		CHECK_HANDLE(arg); GUARD
-#define GUARD_HTYPE(arg,arg1)	CHECK_HANDLE(arg); GUARD
+#define LOCK_ENV(arg)			GUARD
+#define LOCK_HSTMT(arg)			GUARD
+#define LOCK_HDBC(arg)			GUARD
+#define LOCK_HDESC(arg)			GUARD
+#define LOCK_HTYPE(arg,arg1)	GUARD
 
 #elif(DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_CONNECT)
 
 #define GUARD					SafeDllThread wt
-#define GUARD_ENV(arg)			CHECK_HANDLE(arg); SafeEnvThread wt((OdbcEnv*)arg)
-#define GUARD_HSTMT(arg)		CHECK_HANDLE(arg); SafeConnectThread wt(((OdbcStatement*)arg)->connection)
-#define GUARD_HDBC(arg) 		CHECK_HANDLE(arg); SafeConnectThread wt((OdbcConnection*)arg)
-#define GUARD_HDESC(arg)		CHECK_HANDLE(arg); SafeConnectThread wt(((OdbcDesc*)arg)->connection)
-#define GUARD_HTYPE(arg,arg1)	CHECK_HANDLE(arg); SafeConnectThread wt(							\
+#define LOCK_ENV(arg)			SafeEnvThread wt((OdbcEnv*)arg)
+#define LOCK_HSTMT(arg)			SafeConnectThread wt(((OdbcStatement*)arg)->connection)
+#define LOCK_HDBC(arg)			SafeConnectThread wt((OdbcConnection*)arg)
+#define LOCK_HDESC(arg)			SafeConnectThread wt(((OdbcDesc*)arg)->connection)
+#define LOCK_HTYPE(arg,arg1)	SafeConnectThread wt(												\
 									arg1==SQL_HANDLE_DBC ? (OdbcConnection*)arg:					\
 									arg1==SQL_HANDLE_STMT ? ((OdbcStatement*)arg)->connection:		\
 									arg1==SQL_HANDLE_DESC ? ((OdbcDesc*)arg)->connection : NULL )
@@ -68,12 +77,69 @@ void trace (const char *msg);
 #else
 
 #define GUARD
-#define GUARD_ENV(arg)			CHECK_HANDLE(arg)
-#define GUARD_HSTMT(arg)		CHECK_HANDLE(arg)
-#define GUARD_HDBC(arg)			CHECK_HANDLE(arg)
-#define GUARD_HDESC(arg)		CHECK_HANDLE(arg)
-#define GUARD_HTYPE(arg,arg1)	CHECK_HANDLE(arg)
+#define LOCK_ENV(arg)
+#define LOCK_HSTMT(arg)
+#define LOCK_HDBC(arg)
+#define LOCK_HDESC(arg)
+#define LOCK_HTYPE(arg,arg1)
 
 #endif
+
+#define GUARD_ENV(arg)			CHECK_HANDLE(arg); LOCK_ENV(arg)
+#define GUARD_HSTMT(arg)		CHECK_HANDLE(arg); REFUSE_BUSY((OdbcStatement*)arg); LOCK_HSTMT(arg)
+#define GUARD_HDBC(arg)			CHECK_HANDLE(arg); REFUSE_BUSY((OdbcConnection*)arg); LOCK_HDBC(arg)
+#define GUARD_HDESC(arg)		CHECK_HANDLE(arg); LOCK_HDESC(arg)
+
+// Allowed also while an asynchronous call is executing
+#define GUARD_HDBC_ALWAYS(arg)	CHECK_HANDLE(arg); LOCK_HDBC(arg)
+
+namespace OdbcJdbcLibrary {
+
+// Text must be copied for the call that starts, but not for one that only asks if it is done
+inline bool copiesText( SQLHSTMT hStmt )
+{
+	OdbcStatement *statement = (OdbcStatement*)hStmt;
+	return statement && statement->asyncCall.enabled && !statement->isBusy();
+}
+
+// Does the work of a function that can execute asynchronously
+template <typename F>
+SQLRETURN runStatement( SQLHSTMT hStmt, SQLUSMALLINT functionId, F work )
+{
+	CHECK_HANDLE( hStmt );
+	OdbcStatement *statement = (OdbcStatement*)hStmt;
+
+	if ( statement->isBusy() )
+		return statement->pollAsyncCall( functionId );
+
+	if ( statement->canExecuteAsync( functionId ) )
+		return statement->startAsyncCall( functionId, [=]() mutable
+		{
+			LOCK_HSTMT( hStmt );
+			OdbcStatement::ServerCall call( statement );
+			if ( statement->asyncCall.isCancelled() )
+				return statement->cancelledBeforeStart( functionId );
+			return (SQLRETURN)work();
+		} );
+
+	LOCK_HSTMT( hStmt );
+	return work();
+}
+
+// Diagnostics of a handle. Those of a busy one belong to the thread that uses it.
+template <typename F>
+SQLRETURN readDiagnostics( SQLSMALLINT handleType, SQLHANDLE handle, F function )
+{
+	CHECK_HANDLE( handle );
+	if ( handleType == SQL_HANDLE_STMT && ((OdbcStatement*)handle)->isBusy() )
+		return ((OdbcStatement*)handle)->asyncCall.busy.read( function );
+	if ( handleType == SQL_HANDLE_DBC && ((OdbcConnection*)handle)->isBusy() )
+		return ((OdbcConnection*)handle)->busy.read( function );
+
+	LOCK_HTYPE( handle, handleType );
+	return function( (OdbcObject*)handle );
+}
+
+}; // end namespace OdbcJdbcLibrary
 
 #endif // !defined(_MAIN_H_INCLUDED_)

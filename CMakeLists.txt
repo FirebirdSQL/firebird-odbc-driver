@@ -209,6 +209,7 @@ endif()
 # Main ODBC driver library sources (from makefile.sources ODBCJDBCSRC)
 # ---------------------------------------------------------------------------
 set(ODBCJDBC_SOURCES
+    AsyncCall.cpp
     ConnectDialog.cpp
     DescRecord.cpp
     Main.cpp

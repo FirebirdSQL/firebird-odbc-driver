@@ -73,6 +73,15 @@ public:
 	bool isLossy() const { return lossy; }
 };
 
+// Text for a function that can execute asynchronously. A call that only asks if the work is
+// done has the text of the first call, and that can be gone.
+static WideInput inputOf( SQLHSTMT hStmt, const SQLWCHAR *wide, SQLINTEGER length )
+{
+	if ( !hStmt || ((OdbcStatement*)hStmt)->isBusy() )
+		return WideInput( NULL, NULL, 0 );
+	return WideInput( GETCONNECT_STMT( hStmt ), wide, length );
+}
+
 // Text for the application. The function writes it to this buffer, and finish(), or the
 // destructor, converts it. The buffer has more room than the application's, as a character
 // can need more bytes, and as the length of the whole text is wanted.
@@ -305,15 +314,19 @@ SQLRETURN SQL_API SQLErrorW( SQLHENV hEnv,
 
 	if ( hStmt )
 	{
-		GUARD_HSTMT( hStmt );
-		return State.finish( Buffer.finish( ((OdbcStatement*)hStmt)->sqlError( State, nativeErrorCode, Buffer,
+		return readDiagnostics( SQL_HANDLE_STMT, hStmt, [&]( OdbcObject *object )
+		{
+			return State.finish( Buffer.finish( object->sqlError( State, nativeErrorCode, Buffer,
 												 Buffer.getLength(), msgLength ), NULL ), NULL );
+		} );
 	}
 	if ( hDbc )
 	{
-		GUARD_HDBC( hDbc );
-		return State.finish( Buffer.finish( ((OdbcConnection*)hDbc)->sqlError( State, nativeErrorCode, Buffer,
+		return readDiagnostics( SQL_HANDLE_DBC, hDbc, [&]( OdbcObject *object )
+		{
+			return State.finish( Buffer.finish( object->sqlError( State, nativeErrorCode, Buffer,
 												 Buffer.getLength(), msgLength ), NULL ), NULL );
+		} );
 	}
 	if ( hEnv )
 		return State.finish( Buffer.finish( ((OdbcEnv*)hEnv)->sqlError( State, nativeErrorCode, Buffer,
@@ -329,13 +342,15 @@ SQLRETURN SQL_API SQLErrorW( SQLHENV hEnv,
 SQLRETURN SQL_API SQLExecDirectW( SQLHSTMT hStmt, SQLWCHAR *statementText, SQLINTEGER textLength )
 {
 	TRACE ("SQLExecDirectW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput StatementText( GETCONNECT_STMT( hStmt ), statementText, textLength );
-	if ( StatementText.isLossy() )
-		return refuseText( (OdbcStatement*) hStmt );
+	WideInput StatementText = inputOf( hStmt, statementText, textLength );
 
-	return ((OdbcStatement*) hStmt)->sqlExecDirect( StatementText, StatementText.getLength() );
+	return runStatement( hStmt, SQL_API_SQLEXECDIRECT, [=]() mutable
+	{
+		if ( StatementText.isLossy() )
+			return refuseText( (OdbcStatement*) hStmt );
+		return ((OdbcStatement*) hStmt)->sqlExecDirect( StatementText, StatementText.getLength() );
+	} );
 }
 
 ///// SQLGetCursorNameW /////	ODBC 1.0	///// ISO 92
@@ -359,13 +374,15 @@ SQLRETURN SQL_API SQLPrepareW( SQLHSTMT hStmt,
 							 SQLWCHAR *statementText, SQLINTEGER textLength )
 {
 	TRACE ("SQLPrepareW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput StatementText( GETCONNECT_STMT( hStmt ), statementText, textLength );
-	if ( StatementText.isLossy() )
-		return refuseText( (OdbcStatement*) hStmt );
-	
-	return ((OdbcStatement*) hStmt)->sqlPrepare( StatementText, StatementText.getLength() );
+	WideInput StatementText = inputOf( hStmt, statementText, textLength );
+
+	return runStatement( hStmt, SQL_API_SQLPREPARE, [=]() mutable
+	{
+		if ( StatementText.isLossy() )
+			return refuseText( (OdbcStatement*) hStmt );
+		return ((OdbcStatement*) hStmt)->sqlPrepare( StatementText, StatementText.getLength() );
+	} );
 }
 
 ///// SQLSetCursorNameW /////	ODBC 1.0	///// ISO 92
@@ -390,17 +407,19 @@ SQLRETURN SQL_API SQLColumnsW( SQLHSTMT hStmt,
 							  SQLWCHAR *columnName, SQLSMALLINT nameLength4 )
 {
 	TRACE ("SQLColumnsW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
-	WideInput ColumnName( GETCONNECT_STMT( hStmt ), columnName, nameLength4 );
+	WideInput CatalogName = inputOf( hStmt, catalogName, nameLength1 );
+	WideInput SchemaName = inputOf( hStmt, schemaName, nameLength2 );
+	WideInput TableName = inputOf( hStmt, tableName, nameLength3 );
+	WideInput ColumnName = inputOf( hStmt, columnName, nameLength4 );
 
-	return ((OdbcStatement*) hStmt)->sqlColumns( CatalogName, CatalogName.getLength(),
-												SchemaName, SchemaName.getLength(),
-												TableName, TableName.getLength(),
-												ColumnName, ColumnName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLCOLUMNS, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlColumns( CatalogName, CatalogName.getLength(),
+													SchemaName, SchemaName.getLength(),
+													TableName, TableName.getLength(),
+													ColumnName, ColumnName.getLength() );
+	} );
 }
 
 ///// SQLDriverConnectW /////
@@ -541,9 +560,11 @@ SQLRETURN SQL_API SQLGetInfoW( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER i
 SQLRETURN SQL_API SQLGetTypeInfoW( SQLHSTMT hStmt, SQLSMALLINT dataType )
 {
 	TRACE ("SQLGetTypeInfoW");
-	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlGetTypeInfo( dataType );
+	return runStatement( hStmt, SQL_API_SQLGETTYPEINFO, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlGetTypeInfo( dataType );
+	} );
 }
 
 ///// SQLSetConnectOptionW /////  Level 1	///// Deprecated
@@ -580,17 +601,19 @@ SQLRETURN SQL_API SQLSpecialColumnsW( SQLHSTMT hStmt, SQLUSMALLINT identifierTyp
 									 SQLUSMALLINT scope, SQLUSMALLINT nullable )
 {
 	TRACE ("SQLSpecialColumnsW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
+	WideInput CatalogName = inputOf( hStmt, catalogName, nameLength1 );
+	WideInput SchemaName = inputOf( hStmt, schemaName, nameLength2 );
+	WideInput TableName = inputOf( hStmt, tableName, nameLength3 );
 
-	return ((OdbcStatement*) hStmt)->sqlSpecialColumns( identifierType,
-														CatalogName, CatalogName.getLength(),
-														SchemaName, SchemaName.getLength(),
-														TableName, TableName.getLength(),
-														scope, nullable);
+	return runStatement( hStmt, SQL_API_SQLSPECIALCOLUMNS, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlSpecialColumns( identifierType,
+															CatalogName, CatalogName.getLength(),
+															SchemaName, SchemaName.getLength(),
+															TableName, TableName.getLength(),
+															scope, nullable);
+	} );
 }
 
 ///// SQLStatisticsW /////
@@ -602,16 +625,18 @@ SQLRETURN SQL_API SQLStatisticsW( SQLHSTMT hStmt,
 								 SQLUSMALLINT unique, SQLUSMALLINT reserved )
 {
 	TRACE ("SQLStatisticsW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
+	WideInput CatalogName = inputOf( hStmt, catalogName, nameLength1 );
+	WideInput SchemaName = inputOf( hStmt, schemaName, nameLength2 );
+	WideInput TableName = inputOf( hStmt, tableName, nameLength3 );
 
-	return ((OdbcStatement*) hStmt)->sqlStatistics( CatalogName, CatalogName.getLength(),
-													SchemaName, SchemaName.getLength(),
-													TableName, TableName.getLength(),
-													unique, reserved );
+	return runStatement( hStmt, SQL_API_SQLSTATISTICS, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlStatistics( CatalogName, CatalogName.getLength(),
+														SchemaName, SchemaName.getLength(),
+														TableName, TableName.getLength(),
+														unique, reserved );
+	} );
 }
 
 ///// SQLTablesW /////
@@ -623,17 +648,19 @@ SQLRETURN SQL_API SQLTablesW( SQLHSTMT hStmt,
 							 SQLWCHAR *tableType, SQLSMALLINT nameLength4 )
 {
 	TRACE ("SQLTablesW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), catalogName, nameLength1 );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), schemaName, nameLength2 );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), tableName, nameLength3 );
-	WideInput TableType( GETCONNECT_STMT( hStmt ), tableType, nameLength4 );
+	WideInput CatalogName = inputOf( hStmt, catalogName, nameLength1 );
+	WideInput SchemaName = inputOf( hStmt, schemaName, nameLength2 );
+	WideInput TableName = inputOf( hStmt, tableName, nameLength3 );
+	WideInput TableType = inputOf( hStmt, tableType, nameLength4 );
 
-	return ((OdbcStatement*) hStmt)->sqlTables( CatalogName, CatalogName.getLength(),
-												SchemaName, SchemaName.getLength(),
-												TableName, TableName.getLength(),
-												TableType, TableType.getLength() );
+	return runStatement( hStmt, SQL_API_SQLTABLES, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlTables( CatalogName, CatalogName.getLength(),
+													SchemaName, SchemaName.getLength(),
+													TableName, TableName.getLength(),
+													TableType, TableType.getLength() );
+	} );
 }
 
 ///// SQLBrowseConnectW /////
@@ -691,21 +718,23 @@ SQLRETURN SQL_API SQLForeignKeysW( SQLHSTMT hStmt,
 								  SQLWCHAR *szFkTableName, SQLSMALLINT cbFkTableName )
 {
 	TRACE ("SQLForeignKeysW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput PkCatalogName( GETCONNECT_STMT( hStmt ), szPkCatalogName, cbPkCatalogName );
-	WideInput PkSchemaName( GETCONNECT_STMT( hStmt ), szPkSchemaName, cbPkSchemaName );
-	WideInput PkTableName( GETCONNECT_STMT( hStmt ), szPkTableName, cbPkTableName );
-	WideInput FkCatalogName( GETCONNECT_STMT( hStmt ), szFkCatalogName, cbFkCatalogName );
-	WideInput FkSchemaName( GETCONNECT_STMT( hStmt ), szFkSchemaName, cbFkSchemaName );
-	WideInput FkTableName( GETCONNECT_STMT( hStmt ), szFkTableName, cbFkTableName );
+	WideInput PkCatalogName = inputOf( hStmt, szPkCatalogName, cbPkCatalogName );
+	WideInput PkSchemaName = inputOf( hStmt, szPkSchemaName, cbPkSchemaName );
+	WideInput PkTableName = inputOf( hStmt, szPkTableName, cbPkTableName );
+	WideInput FkCatalogName = inputOf( hStmt, szFkCatalogName, cbFkCatalogName );
+	WideInput FkSchemaName = inputOf( hStmt, szFkSchemaName, cbFkSchemaName );
+	WideInput FkTableName = inputOf( hStmt, szFkTableName, cbFkTableName );
 
-	return ((OdbcStatement*) hStmt)->sqlForeignKeys( PkCatalogName, PkCatalogName.getLength(),
-													PkSchemaName, PkSchemaName.getLength(),
-													PkTableName, PkTableName.getLength(),
-													FkCatalogName, FkCatalogName.getLength(),
-													FkSchemaName, FkSchemaName.getLength(),
-													FkTableName, FkTableName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLFOREIGNKEYS, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlForeignKeys( PkCatalogName, PkCatalogName.getLength(),
+														PkSchemaName, PkSchemaName.getLength(),
+														PkTableName, PkTableName.getLength(),
+														FkCatalogName, FkCatalogName.getLength(),
+														FkSchemaName, FkSchemaName.getLength(),
+														FkTableName, FkTableName.getLength() );
+	} );
 }
 
 ///// SQLNativeSqlW /////
@@ -773,15 +802,17 @@ SQLRETURN SQL_API SQLPrimaryKeysW( SQLHSTMT hStmt,
 								  SQLWCHAR *szTableName, SQLSMALLINT cbTableName )
 {
 	TRACE ("SQLPrimaryKeysW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
+	WideInput CatalogName = inputOf( hStmt, szCatalogName, cbCatalogName );
+	WideInput SchemaName = inputOf( hStmt, szSchemaName, cbSchemaName );
+	WideInput TableName = inputOf( hStmt, szTableName, cbTableName );
 
-	return ((OdbcStatement*) hStmt)->sqlPrimaryKeys( CatalogName, CatalogName.getLength(),
-													SchemaName, SchemaName.getLength(),
-													TableName, TableName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLPRIMARYKEYS, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlPrimaryKeys( CatalogName, CatalogName.getLength(),
+														SchemaName, SchemaName.getLength(),
+														TableName, TableName.getLength() );
+	} );
 }
 
 ///// SQLProcedureColumnsW /////
@@ -793,17 +824,19 @@ SQLRETURN SQL_API SQLProcedureColumnsW( SQLHSTMT hStmt,
 									   SQLWCHAR *szColumnName, SQLSMALLINT cbColumnName )
 {
 	TRACE ("SQLProcedureColumnsW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	WideInput ProcName( GETCONNECT_STMT( hStmt ), szProcName, cbProcName );
-	WideInput ColumnName( GETCONNECT_STMT( hStmt ), szColumnName, cbColumnName );
+	WideInput CatalogName = inputOf( hStmt, szCatalogName, cbCatalogName );
+	WideInput SchemaName = inputOf( hStmt, szSchemaName, cbSchemaName );
+	WideInput ProcName = inputOf( hStmt, szProcName, cbProcName );
+	WideInput ColumnName = inputOf( hStmt, szColumnName, cbColumnName );
 
-	return ((OdbcStatement*) hStmt)->sqlProcedureColumns( CatalogName, CatalogName.getLength(),
-														 SchemaName, SchemaName.getLength(),
-														 ProcName, ProcName.getLength(),
-														 ColumnName, ColumnName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLPROCEDURECOLUMNS, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlProcedureColumns( CatalogName, CatalogName.getLength(),
+															 SchemaName, SchemaName.getLength(),
+															 ProcName, ProcName.getLength(),
+															 ColumnName, ColumnName.getLength() );
+	} );
 }
 
 ///// SQLProceduresW /////
@@ -814,15 +847,17 @@ SQLRETURN SQL_API SQLProceduresW( SQLHSTMT hStmt,
 								 SQLWCHAR *szProcName, SQLSMALLINT cbProcName )
 {
 	TRACE ("SQLProceduresW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	WideInput ProcName( GETCONNECT_STMT( hStmt ), szProcName, cbProcName );
+	WideInput CatalogName = inputOf( hStmt, szCatalogName, cbCatalogName );
+	WideInput SchemaName = inputOf( hStmt, szSchemaName, cbSchemaName );
+	WideInput ProcName = inputOf( hStmt, szProcName, cbProcName );
 
-	return ((OdbcStatement*) hStmt)->sqlProcedures( CatalogName, CatalogName.getLength(),
-												   SchemaName, SchemaName.getLength(),
-												   ProcName, ProcName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLPROCEDURES, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlProcedures( CatalogName, CatalogName.getLength(),
+													   SchemaName, SchemaName.getLength(),
+													   ProcName, ProcName.getLength() );
+	} );
 }
 
 ///// SQLTablePrivilegesW /////
@@ -833,15 +868,17 @@ SQLRETURN SQL_API SQLTablePrivilegesW( SQLHSTMT hStmt,
 									  SQLWCHAR *szTableName, SQLSMALLINT cbTableName )
 {
 	TRACE ("SQLTablePrivilegesW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
+	WideInput CatalogName = inputOf( hStmt, szCatalogName, cbCatalogName );
+	WideInput SchemaName = inputOf( hStmt, szSchemaName, cbSchemaName );
+	WideInput TableName = inputOf( hStmt, szTableName, cbTableName );
 
-	return ((OdbcStatement*) hStmt)->sqlTablePrivileges( CatalogName, CatalogName.getLength(),
-														SchemaName, SchemaName.getLength(),
-														TableName, TableName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLTABLEPRIVILEGES, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlTablePrivileges( CatalogName, CatalogName.getLength(),
+															SchemaName, SchemaName.getLength(),
+															TableName, TableName.getLength() );
+	} );
 }
 
 ///// SQLColumnPrivilegesW /////
@@ -853,17 +890,19 @@ SQLRETURN SQL_API SQLColumnPrivilegesW( SQLHSTMT hStmt,
 									   SQLWCHAR *szColumnName, SQLSMALLINT cbColumnName )
 {
 	TRACE ("SQLColumnPrivilegesW");
-	GUARD_HSTMT( hStmt );
 
-	WideInput CatalogName( GETCONNECT_STMT( hStmt ), szCatalogName, cbCatalogName );
-	WideInput SchemaName( GETCONNECT_STMT( hStmt ), szSchemaName, cbSchemaName );
-	WideInput TableName( GETCONNECT_STMT( hStmt ), szTableName, cbTableName );
-	WideInput ColumnName( GETCONNECT_STMT( hStmt ), szColumnName, cbColumnName );
+	WideInput CatalogName = inputOf( hStmt, szCatalogName, cbCatalogName );
+	WideInput SchemaName = inputOf( hStmt, szSchemaName, cbSchemaName );
+	WideInput TableName = inputOf( hStmt, szTableName, cbTableName );
+	WideInput ColumnName = inputOf( hStmt, szColumnName, cbColumnName );
 
-	return ((OdbcStatement*) hStmt)->sqlColumnPrivileges( CatalogName, CatalogName.getLength(),
-														 SchemaName, SchemaName.getLength(),
-														 TableName, TableName.getLength(),
-														 ColumnName, ColumnName.getLength() );
+	return runStatement( hStmt, SQL_API_SQLCOLUMNPRIVILEGES, [=]() mutable
+	{
+		return ((OdbcStatement*) hStmt)->sqlColumnPrivileges( CatalogName, CatalogName.getLength(),
+															 SchemaName, SchemaName.getLength(),
+															 TableName, TableName.getLength(),
+															 ColumnName, ColumnName.getLength() );
+	} );
 }
 
 ///// SQLDriversW /////
@@ -994,7 +1033,7 @@ SQLRETURN SQL_API SQLGetDiagFieldW( SQLSMALLINT handleType, SQLHANDLE handle,
 								   SQLSMALLINT *stringLength )
 {
 	TRACE ("SQLGetDiagFieldW");
-	GUARD_HTYPE( handle, handleType );
+	CHECK_HANDLE( handle );
 
 	switch ( diagIdentifier )
 	{
@@ -1011,13 +1050,18 @@ SQLRETURN SQL_API SQLGetDiagFieldW( SQLSMALLINT handleType, SQLHANDLE handle,
 			WideOutput<> DiagInfo( GETCONNECT_HNDL( handle ), bufferLength, diagInfo, stringLength );
 
 			// The diagnostic functions report nothing about themselves
-			return DiagInfo.finish( ((OdbcObject*) handle)->sqlGetDiagField( recNumber, diagIdentifier,
+			return readDiagnostics( handleType, handle, [&]( OdbcObject *object )
+			{
+				return DiagInfo.finish( object->sqlGetDiagField( recNumber, diagIdentifier,
 											(SQLPOINTER)(SQLCHAR*)DiagInfo, DiagInfo.getLength(), stringLength ), NULL );
+			} );
 		}
 	}
 
-	return ((OdbcObject*) handle)->sqlGetDiagField( recNumber, diagIdentifier,
-												diagInfo, bufferLength, stringLength );
+	return readDiagnostics( handleType, handle, [&]( OdbcObject *object )
+	{
+		return object->sqlGetDiagField( recNumber, diagIdentifier, diagInfo, bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetDiagRecW /////
@@ -1028,7 +1072,7 @@ SQLRETURN SQL_API SQLGetDiagRecW( SQLSMALLINT handleType, SQLHANDLE handle,
 								 SQLSMALLINT bufferLength, SQLSMALLINT *textLength )
 {
 	TRACE ("SQLGetDiagRecW");
-	GUARD_HTYPE( handle, handleType );
+	CHECK_HANDLE( handle );
 
 	WideOutput<> State( GETCONNECT_HNDL( handle ), 12, sqlState );
 // MSDN
@@ -1041,9 +1085,12 @@ SQLRETURN SQL_API SQLGetDiagRecW( SQLSMALLINT handleType, SQLHANDLE handle,
 	bool isByte = false;
 	WideOutput<> MessageText( GETCONNECT_HNDL( handle ), bufferLength, messageText, textLength, isByte );
 
-	return State.finish( MessageText.finish( ((OdbcObject*) handle)->sqlGetDiagRec( handleType, recNumber, State,
+	return readDiagnostics( handleType, handle, [&]( OdbcObject *object )
+	{
+		return State.finish( MessageText.finish( object->sqlGetDiagRec( handleType, recNumber, State,
 												 nativeError, MessageText,
 												 MessageText.getLength(), textLength ), NULL ), NULL );
+	} );
 }
 
 ///// SQLGetStmtAttrW /////

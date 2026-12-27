@@ -1,3 +1,4 @@
 # The engine and the client library are not built for ThreadSanitizer
 race:libEngine
 race:libfbclient
+race:libicu

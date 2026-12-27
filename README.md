@@ -150,6 +150,17 @@ Arrays with BLOB or array columns, with data-at-execution parameters, with `RETU
 
 The transaction stays usable in both cases. With autocommit off, commit or roll back what was done before.
 
+### Asynchronous execution
+
+With `SQL_ATTR_ASYNC_ENABLE` set to `SQL_ASYNC_ENABLE_ON`, for a statement or for all statements of a connection, a function returns `SQL_STILL_EXECUTING` if its work isn't done within about a millisecond. Call the same function again until it returns something else. The driver does the work in a thread of its own, one for each such statement.
+
+- On Windows this applies to all functions of a statement that can wait for the server. With unixODBC it applies to `SQLPrepare`, `SQLExecute`, `SQLExecDirect`, `SQLGetTypeInfo` and the catalog functions. The others, such as `SQLFetch`, wait until they are done, because unixODBC loses track of the statement after them.
+- An execution with parameters that are sent or read in parts (`SQL_DATA_AT_EXEC`, `SQL_PARAM_OUTPUT_STREAM`) also waits with unixODBC.
+- `SQLCancel` and the time limits work as usual. Go on calling the function after `SQLCancel`: it returns `HY008` when the work has stopped.
+- Until the function is done, other functions of the statement and of its connection, such as `SQLEndTran` and `SQLDisconnect`, return `HY010`. Bound buffers must stay valid.
+- A connection does one thing at a time. Other statements of the connection wait, and their order isn't fixed. Use several connections to work in parallel.
+- Notifications and asynchronous connecting (ODBC 3.8) aren't supported.
+
 ### Connection pools
 
 On Windows the driver manager can keep connections open and give them to the next user. It only does so if `CPTimeout`, the number of seconds an unused connection is kept, is set for the driver. The installer doesn't set it. Use the tab "Connection Pooling" of the ODBC Data Source Administrator, or add the text value `CPTimeout` to the key of the driver in `HKEY_LOCAL_MACHINE\SOFTWARE\ODBC\ODBCINST.INI`. The program has to ask for pooling, too, many frameworks do this.

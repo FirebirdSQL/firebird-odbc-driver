@@ -30,6 +30,7 @@
 #include <inttypes.h>
 #endif
 
+#include "AsyncCall.h"
 #include "OdbcDesc.h"
 #include "IscDbc/JString.h"
 #include "OdbcUserEvents.h"
@@ -76,6 +77,10 @@ public:
 	virtual SQLRETURN allocHandle (int handleType, SQLHANDLE *outputHandle);
 	SQLRETURN sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMALLINT maxLength, SQLSMALLINT * actualLength );
 	SQLRETURN sqlDisconnect();
+
+	// While a statement executes asynchronously, most functions of the connection are refused
+	bool isBusy() const { return asyncCalls > 0; }
+	SQLRETURN refuseBusy() { return busy.refuse(); }
 	SQLRETURN sqlGetFunctions (SQLUSMALLINT functionId, SQLUSMALLINT *supportedPtr);
 	JString readAttribute (const char *attribute);
 	JString readAttributeFileDSN (const char * attribute);
@@ -126,6 +131,9 @@ public:
 	int			connectionTimeout;	// for this connection, from TIMEOUT or loginTimeout
 	int			loginTimeout;		// SQL_ATTR_LOGIN_TIMEOUT
 	std::atomic<int>	requestTimeout;	// SQL_ATTR_CONNECTION_TIMEOUT, for each call of a statement
+	std::atomic<int>	asyncCalls;		// of its statements, not finished
+	bool		asyncEnabled;			// SQL_ATTR_ASYNC_ENABLE for new statements
+	BusyHandle	busy;
 	JString		dsn;
 	JString		description;
 	JString		filedsn;

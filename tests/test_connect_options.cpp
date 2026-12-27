@@ -365,16 +365,6 @@ TEST_F(ConnectionTimeoutTest, ConnectionTimeoutDefaultIsZero) {
 
 class AsyncEnableTest : public OdbcConnectedTest {};
 
-TEST_F(AsyncEnableTest, ConnectionLevelRejectsAsyncOn) {
-    // Setting SQL_ASYNC_ENABLE_ON should fail with HYC00
-    SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_ASYNC_ENABLE,
-        (SQLPOINTER)SQL_ASYNC_ENABLE_ON, SQL_IS_UINTEGER);
-    EXPECT_EQ(ret, SQL_ERROR);
-
-    std::string state = GetSqlState(SQL_HANDLE_DBC, hDbc);
-    EXPECT_EQ(state, "HYC00") << "Expected HYC00 for unsupported async enable";
-}
-
 TEST_F(AsyncEnableTest, ConnectionLevelAcceptsAsyncOff) {
     // Setting SQL_ASYNC_ENABLE_OFF should succeed (it's the default)
     SQLRETURN ret = SQLSetConnectAttr(hDbc, SQL_ATTR_ASYNC_ENABLE,
@@ -389,35 +379,11 @@ TEST_F(AsyncEnableTest, ConnectionLevelGetReturnsOff) {
     EXPECT_EQ(value, (SQLULEN)SQL_ASYNC_ENABLE_OFF);
 }
 
-TEST_F(AsyncEnableTest, StatementLevelRejectsAsyncOn) {
-    // Setting SQL_ASYNC_ENABLE_ON on statement should fail with HYC00
-    SQLRETURN ret = SQLSetStmtAttr(hStmt, SQL_ATTR_ASYNC_ENABLE,
-        (SQLPOINTER)SQL_ASYNC_ENABLE_ON, SQL_IS_UINTEGER);
-    EXPECT_EQ(ret, SQL_ERROR);
-
-    std::string state = GetSqlState(SQL_HANDLE_STMT, hStmt);
-    EXPECT_EQ(state, "HYC00") << "Expected HYC00 for unsupported async enable";
-}
-
 TEST_F(AsyncEnableTest, StatementLevelGetReturnsOff) {
     SQLULEN value = 999;
     SQLRETURN ret = SQLGetStmtAttr(hStmt, SQL_ATTR_ASYNC_ENABLE, &value, 0, NULL);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
     EXPECT_EQ(value, (SQLULEN)SQL_ASYNC_ENABLE_OFF);
-}
-
-// ===== SQL_ASYNC_MODE info =====
-
-class AsyncModeTest : public OdbcConnectedTest {};
-
-TEST_F(AsyncModeTest, ReportsAsyncModeNone) {
-    SQLUINTEGER asyncMode = 0;
-    SQLSMALLINT actualLen = 0;
-    SQLRETURN ret = SQLGetInfo(hDbc, SQL_ASYNC_MODE, &asyncMode, sizeof(asyncMode), &actualLen);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret))
-        << "SQLGetInfo(SQL_ASYNC_MODE) failed: " << GetOdbcError(SQL_HANDLE_DBC, hDbc);
-    EXPECT_EQ(asyncMode, (SQLUINTEGER)SQL_AM_NONE)
-        << "SQL_ASYNC_MODE should be SQL_AM_NONE (0), got " << asyncMode;
 }
 
 // ===== SQL_ATTR_QUERY_TIMEOUT and SQLCancel tests =====

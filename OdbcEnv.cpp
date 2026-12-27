@@ -119,6 +119,10 @@ SQLRETURN OdbcEnv::sqlEndTran(int operation)
 	clearErrors();
 	SQLRETURN ret = SQL_SUCCESS;
 
+	for (OdbcConnection *connection = connections; connection; connection = (OdbcConnection*) connection->next)
+		if ( connection->isBusy() )
+			return sqlReturn( SQL_ERROR, "HY010", "Function sequence error: an asynchronous call is still executing" );
+
 	if ( !envShare || !envShare->getCountConnection() )
 		for (OdbcConnection *connection = connections; connection;
 			 connection = (OdbcConnection*) connection->next)

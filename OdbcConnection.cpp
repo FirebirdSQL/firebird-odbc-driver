@@ -333,6 +333,8 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 	levelBrowseConnect	= 0;
 	loginTimeout		= 0;
 	requestTimeout		= 0;
+	asyncCalls			= 0;
+	asyncEnabled		= false;
 	connection			= NULL;
 	statements			= NULL;
 	descriptors			= NULL;
@@ -460,6 +462,7 @@ SQLRETURN OdbcConnection::resetConnection()
 			if ( !SQL_SUCCEEDED( statement->sqlFreeStmt( SQL_CLOSE ) )
 				|| !SQL_SUCCEEDED( statement->sqlSetStmtAttr( SQL_ATTR_QUERY_TIMEOUT, 0, 0 ) ) )
 				return sqlReturn( SQL_ERROR, "HY000", "A statement could not be closed" );
+			statement->asyncCall.enabled = false;
 		}
 
 		connection->resetSession();
@@ -480,6 +483,7 @@ SQLRETURN OdbcConnection::resetConnection()
 	accessMode = SQL_MODE_READ_WRITE;
 	loginTimeout = 0;
 	requestTimeout = 0;
+	asyncEnabled = false;
 
 	return sqlSuccess();
 }
@@ -579,9 +583,12 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 
 		//Added by CA
 	case SQL_ATTR_ASYNC_ENABLE:
-		// Every call waits until it is done
-		if ( (intptr_t) value != SQL_ASYNC_ENABLE_OFF )
-			return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
+		// For the statements that there are, too
+		if ( (intptr_t) value != SQL_ASYNC_ENABLE_OFF && (intptr_t) value != SQL_ASYNC_ENABLE_ON )
+			return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
+		asyncEnabled = (intptr_t) value == SQL_ASYNC_ENABLE_ON;
+		for ( OdbcStatement *statement = statements; statement; statement = (OdbcStatement*)statement->next )
+			statement->asyncCall.enabled = asyncEnabled;
 		break;
 
 	case SQL_ATTR_ACCESS_MODE:
@@ -2327,7 +2334,7 @@ SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int b
 	switch (attribute)
 	{
 	case SQL_ATTR_ASYNC_ENABLE:
-		value = SQL_ASYNC_ENABLE_OFF;
+		value = asyncEnabled ? SQL_ASYNC_ENABLE_ON : SQL_ASYNC_ENABLE_OFF;
 		break;
 
 	case SQL_ATTR_LOGIN_TIMEOUT:

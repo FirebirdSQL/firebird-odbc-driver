@@ -31,6 +31,7 @@
 #if !defined(_ODBCSTATEMENT_H_)
 #define _ODBCSTATEMENT_H_
 
+#include "AsyncCall.h"
 #include "OdbcObject.h"
 #include <atomic>
 #include <chrono>
@@ -107,6 +108,15 @@ public:
 	SQLRETURN sqlProcedureColumns(SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * proc, int procLength, SQLCHAR*col,int colLength);
 	SQLRETURN sqlProcedures(SQLCHAR * catalog, int catLength, SQLCHAR * schema, int schemaLength, SQLCHAR * proc, int procLength);
 	SQLRETURN sqlCancel();
+
+	bool isBusy() const { return asyncCall.isPending(); }
+	SQLRETURN refuseBusy() { return asyncCall.busy.refuse(); }
+	SQLRETURN startAsyncCall( SQLUSMALLINT functionId, std::function<SQLRETURN()> work );
+	SQLRETURN pollAsyncCall( SQLUSMALLINT functionId );
+	SQLRETURN cancelledBeforeStart( SQLUSMALLINT functionId );
+	bool canExecuteAsync( SQLUSMALLINT functionId );
+	bool needsSqlParamData();
+	AsyncCall	asyncCall;
 	SQLRETURN sqlBindParameter (int parameter, int type, int cType, int sqlType, int precision, int scale, PTR ptr, int bufferLength, SQLLEN *length);
 	SQLRETURN sqlDescribeParam (int parameter, SWORD* sqlType, SQLULEN*precision, SWORD*scale,SWORD*nullable);
 	SQLRETURN formatParameter( int parameter );
