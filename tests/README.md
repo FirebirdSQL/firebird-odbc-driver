@@ -112,20 +112,11 @@ Standard ODBC functionality that the current driver supports. These tests are ex
 | `test_multi_statement.cpp` | ~4 | Multiple statement handles on one connection |
 | `test_stmthandles.cpp` | ~4 | 100+ simultaneous statement handles |
 | `test_wchar.cpp` | ~8 | SQL_C_WCHAR bind/fetch, truncation |
-| `test_escape_sequences.cpp` | ~6 | Escape sequence passthrough |
+| `test_escape_sequences.cpp` | ~6 | Escape sequences, and every function that SQLGetInfo reports |
 
-### Category B — Some tests skipped
+### Skipped tests
 
-Tests of behaviour that the driver doesn't have yet are marked with `GTEST_SKIP()` and the reason. Issue #356 lists what is left. When the driver has it, remove the skip.
-
-| File | What is still skipped |
-|------|-----------------------|
-| `test_null_handles.cpp` | Nearly all: calls with a null handle that reach the driver directly |
-| `test_connect_options.cpp` | `SQL_ATTR_CONNECTION_TIMEOUT` |
-| `test_guid_and_binary.cpp` | `SQL_GUID` as a column type, and types of Firebird 4 and later in `SQLGetTypeInfo` |
-| `test_escape_sequences.cpp` | Tests that expect no support for escape sequences |
-| `test_conn_settings.cpp` | `ConnSettings` in the connection string |
-| `test_catalogfunctions.cpp`, `test_server_version.cpp`, `test_descriptor.cpp` | Single tests |
+No test waits for something that the driver doesn't have yet. Tests are skipped only where they can't run: with an older version of Firebird, or because the driver manager of Windows or unixODBC does the work itself. New tests for behaviour that is still missing belong into the pull request that adds it.
 
 ### Excluded
 

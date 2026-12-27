@@ -1,8 +1,4 @@
-// tests/test_escape_sequences.cpp — Verify ODBC escape sequences are NOT processed
-//
-// This driver intentionally does NOT process ODBC escape sequences.
-// SQL is sent to Firebird as-is for maximum performance and transparency.
-// Applications should use native Firebird SQL syntax.
+// tests/test_escape_sequences.cpp — ODBC escape sequences: {fn}, {d}, {t}, {ts}, {oj} and {call}
 
 #include "test_helpers.h"
 #include <cstring>
@@ -11,28 +7,7 @@
 
 class EscapeSequenceTest : public OdbcConnectedTest {};
 
-// ===== Verify escape sequences are passed through unchanged =====
-
-TEST_F(EscapeSequenceTest, SQLNativeSqlPassesThroughUnchanged) {
-    GTEST_SKIP() << "Vanilla driver processes ODBC escape sequences; test expected passthrough";
-    // SQLNativeSql should return the SQL unchanged when escape sequences are not processed
-    const char* input = "SELECT {fn UCASE('hello')} FROM RDB$DATABASE";
-    SQLCHAR output[512] = {};
-    SQLINTEGER outputLen = 0;
-
-    SQLRETURN ret = SQLNativeSql(hDbc,
-        (SQLCHAR*)input, SQL_NTS,
-        output, sizeof(output), &outputLen);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret))
-        << "SQLNativeSql failed: " << GetOdbcError(SQL_HANDLE_DBC, hDbc);
-
-    // The output should be the same as input — no escape processing
-    EXPECT_GT(outputLen, 0);
-    // The braces should still be in the output since we don't process them
-    std::string result((char*)output, outputLen);
-    EXPECT_NE(result.find('{'), std::string::npos)
-        << "Escape braces were unexpectedly removed from: " << result;
-}
+// ===== SQLNativeSql =====
 
 TEST_F(EscapeSequenceTest, SQLNativeSqlPlainSqlUnchanged) {
     // Plain SQL without escapes should pass through unchanged
@@ -249,53 +224,112 @@ TEST_F(EscapeSequenceTest, NativeOuterJoin) {
     Commit();
 }
 
-// ===== Verify SQLGetInfo reports no escape support =====
+// ===== Every function that SQLGetInfo reports can be used in {fn} =====
 
-TEST_F(EscapeSequenceTest, GetInfoNoNumericFunctions) {
-    GTEST_SKIP() << "Vanilla driver reports escape function support; test expected zero";
-    SQLUINTEGER val = 0xFFFFFFFF;
-    SQLSMALLINT len = 0;
-    SQLRETURN ret = SQLGetInfo(hDbc, SQL_NUMERIC_FUNCTIONS, &val, sizeof(val), &len);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    EXPECT_EQ(val, 0u) << "SQL_NUMERIC_FUNCTIONS should be 0 (no escape processing)";
+struct ReportedFunction {
+    SQLUINTEGER bit;
+    const char* call;
+    const char* result;     // NULL: changes, only has to work
+};
+
+class ReportedFunctionsTest : public OdbcConnectedTest {
+protected:
+    void Check(SQLUSMALLINT info, const std::vector<ReportedFunction>& functions) {
+        SQLUINTEGER reported = 0;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLGetInfo(hDbc, info, &reported, sizeof(reported), NULL)));
+        SQLUINTEGER known = 0;
+        for (const ReportedFunction& f : functions) {
+            SCOPED_TRACE(f.call);
+            known |= f.bit;
+            EXPECT_TRUE(reported & f.bit) << "not reported";
+            ReallocStmt();
+            const std::string sql = std::string("SELECT ") + f.call + " FROM RDB$DATABASE";
+            SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS);
+            if (SQL_SUCCEEDED(ret)) ret = SQLFetch(hStmt);
+            char text[128] = {};
+            SQLLEN length = 0;
+            if (SQL_SUCCEEDED(ret)) ret = SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &length);
+            ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            EXPECT_NE(length, SQL_NULL_DATA);
+            if (f.result) {
+                std::string value = text;
+                value.erase(value.find_last_not_of(' ') + 1);
+                EXPECT_EQ(value.substr(0, strlen(f.result)), f.result);
+            }
+        }
+        EXPECT_EQ(reported & ~known, 0u) << "a function that has no test here";
+    }
+};
+
+TEST_F(ReportedFunctionsTest, Numeric) {
+    Check(SQL_NUMERIC_FUNCTIONS, {
+        {SQL_FN_NUM_ABS, "{fn ABS(-3)}", "3"},
+        {SQL_FN_NUM_ACOS, "{fn ACOS(0)}", "1.5707963"},
+        {SQL_FN_NUM_ASIN, "{fn ASIN(1)}", "1.5707963"},
+        {SQL_FN_NUM_ATAN, "{fn ATAN(1)}", "0.7853981"},
+        {SQL_FN_NUM_ATAN2, "{fn ATAN2(1, 1)}", "0.7853981"},
+        {SQL_FN_NUM_CEILING, "{fn CEILING(2.1)}", "3"},
+        {SQL_FN_NUM_COS, "{fn COS(0)}", "1"},
+        {SQL_FN_NUM_COT, "{fn COT(1)}", "0.6420926"},
+        {SQL_FN_NUM_FLOOR, "{fn FLOOR(2.9)}", "2"},
+        {SQL_FN_NUM_LOG, "{fn LOG(10)}", "2.3025850"},
+        {SQL_FN_NUM_LOG10, "{fn LOG10(1000)}", "3"},
+        {SQL_FN_NUM_MOD, "{fn MOD(7, 4)}", "3"},
+        {SQL_FN_NUM_PI, "{fn PI()}", "3.1415926"},
+        {SQL_FN_NUM_RAND, "{fn RAND()}", NULL},
+        {SQL_FN_NUM_SIGN, "{fn SIGN(-9)}", "-1"},
+        {SQL_FN_NUM_SIN, "{fn SIN(0)}", "0"},
+        {SQL_FN_NUM_SQRT, "{fn SQRT(16)}", "4"},
+        {SQL_FN_NUM_TAN, "{fn TAN(0)}", "0"},
+    });
 }
 
-TEST_F(EscapeSequenceTest, GetInfoNoStringFunctions) {
-    GTEST_SKIP() << "Vanilla driver reports escape function support; test expected zero";
-    SQLUINTEGER val = 0xFFFFFFFF;
-    SQLSMALLINT len = 0;
-    SQLRETURN ret = SQLGetInfo(hDbc, SQL_STRING_FUNCTIONS, &val, sizeof(val), &len);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    EXPECT_EQ(val, 0u) << "SQL_STRING_FUNCTIONS should be 0 (no escape processing)";
+TEST_F(ReportedFunctionsTest, String) {
+    Check(SQL_STRING_FUNCTIONS, {
+        {SQL_FN_STR_ASCII, "{fn ASCII('A')}", "65"},
+        {SQL_FN_STR_CHAR, "{fn CHAR(66)}", "B"},
+        {SQL_FN_STR_CONCAT, "{fn CONCAT('ab', 'cd')}", "abcd"},
+        {SQL_FN_STR_LCASE, "{fn LCASE('AbC')}", "abc"},
+        {SQL_FN_STR_LENGTH, "{fn LENGTH('abcd')}", "4"},
+        {SQL_FN_STR_LTRIM, "{fn LTRIM('  x')}", "x"},
+        {SQL_FN_STR_RTRIM, "{fn RTRIM('y  ')} || '!'", "y!"},
+        {SQL_FN_STR_SUBSTRING, "{fn SUBSTRING('abcdef', 2, 3)}", "bcd"},
+        {SQL_FN_STR_UCASE, "{fn UCASE('AbC')}", "ABC"},
+    });
 }
 
-TEST_F(EscapeSequenceTest, GetInfoNoTimedateFunctions) {
-    GTEST_SKIP() << "Vanilla driver reports escape function support; test expected zero";
-    SQLUINTEGER val = 0xFFFFFFFF;
-    SQLSMALLINT len = 0;
-    SQLRETURN ret = SQLGetInfo(hDbc, SQL_TIMEDATE_FUNCTIONS, &val, sizeof(val), &len);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    EXPECT_EQ(val, 0u) << "SQL_TIMEDATE_FUNCTIONS should be 0 (no escape processing)";
+TEST_F(ReportedFunctionsTest, DateAndTime) {
+    Check(SQL_TIMEDATE_FUNCTIONS, {
+        {SQL_FN_TD_NOW, "{fn NOW()}", NULL},
+        {SQL_FN_TD_CURDATE, "{fn CURDATE()}", NULL},
+        {SQL_FN_TD_CURTIME, "{fn CURTIME()}", NULL},
+        {SQL_FN_TD_CURRENT_DATE, "{fn CURRENT_DATE()}", NULL},
+        {SQL_FN_TD_CURRENT_TIME, "{fn CURRENT_TIME()}", NULL},
+        {SQL_FN_TD_CURRENT_TIMESTAMP, "{fn CURRENT_TIMESTAMP()}", NULL},
+        {SQL_FN_TD_DAYOFMONTH, "{fn DAYOFMONTH({d '2024-02-29'})}", "29"},
+        {SQL_FN_TD_DAYOFWEEK, "{fn DAYOFWEEK({d '2024-02-29'})}", "5"},     // Sunday is 1
+        {SQL_FN_TD_DAYOFYEAR, "{fn DAYOFYEAR({d '2024-02-29'})}", "60"},
+        {SQL_FN_TD_MONTH, "{fn MONTH({d '2024-02-29'})}", "2"},
+        {SQL_FN_TD_YEAR, "{fn YEAR({d '2024-02-29'})}", "2024"},
+        {SQL_FN_TD_HOUR, "{fn HOUR({t '13:14:15'})}", "13"},
+        {SQL_FN_TD_MINUTE, "{fn MINUTE({t '13:14:15'})}", "14"},
+        {SQL_FN_TD_SECOND, "{fn SECOND({t '13:14:15'})}", "15"},
+        {SQL_FN_TD_EXTRACT, "{fn EXTRACT(YEAR FROM {d '2024-02-29'})}", "2024"},
+    });
 }
 
-TEST_F(EscapeSequenceTest, GetInfoNoSystemFunctions) {
-    GTEST_SKIP() << "Vanilla driver reports escape function support; test expected zero";
-    SQLUINTEGER val = 0xFFFFFFFF;
-    SQLSMALLINT len = 0;
-    SQLRETURN ret = SQLGetInfo(hDbc, SQL_SYSTEM_FUNCTIONS, &val, sizeof(val), &len);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    EXPECT_EQ(val, 0u) << "SQL_SYSTEM_FUNCTIONS should be 0 (no escape processing)";
+TEST_F(ReportedFunctionsTest, System) {
+    Check(SQL_SYSTEM_FUNCTIONS, {
+        {SQL_FN_SYS_USERNAME, "{fn USER()}", NULL},
+        {SQL_FN_SYS_DBNAME, "{fn DATABASE()}", NULL},
+    });
 }
 
-TEST_F(EscapeSequenceTest, GetInfoConvertFunctionsCastOnly) {
-    GTEST_SKIP() << "Vanilla driver reports CAST+CONVERT; test expected CAST only";
-    SQLUINTEGER val = 0;
-    SQLSMALLINT len = 0;
-    SQLRETURN ret = SQLGetInfo(hDbc, SQL_CONVERT_FUNCTIONS, &val, sizeof(val), &len);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    // Only CAST is reported (native SQL, not an escape)
-    EXPECT_EQ(val, (SQLUINTEGER)SQL_FN_CVT_CAST)
-        << "SQL_CONVERT_FUNCTIONS should only report CAST";
+TEST_F(ReportedFunctionsTest, Conversion) {
+    Check(SQL_CONVERT_FUNCTIONS, {
+        {SQL_FN_CVT_CAST, "CAST('12' AS INTEGER)", "12"},
+        {SQL_FN_CVT_CONVERT, "{fn CONVERT('12', SQL_INTEGER)}", "12"},
+    });
 }
 
 // ===== {d}, {t} and {ts} are values of their type, not text (#390) =====

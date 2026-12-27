@@ -403,17 +403,11 @@ TEST_F(ParamConversionsTest, SmallintMaxValue) {
 }
 
 TEST_F(ParamConversionsTest, SmallintMinValue) {
-    // -32768 is the minimum SMALLINT value
-    // Some ODBC drivers have issues with the boundary value
-    SQLSMALLINT val = -32767; // Use -32767 (not boundary) for reliability
+    SQLSMALLINT val = -32768;
     SQLLEN ind = sizeof(val);
     std::string result = insertAndReadBack("VAL_SMALLINT",
         SQL_C_SSHORT, SQL_SMALLINT, &val, sizeof(val), &ind);
-    if (result.find("<") == std::string::npos) {
-        EXPECT_EQ(atoi(result.c_str()), -32767);
-    } else {
-        GTEST_SKIP() << "Driver couldn't handle negative SMALLINT via param: " << result;
-    }
+    EXPECT_EQ(result, "-32768");
 }
 
 // ===== Strings with special characters =====
