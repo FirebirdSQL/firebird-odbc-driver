@@ -43,6 +43,31 @@
       DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
 
 
+    <!-- msiexec /i ... CPTIMEOUT=60 turns on connection pooling: the driver manager keeps unused -->
+    <!-- connections for this number of seconds. Without it nothing is written, and an update     -->
+    <!-- keeps the value that was there.                                                         -->
+    <Property Id="CPTIMEOUT" Secure="yes" />
+    <Property Id="OLD_CPTIMEOUT" Secure="yes">
+      <RegistrySearch Id="OldCPTimeout" Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\$(DriverName)"
+                      Name="CPTimeout" Type="raw" />
+    </Property>
+    <?if $(TargetArch) = "x64" ?>
+    <Property Id="CPTIMEOUT_X86" Secure="yes" />
+    <Property Id="OLD_CPTIMEOUT_X86" Secure="yes">
+      <RegistrySearch Id="OldCPTimeout_x86" Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\$(DriverName)"
+                      Name="CPTimeout" Type="raw" Bitness="always32" />
+    </Property>
+    <SetProperty Action="GivenCPTimeout_x86" Id="CPTIMEOUT_X86" Value="[CPTIMEOUT]" After="AppSearch"
+                 Sequence="first" Condition="CPTIMEOUT" />
+    <SetProperty Action="KeepCPTimeout_x86" Id="CPTIMEOUT_X86" Value="[OLD_CPTIMEOUT_X86]" After="GivenCPTimeout_x86"
+                 Sequence="first" Condition="NOT CPTIMEOUT AND OLD_CPTIMEOUT_X86" />
+    <SetProperty Action="KeepCPTimeout" Id="CPTIMEOUT" Value="[OLD_CPTIMEOUT]" After="KeepCPTimeout_x86"
+                 Sequence="first" Condition="NOT CPTIMEOUT AND OLD_CPTIMEOUT" />
+    <?else?>
+    <SetProperty Action="KeepCPTimeout" Id="CPTIMEOUT" Value="[OLD_CPTIMEOUT]" After="AppSearch"
+                 Sequence="first" Condition="NOT CPTIMEOUT AND OLD_CPTIMEOUT" />
+    <?endif?>
+
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Native driver DLL -->
@@ -73,6 +98,12 @@
                      Type="string"
                      Value="Installed"
                      KeyPath="yes" />
+    </Component>
+
+    <Component Id="PoolReg" Directory="$(SystemDir)" Condition="CPTIMEOUT"
+               Guid="5B0E3C52-7C1D-4E0B-9A56-2F6D3B1C8E41">
+      <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\$(DriverName)"
+                     Name="CPTimeout" Type="string" Value="[CPTIMEOUT]" KeyPath="yes" />
     </Component>
 
     <?if $(TargetArch) = "x64" ?>
@@ -112,15 +143,23 @@
                      Value="Installed"
                      KeyPath="yes" />
     </Component>
+
+    <Component Id="PoolReg_x86" Directory="SystemFolder" Condition="CPTIMEOUT_X86"
+               Guid="8D2A6F17-0B94-4C6E-B3D5-71E9A4C05F32" Bitness="always32">
+      <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\$(DriverName)"
+                     Name="CPTimeout" Type="string" Value="[CPTIMEOUT_X86]" KeyPath="yes" />
+    </Component>
     <?endif?>
 
     <!-- Features -->
     <Feature Id="DriverFeature" Title="$(DriverName)" Level="1">
       <ComponentRef Id="DriverDLL" />
       <ComponentRef Id="OdbcDriverReg" />
+      <ComponentRef Id="PoolReg" />
       <?if $(TargetArch) = "x64" ?>
       <ComponentRef Id="DriverDLL_x86" />
       <ComponentRef Id="OdbcDriverReg_x86" />
+      <ComponentRef Id="PoolReg_x86" />
       <?endif?>
     </Feature>
 
