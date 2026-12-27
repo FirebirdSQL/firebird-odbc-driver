@@ -33,14 +33,6 @@
 dos niveles de protección de hilos, ya sea mediante la compartición de los
 entornos o de los punteros de conexión.</P>
 
-<P>Si el controlador es compilado utilizando la siguiente definición:
-
-	<ul><B>#define DRIVER_LOCKED_LEVEL &nbsp;&nbsp;&nbsp; DRIVER_LOCKED_LEVEL_NONE</B></ul>
-
-entonces el mismo no poseerá soporte para múltiples hilos. Esto proporciona
-mayor rendimiento, sin embargo la responsabilidad del control de los hilos es
-transferido a la librería del cliente de Firebird.
-
 <P><b>Predeterminado</b>: El controlador es compilado utilizando la siguiente
 definición:
 
