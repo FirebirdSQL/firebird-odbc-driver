@@ -101,7 +101,7 @@ protected:
                 return result;
             }
             const size_t room = cType == SQL_C_BINARY ? size : size - 1;
-            result.append(part.data(), std::min(room, (size_t)length));
+            result.append(part.data(), (std::min)(room, (size_t)length));
             if (ret == SQL_SUCCESS) return result;
         }
     }
