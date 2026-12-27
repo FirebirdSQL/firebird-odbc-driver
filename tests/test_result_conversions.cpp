@@ -510,3 +510,87 @@ TEST_F(TimeAsTimestampTest, NullStaysNull) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_TYPE_TIMESTAMP, &value, sizeof(value), &ind)));
     EXPECT_EQ(ind, SQL_NULL_DATA);
 }
+
+// ===== SQLGetData without room for any data =====
+
+struct NoRoomCase {
+    const char* name;
+    const char* expression;
+    SQLSMALLINT type;
+    SQLLEN total;           // bytes, without a terminator
+    SQLLEN terminator;
+};
+
+class GetDataLengthTest : public OdbcConnectedTest {
+protected:
+    void Select(const char* expression) {
+        const std::string sql = std::string("SELECT ") + expression + " FROM RDB$DATABASE";
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS)))
+            << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    }
+};
+
+class GetDataNoRoomTest : public GetDataLengthTest, public ::testing::WithParamInterface<NoRoomCase> {};
+
+// 01004 as long as data is left, and nothing of it is lost
+TEST_P(GetDataNoRoomTest, IsReportedAndLosesNothing) {
+    const NoRoomCase& test = GetParam();
+    ASSERT_NO_FATAL_FAILURE(Select(test.expression));
+
+    for (SQLLEN size : {(SQLLEN)0, test.terminator}) {
+        char buffer[8];
+        memset(buffer, 'x', sizeof(buffer));
+        SQLLEN length = -99;
+        EXPECT_EQ(SQLGetData(hStmt, 1, test.type, buffer, size, &length), SQL_SUCCESS_WITH_INFO) << size;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "01004") << size;
+        EXPECT_EQ(length, test.total) << size;
+        for (size_t n = size; n < sizeof(buffer); ++n)
+            EXPECT_EQ(buffer[n], 'x') << "Byte " << n << " of a buffer of " << size;
+
+        // Also when the program doesn't ask for the length
+        EXPECT_EQ(SQLGetData(hStmt, 1, test.type, buffer, size, nullptr), SQL_SUCCESS_WITH_INFO) << size;
+    }
+
+    char buffer[64] = {};
+    SQLLEN length = 0;
+    EXPECT_EQ(SQLGetData(hStmt, 1, test.type, buffer, sizeof(buffer), &length), SQL_SUCCESS)
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(length, test.total);
+    EXPECT_EQ(buffer[0], 'a');
+    EXPECT_EQ(SQLGetData(hStmt, 1, test.type, buffer, sizeof(buffer), &length), SQL_NO_DATA);
+}
+
+INSTANTIATE_TEST_SUITE_P(Types, GetDataNoRoomTest, ::testing::Values(
+    NoRoomCase{"VarcharAsChar", "CAST('abcde' AS VARCHAR(20))", SQL_C_CHAR, 5, 1},
+    NoRoomCase{"VarcharAsWchar", "CAST('abcde' AS VARCHAR(20))", SQL_C_WCHAR, 5 * sizeof(SQLWCHAR), sizeof(SQLWCHAR)},
+    NoRoomCase{"CharAsChar", "CAST('abcde' AS CHAR(5))", SQL_C_CHAR, 5, 1},
+    NoRoomCase{"VarbinaryAsBinary", "CAST('abcde' AS VARCHAR(20) CHARACTER SET OCTETS)", SQL_C_BINARY, 5, 0},
+    NoRoomCase{"TextBlobAsChar", "CAST('abcde' AS BLOB SUB_TYPE TEXT)", SQL_C_CHAR, 5, 1},
+    NoRoomCase{"TextBlobAsWchar", "CAST('abcde' AS BLOB SUB_TYPE TEXT)", SQL_C_WCHAR, 5 * sizeof(SQLWCHAR), sizeof(SQLWCHAR)},
+    NoRoomCase{"BlobAsBinary", "CAST('abcde' AS BLOB SUB_TYPE 0)", SQL_C_BINARY, 5, 0}),
+    [](const ::testing::TestParamInfo<NoRoomCase>& info) { return std::string(info.param.name); });
+
+TEST_F(GetDataLengthTest, NullAndEmptyValuesAreComplete) {
+    char buffer[4];
+    SQLLEN length = -99;
+    ASSERT_NO_FATAL_FAILURE(Select("CAST(NULL AS VARCHAR(5)), CAST('' AS VARCHAR(5)), 1"));
+    EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, buffer, 1, &length), SQL_SUCCESS);
+    EXPECT_EQ(length, SQL_NULL_DATA);
+    EXPECT_EQ(SQLGetData(hStmt, 2, SQL_C_CHAR, buffer, 1, &length), SQL_SUCCESS);
+    EXPECT_EQ(length, 0);
+
+    // A buffer length has no meaning for a number
+    SQLINTEGER number = 0;
+    EXPECT_EQ(SQLGetData(hStmt, 3, SQL_C_SLONG, &number, 0, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(number, 1);
+}
+
+// Programs bind columns without a buffer to get only the lengths
+TEST_F(GetDataLengthTest, BoundColumnsStayAsTheyWere) {
+    SQLLEN length = -99;
+    char buffer[1];
+    ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_CHAR, buffer, 0, &length), SQL_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(Select("CAST('abcde' AS VARCHAR(20))"));
+    EXPECT_EQ(length, 5);
+}
