@@ -43,7 +43,7 @@ public:
 	virtual bool buildDlgChild( HWND hWndParent );
 	virtual bool isAdmin( const char *userName );
 	virtual bool createDialogIndirect( CServiceTabUsers *parentTabCtrl );
-	void addColumnToListView( HWND hWnd, int i, char *name, int width );
+	void addColumnToListView( HWND hWnd, int i, const char *name, int width );
 
 	void notImplemented( HWND hWndLV );
 

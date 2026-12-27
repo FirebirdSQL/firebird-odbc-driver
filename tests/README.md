@@ -7,7 +7,7 @@ Google Test-based test suite for the Firebird ODBC driver. Tests the driver thro
 1. **Firebird Server** — a running Firebird 3.0+ instance with a test database  
 2. **Firebird ODBC Driver** — pre-built and registered as an ODBC data source (or referenced via a `Driver=` connection string)  
 3. **CMake** ≥ 3.14  
-4. **C++17 compiler** (MSVC 2022, GCC 9+, Clang 10+)
+4. **C++20 compiler** (Visual Studio 2022, GCC 11+, Clang 14+)
 5. **Google Test** — installed and discoverable via `find_package(GTest CONFIG REQUIRED)`
 
 ### Windows-specific
