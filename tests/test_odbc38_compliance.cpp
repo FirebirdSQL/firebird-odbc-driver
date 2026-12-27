@@ -113,20 +113,27 @@ TEST_F(Odbc38ConnectedTest, ReportsStreamedOutputParameters) {
                                         | 0x10 /* SQL_GD_OUTPUT_PARAMS */));
 }
 
-// The other optional features of ODBC 3.8
-TEST_F(Odbc38ConnectedTest, OptionalFeaturesReportNotCapable) {
+// The other optional features of ODBC 3.8. unixODBC can't do asynchronous connections.
+TEST_F(Odbc38ConnectedTest, OptionalFeaturesAreReported) {
     REQUIRE_FIREBIRD_CONNECTION();
 
+#ifdef _WIN32
+    const SQLUINTEGER asyncConnections = 1;
+#else
+    const SQLUINTEGER asyncConnections = 0;
+#endif
     for (int type : {10023 /* SQL_ASYNC_DBC_FUNCTIONS */, 10024 /* SQL_DRIVER_AWARE_POOLING_SUPPORTED */,
                      10025 /* SQL_ASYNC_NOTIFICATION */}) {
         SQLUINTEGER value = 0xFFFF;
         SQLRETURN ret = SQLGetInfo(hDbc, (SQLUSMALLINT)type, &value, sizeof(value), nullptr);
         ASSERT_TRUE(SQL_SUCCEEDED(ret)) << "type " << type << ": " << GetOdbcError(SQL_HANDLE_DBC, hDbc);
-        EXPECT_EQ(value, 0u) << "type " << type;
+        EXPECT_EQ(value, type == 10023 ? asyncConnections : 0u) << "type " << type;
     }
 
     EXPECT_EQ(SQLSetConnectAttr(hDbc, 117 /* SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE */,
-                                (SQLPOINTER)(intptr_t)1, SQL_IS_UINTEGER), SQL_ERROR);
+                                (SQLPOINTER)(intptr_t)1, SQL_IS_UINTEGER), asyncConnections ? SQL_SUCCESS : SQL_ERROR);
+    if (asyncConnections)
+        EXPECT_EQ(SQLSetConnectAttr(hDbc, 117, (SQLPOINTER)0, SQL_IS_UINTEGER), SQL_SUCCESS);
 }
 
 // The driver manager doesn't check the range 0x4000-0x7FFF for a driver of ODBC 3.8
