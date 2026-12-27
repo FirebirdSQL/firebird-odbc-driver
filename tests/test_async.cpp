@@ -2,9 +2,8 @@
 
 #include "test_helpers.h"
 
-#include <atomic>
+#include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -223,20 +222,17 @@ TEST_F(AsyncTest, TextIsCopied) {
     // Another statement keeps the connection busy, so this one has to wait before it reads the text
     SQLHSTMT other = AllocExtraStmt();
     SetAsync(other, true);
-    const std::string slow = WorkFor(1000);
-    ASSERT_EQ(SQLExecDirect(other, (SQLCHAR*)slow.c_str(), SQL_NTS), SQL_STILL_EXECUTING);
-    WaitUntilItRuns();
+    ASSERT_NO_FATAL_FAILURE(StartEndless());
 
     std::string sql = "SELECT 'first' FROM RDB$DATABASE";
-    ASSERT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)&sql[0], (SQLINTEGER)sql.size()), SQL_STILL_EXECUTING);
+    ASSERT_EQ(SQLExecDirect(other, (SQLCHAR*)&sql[0], (SQLINTEGER)sql.size()), SQL_STILL_EXECUTING);
     std::fill(sql.begin(), sql.end(), '?');
-    ASSERT_EQ(Exec(hStmt, sql), SQL_SUCCESS) << Error(hStmt);
-    ASSERT_EQ(Wait([&] { return SQLFetch(hStmt); }), SQL_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(StopEndless());
+    ASSERT_EQ(Exec(other, sql), SQL_SUCCESS) << Error(other);
+    ASSERT_EQ(Wait([&] { return SQLFetch(other); }), SQL_SUCCESS);
     char text[20] = "";
-    ASSERT_EQ(Wait([&] { return SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), nullptr); }), SQL_SUCCESS);
+    ASSERT_EQ(Wait([&] { return SQLGetData(other, 1, SQL_C_CHAR, text, sizeof(text), nullptr); }), SQL_SUCCESS);
     EXPECT_STREQ(text, "first");
-
-    EXPECT_EQ(Exec(other, slow), SQL_SUCCESS) << Error(other);
     SQLFreeHandle(SQL_HANDLE_STMT, other);
 }
 
@@ -297,26 +293,12 @@ TEST_F(AsyncTest, TwoConnectionsWorkInParallel) {
     ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt)));
     SetAsync(stmt, true);
 
-    // Each notes when it began and ended
-    const std::string sql =
-        "EXECUTE BLOCK AS DECLARE B TIMESTAMP; DECLARE E TIMESTAMP; DECLARE N INTEGER; BEGIN B = CAST('NOW' AS TIMESTAMP); E = B; "
-        "WHILE (DATEDIFF(MILLISECOND FROM B TO E) < 1000) DO E = CAST('NOW' AS TIMESTAMP); "
-        "N = RDB$SET_CONTEXT('USER_SESSION', 'B', DATEDIFF(MILLISECOND FROM TIMESTAMP '2020-01-01 00:00:00' TO B)); "
-        "N = RDB$SET_CONTEXT('USER_SESSION', 'E', DATEDIFF(MILLISECOND FROM TIMESTAMP '2020-01-01 00:00:00' TO E)); END";
-    SQLHSTMT both[2] = {hStmt, stmt};
-    SQLRETURN results[2] = {SQL_STILL_EXECUTING, SQL_STILL_EXECUTING};
-    const auto end = Clock::now() + std::chrono::seconds(60);
-    while ((results[0] == SQL_STILL_EXECUTING || results[1] == SQL_STILL_EXECUTING) && Clock::now() < end)
-        for (int n = 0; n < 2; ++n)
-            if (results[n] == SQL_STILL_EXECUTING) results[n] = SQLExecDirect(both[n], (SQLCHAR*)sql.c_str(), SQL_NTS);
-    EXPECT_EQ(results[0], SQL_SUCCESS) << Error(hStmt);
-    EXPECT_EQ(results[1], SQL_SUCCESS) << Error(stmt);
-    auto time = [](SQLHSTMT each, const std::string& name) {
-        const std::string text = ReadAll(each, "SELECT RDB$GET_CONTEXT('USER_SESSION', '" + name + "') FROM RDB$DATABASE");
-        return std::strtoll(text.c_str(), nullptr, 10);
-    };
-    EXPECT_LT(time(stmt, "B"), time(hStmt, "E")) << "the second began after the first had ended";
-    EXPECT_GT(time(stmt, "B"), 0);
+    // The second works from beginning to end while the first is still executing
+    ASSERT_NO_FATAL_FAILURE(StartEndless());
+    EXPECT_EQ(Exec(stmt, WorkFor(50)), SQL_SUCCESS) << Error(stmt);
+    EXPECT_EQ(ReadAll(stmt, "SELECT 1 FROM RDB$DATABASE"), "1|\n");
+    EXPECT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)ENDLESS, SQL_NTS), SQL_STILL_EXECUTING);
+    ASSERT_NO_FATAL_FAILURE(StopEndless());
 
     SQLFreeHandle(SQL_HANDLE_STMT, stmt);
     SQLDisconnect(dbc);
