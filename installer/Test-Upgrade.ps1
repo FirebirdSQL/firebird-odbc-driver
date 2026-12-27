@@ -45,7 +45,7 @@ foreach ($folder in $Dlls.Keys) {
 
 # Somebody has turned on connection pools
 $timeout = 77
-foreach ($key in $driverKeys) { Set-ItemProperty $key -Name CPTimeout -Value "$($timeout++)" -Type String }
+foreach ($key in $driverKeys) { Set-ItemProperty $key -Name CPTimeout -Value "$(($timeout++))" -Type String }
 
 Invoke-Msi '/i' $NewMsi
 $timeout = 77
