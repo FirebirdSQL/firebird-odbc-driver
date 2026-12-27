@@ -152,9 +152,10 @@ bool OdbcConnection::enlistTransaction( SQLPOINTER transaction )
 		static int J = 0;
 
 		SinkGuid.Data3 = ++J;
+		char resourceManagerName[] = "OdbcJdbcRm";	// it takes no constant
 
 		hr = resourceManagerFactory->Create( &SinkGuid,
-											"OdbcJdbcRm", 
+											resourceManagerName,
 											ptISink, 
 											&ptIResMgr );
 	}

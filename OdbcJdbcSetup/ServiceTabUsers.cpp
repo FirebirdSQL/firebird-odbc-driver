@@ -74,17 +74,17 @@ bool CServiceTabUsers::OnInitDialog( HWND hDlg )
 
 	tabData.childTab[0] = users.getObject();
 	users.buildDlgChild( hWndTab );
-    tie.pszText = " Users "; 
+    tie.pszText = (LPSTR)" Users "; 
     TabCtrl_InsertItem( hWndTab, 0, &tie );
 /*
 	tabData.childTab[1] = roles.getObject();
 	roles.buildDlgChild( hWndTab );
-    tie.pszText = " Roles "; 
+    tie.pszText = (LPSTR)" Roles "; 
     TabCtrl_InsertItem( hWndTab, 1, &tie );
 
 	tabData.childTab[2] = members.getObject();
 	members.buildDlgChild( hWndTab );
-    tie.pszText = " MemberShips "; 
+    tie.pszText = (LPSTR)" MemberShips "; 
     TabCtrl_InsertItem( hWndTab, 2, &tie );
 */
     SetWindowLongPtr( hWndTab, GW_USERDATA, (intptr_t)&tabData ); 

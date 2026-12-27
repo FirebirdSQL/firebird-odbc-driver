@@ -63,7 +63,7 @@ protected:
     // returned: the first call can come before the statement has started
     void CancelLater(SQLHSTMT stmt, int ms) {
         returned = false;
-        threads.emplace_back([=] {
+        threads.emplace_back([this, stmt, ms] {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             for (int i = 0; i < 100 && !returned; ++i) {
                 SQLCancel(stmt);
