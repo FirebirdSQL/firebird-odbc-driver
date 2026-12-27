@@ -74,6 +74,7 @@ public:
 	SQLRETURN sqlColAttribute( int column, int fieldId, SQLPOINTER attributePtr, int bufferLength, SQLSMALLINT *strLengthPtr, SQLPOINTER numericAttributePtr );
 #endif
 	SQLRETURN sqlFetchScroll (int orientation, int offset);
+	SQLRETURN refreshRows( int row, int lockType );
 	SQLRETURN sqlFetchScrollCursorStatic(int orientation, int offset);
 	SQLRETURN sqlSetPos (SQLUSMALLINT rowNumber, SQLUSMALLINT operation, SQLUSMALLINT lockType);
 	SQLRETURN sqlBulkOperations( int operation );
