@@ -375,6 +375,139 @@ TEST_F(SetPosTest, InvalidOperationReturnsInvalidAttribute) {
     EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY092");
 }
 
+// ===== SQL_POSITION moves inside the current rowset =====
+
+class SetPositionTest : public SetPosTest {
+protected:
+    SQLINTEGER ids[3] = {};
+
+    // Seven rows; the cursor is static, or forward-only
+    void Open(bool scrollable, int rowsetSize) {
+        for (int i = 4; i <= 7; ++i)
+            ExecDirect(("INSERT INTO ODBC_TEST_SETPOS (ID, VAL) VALUES (" + std::to_string(i) + ", 'val" + std::to_string(i) + "')").c_str());
+        Commit();
+        ReallocStmt();
+        SQLSetStmtAttr(hStmt, SQL_ATTR_USE_BOOKMARKS, (SQLPOINTER)SQL_UB_VARIABLE, 0);
+        if (scrollable)
+            ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_STATIC, 0), SQL_SUCCESS);
+        ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)(intptr_t)rowsetSize, 0), SQL_SUCCESS);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt,
+            (SQLCHAR*)"SELECT ID, VAL FROM ODBC_TEST_SETPOS ORDER BY ID", SQL_NTS))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_SLONG, ids, 0, NULL), SQL_SUCCESS);
+    }
+    SQLRETURN Position(int row) {
+        return SQLSetPos(hStmt, (SQLUSMALLINT)row, SQL_POSITION, SQL_LOCK_NO_CHANGE);
+    }
+    // The value, the bookmark and the row number must all belong to this row
+    void ExpectRow(int id) {
+        char text[20] = {};
+        SQLLEN length = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 2, SQL_C_CHAR, text, sizeof(text), &length))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(std::string(text), "val" + std::to_string(id));
+        SQLINTEGER bookmark = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 0, SQL_C_VARBOOKMARK, &bookmark, sizeof(bookmark), &length))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(bookmark, id);
+        SQLULEN number = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetStmtAttr(hStmt, SQL_ATTR_ROW_NUMBER, &number, 0, NULL)));
+        EXPECT_EQ(number, (SQLULEN)id);
+    }
+    void ExpectRefused(int row, const char* state) {
+        EXPECT_EQ(Position(row), SQL_ERROR) << row;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), state) << row;
+    }
+};
+
+TEST_F(SetPositionTest, CountsFromTheCurrentRowset) {
+    ASSERT_NO_FATAL_FAILURE(Open(true, 3));
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_ABSOLUTE, 3), SQL_SUCCESS);   // 3 4 5
+    ExpectRow(3);   // a fetch puts the cursor on the first row
+    for (int row : {3, 1, 2, 2}) {
+        ASSERT_EQ(Position(row), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ExpectRow(2 + row);
+    }
+    EXPECT_EQ(ids[0], 3);   // the bound buffers stay as they are
+    EXPECT_EQ(ids[2], 5);
+}
+
+// Each fetch counts from the start of the rowset, wherever the cursor is in it
+TEST_F(SetPositionTest, DoesNotMoveTheRowset) {
+    ASSERT_NO_FATAL_FAILURE(Open(true, 2));
+    const struct { SQLSMALLINT orientation; SQLLEN offset; int first; } fetches[] = {
+        {SQL_FETCH_ABSOLUTE, 2, 2}, {SQL_FETCH_NEXT, 0, 4}, {SQL_FETCH_RELATIVE, 0, 4},
+        {SQL_FETCH_RELATIVE, 1, 5}, {SQL_FETCH_PRIOR, 0, 3}, {SQL_FETCH_NEXT, 0, 5}, {SQL_FETCH_LAST, 0, 6},
+        {SQL_FETCH_PRIOR, 0, 4}};
+    for (const auto& fetch : fetches) {
+        SCOPED_TRACE(fetch.first);
+        ASSERT_EQ(SQLFetchScroll(hStmt, fetch.orientation, fetch.offset), SQL_SUCCESS);
+        EXPECT_EQ(ids[0], fetch.first);
+        EXPECT_EQ(ids[1], fetch.first + 1);
+        ASSERT_EQ(Position(1), SQL_SUCCESS);
+        ASSERT_EQ(Position(2), SQL_SUCCESS);
+        ExpectRow(fetch.first + 1);
+    }
+}
+
+TEST_F(SetPositionTest, WorksAfterAFetchByBookmark) {
+    ASSERT_NO_FATAL_FAILURE(Open(true, 3));
+    SQLINTEGER bookmark = 4;
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_FETCH_BOOKMARK_PTR, &bookmark, 0), SQL_SUCCESS);
+    for (int offset : {0, -2}) {
+        ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_BOOKMARK, offset), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(ids[0], 4 + offset);
+        ASSERT_EQ(Position(3), SQL_SUCCESS);
+        ExpectRow(6 + offset);
+    }
+}
+
+// SQLGetData returns a long value in parts; positioning begins it again
+TEST_F(SetPositionTest, BeginsTheValueAgain) {
+    ASSERT_NO_FATAL_FAILURE(Open(true, 2));
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    char part[4] = {};
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(Position(2), SQL_SUCCESS);
+        EXPECT_EQ(SQLGetData(hStmt, 2, SQL_C_CHAR, part, sizeof(part), NULL), SQL_SUCCESS_WITH_INFO);
+        EXPECT_STREQ(part, "val");
+    }
+    EXPECT_EQ(SQLGetData(hStmt, 2, SQL_C_CHAR, part, sizeof(part), NULL), SQL_SUCCESS);
+    EXPECT_STREQ(part, "2");
+}
+
+TEST_F(SetPositionTest, RefusesRowsOutsideTheRowset) {
+    ASSERT_NO_FATAL_FAILURE(Open(true, 3));
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    ExpectRefused(4, "HY107");
+    ExpectRefused(0, "HY109");
+    ExpectRow(1);   // nothing has moved
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_ABSOLUTE, 6), SQL_SUCCESS);   // 6 7
+    ExpectRefused(3, "HY107");
+    ASSERT_EQ(Position(2), SQL_SUCCESS);
+    ExpectRow(7);
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    EXPECT_EQ(Position(1), SQL_ERROR);
+}
+
+// A forward-only cursor keeps only the row that was fetched last
+TEST_F(SetPositionTest, ForwardOnlyCursorStaysWhereItIs) {
+    ASSERT_NO_FATAL_FAILURE(Open(false, 1));
+    for (int id : {1, 2}) {
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        ASSERT_EQ(Position(1), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ExpectRow(id);
+        ExpectRefused(2, "HY107");
+    }
+    ReallocStmt();
+    ExecDirect("DELETE FROM ODBC_TEST_SETPOS WHERE ID > 3");
+    Commit();
+    ASSERT_NO_FATAL_FAILURE(Open(false, 3));
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    ExpectRefused(1, "HY109");
+    ASSERT_EQ(Position(3), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ExpectRow(3);
+    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    EXPECT_EQ(ids[0], 4);
+}
+
 TEST_F(SetPosTest, PositionStillSucceeds) {
     SQLRETURN rc = SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE,
         (SQLPOINTER)(intptr_t)SQL_CURSOR_STATIC, 0);
@@ -382,6 +515,7 @@ TEST_F(SetPosTest, PositionStillSucceeds) {
     rc = SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_SCROLLABLE,
         (SQLPOINTER)(intptr_t)SQL_SCROLLABLE, 0);
     ASSERT_TRUE(SQL_SUCCEEDED(rc));
+    SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)3, 0);
     rc = SQLExecDirect(hStmt,
         (SQLCHAR*)"SELECT ID, VAL FROM ODBC_TEST_SETPOS ORDER BY ID", SQL_NTS);
     ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
@@ -391,8 +525,6 @@ TEST_F(SetPosTest, PositionStillSucceeds) {
     rc = SQLSetPos(hStmt, 3, SQL_POSITION, SQL_LOCK_NO_CHANGE);
     EXPECT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
 
-    rc = SQLFetchScroll(hStmt, SQL_FETCH_RELATIVE, 0);
-    ASSERT_TRUE(SQL_SUCCEEDED(rc)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     SQLINTEGER id = 0;
     SQLLEN ind = 0;
     SQLGetData(hStmt, 1, SQL_C_SLONG, &id, 0, &ind);
