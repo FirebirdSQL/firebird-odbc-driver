@@ -346,3 +346,85 @@ TEST_F(WideFunctionsTest, BrowseConnect) {
     }
     SQLFreeHandle(SQL_HANDLE_DBC, dbc);
 }
+
+// ===== Buffers for text that are measured in bytes =====
+
+// ODBC wants an even number of bytes. unixODBC passes odd ones on, the driver manager of
+// Windows may refuse them itself, with the same error.
+class OddLengthTest : public OdbcConnectedTest {
+protected:
+    SQLWCHAR text[64];
+
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        std::fill(std::begin(text), std::end(text), (SQLWCHAR)0x7e7e);
+    }
+
+    void ExpectRefused(SQLRETURN ret, SQLSMALLINT type, SQLHANDLE handle) {
+        EXPECT_EQ(ret, SQL_ERROR);
+        EXPECT_EQ(GetSqlState(type, handle), "HY090");
+        EXPECT_EQ(text[0], 0x7e7e) << "written";
+    }
+
+    void ExpectWorks(SQLRETURN ret, SQLSMALLINT type, SQLHANDLE handle) {
+        EXPECT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(type, handle);
+        EXPECT_NE(text[0], 0x7e7e) << "not written";
+        text[0] = 0x7e7e;
+    }
+};
+
+TEST_F(OddLengthTest, GetInfo) {
+    SQLSMALLINT length = 0;
+    for (SQLSMALLINT size : {1, 3, 63, 127})
+        ExpectRefused(SQLGetInfoW(hDbc, SQL_DBMS_NAME, text, size, &length), SQL_HANDLE_DBC, hDbc);
+    ExpectWorks(SQLGetInfoW(hDbc, SQL_DBMS_NAME, text, 126, &length), SQL_HANDLE_DBC, hDbc);
+
+    // The length doesn't matter for numbers
+    SQLUSMALLINT number = 0;
+    EXPECT_EQ(SQLGetInfoW(hDbc, SQL_MAX_COLUMN_NAME_LEN, &number, 1, nullptr), SQL_SUCCESS);
+    EXPECT_GT(number, 0);
+}
+
+TEST_F(OddLengthTest, ColAttribute) {
+    ExecDirect("SELECT RDB$RELATION_ID AS \"Column\" FROM RDB$DATABASE");
+    SQLSMALLINT length = 0;
+    for (SQLSMALLINT size : {1, 3, 127})
+        ExpectRefused(SQLColAttributeW(hStmt, 1, SQL_DESC_NAME, text, size, &length, nullptr), SQL_HANDLE_STMT, hStmt);
+    ExpectWorks(SQLColAttributeW(hStmt, 1, SQL_DESC_NAME, text, 126, &length, nullptr), SQL_HANDLE_STMT, hStmt);
+
+    SQLLEN number = 0;
+    EXPECT_EQ(SQLColAttributeW(hStmt, 1, SQL_DESC_TYPE, nullptr, 1, nullptr, &number), SQL_SUCCESS);
+    EXPECT_NE(number, 0);
+}
+
+TEST_F(OddLengthTest, GetDescField) {
+    ExecDirect("SELECT RDB$RELATION_ID AS \"Column\" FROM RDB$DATABASE");
+    SQLHDESC ird = SQL_NULL_HDESC;
+    ASSERT_EQ(SQLGetStmtAttr(hStmt, SQL_ATTR_IMP_ROW_DESC, &ird, 0, nullptr), SQL_SUCCESS);
+    SQLINTEGER length = 0;
+    for (SQLINTEGER size : {1, 3, 127})
+        ExpectRefused(SQLGetDescFieldW(ird, 1, SQL_DESC_NAME, text, size, &length), SQL_HANDLE_DESC, ird);
+    ExpectWorks(SQLGetDescFieldW(ird, 1, SQL_DESC_NAME, text, 126, &length), SQL_HANDLE_DESC, ird);
+}
+
+TEST_F(OddLengthTest, GetConnectAttr) {
+    std::vector<SQLWCHAR> catalog(1000, 0);
+    SQLINTEGER length = 0;
+    EXPECT_EQ(SQLGetConnectAttrW(hDbc, SQL_ATTR_CURRENT_CATALOG, text, 127, &length), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "HY090");
+    EXPECT_EQ(SQLGetConnectAttrW(hDbc, SQL_ATTR_CURRENT_CATALOG, catalog.data(), 2000, &length), SQL_SUCCESS);
+    EXPECT_NE(catalog[0], 0);
+}
+
+// An error must not get lost because of the length. The driver itself is asked.
+TEST_F(OddLengthTest, DiagnosticsAreStillRead) {
+    SQLHSTMT driver = hStmt;
+    ASSERT_EQ(SQLGetInfo(hDbc, SQL_DRIVER_HSTMT, &driver, sizeof(driver), nullptr), SQL_SUCCESS);
+    auto execute = DriverFunction<SQLRETURN (SQL_API*)(SQLHSTMT, SQLCHAR*, SQLINTEGER)>(driver, "SQLExecDirect");
+    auto diagnose = DriverFunction<SQLRETURN (SQL_API*)(SQLSMALLINT, SQLHANDLE, SQLSMALLINT, SQLSMALLINT, SQLPOINTER, SQLSMALLINT, SQLSMALLINT*)>(driver, "SQLGetDiagFieldW");
+    ASSERT_TRUE(execute && diagnose);
+    ASSERT_EQ(execute(driver, (SQLCHAR*)"SELECT NOTHING FROM NOWHERE", SQL_NTS), SQL_ERROR);
+    SQLSMALLINT length = 0;
+    EXPECT_TRUE(SQL_SUCCEEDED(diagnose(SQL_HANDLE_STMT, driver, 1, SQL_DIAG_MESSAGE_TEXT, text, 127, &length)));
+    EXPECT_NE(text[0], 0x7e7e);
+}
