@@ -6,6 +6,7 @@ EXPORTS
 	SQLAllocStmt
 	SQLBindCol 
 	SQLCancel 
+	SQLCancelHandle
 	SQLColAttributes 
 	SQLConnect 
 	SQLDescribeCol 

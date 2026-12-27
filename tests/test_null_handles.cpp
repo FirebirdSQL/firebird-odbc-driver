@@ -158,6 +158,7 @@ TEST_F(NullHandleTests, EveryFunctionRefusesNull) {
     CHECK_FUNCTION(SQLAllocStmt);
     CHECK_FUNCTION(SQLBindCol);
     CHECK_FUNCTION(SQLCancel);
+    CHECK_FUNCTION(SQLCancelHandle);
     CHECK_FUNCTION(SQLColAttributes);
     CHECK_FUNCTION(SQLConnect);
     CHECK_FUNCTION(SQLDescribeCol);

@@ -215,6 +215,32 @@ SQLRETURN SQL_API SQLCancel( SQLHSTMT hStmt )
 	return ((OdbcStatement*) hStmt)->sqlCancel();
 }
 
+///// SQLCancelHandle /////	ODBC 3.8	///// ODBC
+
+#ifndef SQL_API_SQLCANCELHANDLE		// older headers of unixODBC
+extern "C" SQLRETURN SQL_API SQLCancelHandle( SQLSMALLINT handleType, SQLHANDLE handle );
+#endif
+
+SQLRETURN SQL_API SQLCancelHandle( SQLSMALLINT handleType, SQLHANDLE handle )
+{
+	TRACE ("SQLCancelHandle");
+	CHECK_HANDLE( handle );	// no lock: another thread may be executing
+
+	switch ( handleType )
+	{
+	case SQL_HANDLE_STMT:
+		return ((OdbcStatement*) handle)->sqlCancel();
+
+	case SQL_HANDLE_DBC:
+		// Firebird can't stop a connection attempt, and a commit or rollback must not be
+		// left half done. So there is nothing to stop. That is no error: success only says
+		// that the request was processed. It never stops a statement of the connection.
+		return SQL_SUCCESS;
+	}
+
+	return SQL_INVALID_HANDLE;
+}
+
 ///// SQLColAttributes /////	ODBC 1.0	///// Deprecated
 
 SQLRETURN SQL_API SQLColAttributes( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
