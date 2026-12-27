@@ -64,6 +64,48 @@ TEST_F(ConnectOptionsTest, BasicDriverConnect) {
     // If we got here, connection succeeded
 }
 
+// An attribute that nobody defines is refused, and changes nothing else
+TEST_F(ConnectOptionsTest, UnknownAttributeIsRefused) {
+    AllocEnvAndDbc();
+    Connect();
+
+    // The second one belongs to SQL Server: SQL_COPT_SS_TXN_ISOLATION
+    for (SQLINTEGER attribute : {99999, 1227, 180, 5000}) {
+        EXPECT_EQ(SQLSetConnectAttr(hDbc, attribute, (SQLPOINTER)1, 0), SQL_ERROR) << attribute;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "HY092") << attribute;
+
+        SQLINTEGER value = 0;
+        EXPECT_EQ(SQLGetConnectAttr(hDbc, attribute, &value, sizeof(value), nullptr), SQL_ERROR) << attribute;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "HY092") << attribute;
+    }
+
+    SQLUINTEGER autocommit = 0;
+    ASSERT_EQ(SQLGetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, &autocommit, 0, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(autocommit, (SQLUINTEGER)SQL_AUTOCOMMIT_ON);
+}
+
+// Programs set these for every driver, and must still work
+TEST_F(ConnectOptionsTest, UnusedOdbcAttributesAreAccepted) {
+    AllocEnvAndDbc();
+    Connect();
+
+    for (SQLINTEGER attribute : {SQL_ATTR_CONNECTION_TIMEOUT, SQL_ATTR_QUIET_MODE, SQL_ATTR_METADATA_ID})
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(hDbc, attribute, (SQLPOINTER)0, 0)))
+            << attribute << ": " << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+}
+
+// The driver manager keeps it until the connection exists. The connection must work.
+TEST_F(ConnectOptionsTest, UnknownAttributeBeforeConnecting) {
+    AllocEnvAndDbc();
+    SQLSetConnectAttr(hDbc, 99999, (SQLPOINTER)1, 0);
+    Connect();
+
+    SQLHSTMT hStmt = SQL_NULL_HSTMT;
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt), SQL_SUCCESS);
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS)));
+    SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+}
+
 // Test that autocommit attribute persists across SQLDriverConnect
 // (ported from psqlodbc test_setting_attribute_before_connect)
 TEST_F(ConnectOptionsTest, AutocommitPersistsAcrossConnect) {

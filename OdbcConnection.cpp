@@ -475,6 +475,16 @@ SQLRETURN OdbcConnection::resetConnection()
 	return sqlSuccess();
 }
 
+// Attributes of ODBC that can be set on a connection, whether the driver uses them or not
+static bool isOdbcConnectAttr( SQLINTEGER attribute )
+{
+	return ( attribute >= SQL_QUERY_TIMEOUT && attribute <= SQL_ROW_NUMBER )	// 0 - 14, programs of ODBC 2 set options of statements here
+		|| ( attribute >= SQL_ACCESS_MODE && attribute <= 121 )					// 101 - 121 (SQL_ATTR_ASYNC_DBC_NOTIFICATION_CONTEXT)
+		|| ( attribute >= 1207 && attribute <= 1209 )							// SQL_ATTR_ENLIST_IN_DTC, _ENLIST_IN_XA, _CONNECTION_DEAD
+		|| attribute == SQL_ATTR_AUTO_IPD
+		|| attribute == SQL_ATTR_METADATA_ID;
+}
+
 SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER stringLength )
 {
 	clearErrors();
@@ -586,6 +596,12 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 
 		requeueEvents();
 		break;
+
+	default:
+		// Those that ODBC defines but the driver doesn't use are ignored: an error
+		// would stop programs that set them for every driver
+		if ( !isOdbcConnectAttr( attribute ) )
+			return sqlReturn( SQL_ERROR, "HY092", "Invalid attribute/option identifier" );
 	}
 
 	return sqlSuccess();
@@ -2326,15 +2342,10 @@ SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int b
 		string = databaseName;
 		break;
 
-	case SQL_LOGIN_TIMEOUT:			//   103
-	case SQL_OPT_TRACE:				//   104
-	case SQL_OPT_TRACEFILE:			//   105
-	case SQL_TRANSLATE_DLL:			//   106
-	case SQL_TRANSLATE_OPTION:		//   107
-	case SQL_QUIET_MODE:			//   111
-	case SQL_PACKET_SIZE:			//   112
-
 	default:
+		if ( !isOdbcConnectAttr( attribute ) )
+			return sqlReturn( SQL_ERROR, "HY092", "Invalid attribute/option identifier" );
+
 		return sqlReturn (SQL_ERROR, "HYC00", "Optional feature not implemented");
 	}
 
