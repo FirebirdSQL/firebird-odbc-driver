@@ -218,6 +218,29 @@ jobs:
           Write-Host "PASS: Both 64-bit and 32-bit drivers installed correctly"
         }
 
+    - name: Verify that pooling is off unless asked for
+      shell: pwsh
+      run: |
+        $keys = @('HKLM:\SOFTWARE\WOW6432Node\ODBC\ODBCINST.INI\Firebird ODBC Driver')
+        if ('${{ matrix.expect-x86 }}' -eq 'true') { $keys += 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\Firebird ODBC Driver' }
+        $msi = '"${{ steps.find-msi.outputs.msi_path }}"'
+
+        foreach ($key in $keys) {
+          if ((Get-ItemProperty $key).PSObject.Properties['CPTimeout']) { throw "CPTimeout is set in $key" }
+        }
+        foreach ($arguments in "/x $msi", "/i $msi CPTIMEOUT=120") {
+          $proc = Start-Process msiexec.exe -ArgumentList "$arguments /qn /l*v pool.log" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            Get-Content pool.log -Tail 50
+            throw "msiexec $arguments failed with exit code $($proc.ExitCode)"
+          }
+        }
+        foreach ($key in $keys) {
+          $value = (Get-ItemProperty $key).PSObject.Properties['CPTimeout'].Value
+          if ($value -ne '120') { throw "CPTimeout in $key is '$value' and not 120" }
+        }
+        Write-Host "PASS: CPTIMEOUT=120 turns pooling on"
+
     - name: Uninstall MSI
       shell: pwsh
       run: |
