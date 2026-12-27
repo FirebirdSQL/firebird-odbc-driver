@@ -96,6 +96,7 @@
 #define SETUP_SET_COMPAT_BIND "SetCompatBind"
 #define SETUP_ENABLE_COMPAT_BIND "EnableCompatBind"
 #define SETUP_ENABLE_WIRECOMPRESSION "EnableWireCompression"
+#define SETUP_CONN_SETTINGS "ConnSettings"
 
 #define FLAG_DATABASEACCESS	"DatabaseAccess"
 

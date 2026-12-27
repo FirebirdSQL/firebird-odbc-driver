@@ -79,6 +79,7 @@ public:
 	JString		locktimeout;
 	JString		safeThread;
 	JString		setCompatBindStr;
+	JString		connSettings;
 	JString		enableCompatBind;
 	JString		enableWireCompression;
 	ULONG		serviceDb;

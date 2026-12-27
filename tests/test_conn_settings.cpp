@@ -1,97 +1,155 @@
-// test_conn_settings.cpp — Tests for ConnSettings (SQL on connect) feature (Task 4.6)
+// tests/test_conn_settings.cpp — ConnSettings: SQL that is executed after connecting
+
 #include "test_helpers.h"
 
-// ============================================================================
-// ConnSettingsTest: Verify SQL is executed during connection
-// ============================================================================
-class ConnSettingsTest : public ::testing::Test {
+#include <cstring>
+#include <string>
+
+class ConnSettingsTest : public OdbcConnectedTest {
 protected:
-    SQLHENV hEnv = SQL_NULL_HENV;
-    SQLHDBC hDbc = SQL_NULL_HDBC;
-    SQLHSTMT hStmt = SQL_NULL_HSTMT;
-    std::string baseConnStr;
+    SQLHDBC other = SQL_NULL_HDBC;      // the connection with settings
+    std::string outString;
 
     void SetUp() override {
-        baseConnStr = GetConnectionString();
-        if (baseConnStr.empty()) {
-            GTEST_SKIP() << "FIREBIRD_ODBC_CONNECTION not set";
-        }
-
-        SQLRETURN ret = SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &hEnv);
-        ASSERT_TRUE(SQL_SUCCEEDED(ret));
-        ret = SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3, 0);
-        ASSERT_TRUE(SQL_SUCCEEDED(ret));
-        ret = SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hDbc);
-        ASSERT_TRUE(SQL_SUCCEEDED(ret));
+        OdbcConnectedTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        ExecIgnoreError("DROP TABLE CONN_SETTINGS");
+        ExecDirect("CREATE TABLE CONN_SETTINGS (T VARCHAR(40))");
+        ReallocStmt();
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &other)));
     }
 
     void TearDown() override {
-        if (hStmt != SQL_NULL_HSTMT) {
-            SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+        if (other != SQL_NULL_HDBC) {
+            SQLDisconnect(other);
+            SQLFreeHandle(SQL_HANDLE_DBC, other);
         }
-        if (hDbc != SQL_NULL_HDBC) {
-            SQLDisconnect(hDbc);
-            SQLFreeHandle(SQL_HANDLE_DBC, hDbc);
-        }
-        if (hEnv != SQL_NULL_HENV) {
-            SQLFreeHandle(SQL_HANDLE_ENV, hEnv);
-        }
+        if (hDbc != SQL_NULL_HDBC) ExecIgnoreError("DROP TABLE CONN_SETTINGS");
+        OdbcConnectedTest::TearDown();
     }
 
-    bool Connect(const std::string& connStr) {
-        SQLCHAR outBuf[1024];
-        SQLSMALLINT outLen;
-        SQLRETURN ret = SQLDriverConnect(hDbc, NULL,
-            (SQLCHAR*)connStr.c_str(), SQL_NTS,
-            outBuf, sizeof(outBuf), &outLen,
-            SQL_DRIVER_NOPROMPT);
+    bool ConnectTo(const std::string& text) {
+        SQLCHAR out[2048] = {};
+        SQLSMALLINT length = 0;
+        const SQLRETURN ret = SQLDriverConnect(other, NULL, (SQLCHAR*)text.c_str(), SQL_NTS, out, sizeof(out), &length,
+                                               SQL_DRIVER_NOPROMPT);
+        outString = (char*)out;
         return SQL_SUCCEEDED(ret);
     }
+
+    bool Connect(const std::string& settings) {
+        return ConnectTo(GetConnectionString() + ";ConnSettings=" + settings);
+    }
+
+    std::string Error() { return GetOdbcError(SQL_HANDLE_DBC, other); }
+
+    // All rows of the first column, each followed by |
+    std::string Query(SQLHDBC dbc, const char* sql) {
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt);
+        std::string rows;
+        if (!SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)sql, SQL_NTS)))
+            rows = GetOdbcError(SQL_HANDLE_STMT, stmt);
+        else
+            while (SQL_SUCCEEDED(SQLFetch(stmt))) {
+                SQLCHAR text[128] = {};
+                SQLLEN length = 0;
+                SQLGetData(stmt, 1, SQL_C_CHAR, text, sizeof(text), &length);
+                rows += length == SQL_NULL_DATA ? "null" : (char*)text;
+                rows += '|';
+            }
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        return rows;
+    }
+
+    std::string Rows() { return Query(hDbc, "SELECT T FROM CONN_SETTINGS ORDER BY T"); }
 };
 
-TEST_F(ConnSettingsTest, ConnSettingsExecutesSQL) {
-    GTEST_SKIP() << "Requires Phase 4 (Task 4.6): ConnSettings DSN attribute (not yet merged)";
-    // Connect with ConnSettings that creates a GTT (Global Temporary Table)
-    std::string connStr = baseConnStr +
-        ";ConnSettings=RECREATE GLOBAL TEMPORARY TABLE CS_TEST (X INTEGER) ON COMMIT DELETE ROWS";
+const char* const tenant = "SELECT RDB$GET_CONTEXT('USER_SESSION', 'TENANT') FROM RDB$DATABASE";
+const char* const setTenant =
+    "{EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN X = RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'seven'); END}";
 
-    ASSERT_TRUE(Connect(connStr))
-        << "Connection with ConnSettings failed: "
-        << GetOdbcError(SQL_HANDLE_DBC, hDbc);
-
-    // Verify the table was created by inserting into it
-    SQLRETURN ret = SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-
-    ret = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO CS_TEST (X) VALUES (42)", SQL_NTS);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret))
-        << "INSERT into ConnSettings-created table failed: "
-        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
-
-    // Cleanup: drop the GTT
-    SQLHSTMT dropStmt;
-    SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &dropStmt);
-    SQLExecDirect(dropStmt, (SQLCHAR*)"DROP TABLE CS_TEST", SQL_NTS);
-    SQLFreeHandle(SQL_HANDLE_STMT, dropStmt);
-    SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT);
+TEST_F(ConnSettingsTest, OneStatementIsCommitted) {
+    ASSERT_TRUE(Connect("INSERT INTO CONN_SETTINGS VALUES ('one')")) << Error();
+    EXPECT_EQ(Rows(), "one|");      // seen by another connection
 }
 
-TEST_F(ConnSettingsTest, EmptyConnSettingsIsIgnored) {
-    // An empty ConnSettings should not cause any issues
-    std::string connStr = baseConnStr + ";ConnSettings=";
-
-    ASSERT_TRUE(Connect(connStr))
-        << "Connection with empty ConnSettings failed: "
-        << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+TEST_F(ConnSettingsTest, SeveralStatements) {
+    ASSERT_TRUE(Connect("{ ;INSERT INTO CONN_SETTINGS VALUES ('a;1');; /* it's; */ INSERT INTO CONN_SETTINGS "
+                        "VALUES ('b''2') -- not; this\n ; insert into \"CONN_SETTINGS\" values ('c--3') ; }"))
+        << Error();
+    EXPECT_EQ(Rows(), "a;1|b'2|c--3|");
 }
 
-TEST_F(ConnSettingsTest, InvalidConnSettingsFailsConnection) {
-    GTEST_SKIP() << "Requires Phase 4 (Task 4.6): ConnSettings DSN attribute (not yet merged)";
-    // Invalid SQL in ConnSettings should fail the connection
-    std::string connStr = baseConnStr + ";ConnSettings=THIS IS NOT VALID SQL AT ALL";
+TEST_F(ConnSettingsTest, LaterStatementsUseEarlierOnes) {
+    ASSERT_TRUE(Connect("{RECREATE GLOBAL TEMPORARY TABLE CS_TEMP (X INTEGER) ON COMMIT PRESERVE ROWS;"
+                        "INSERT INTO CS_TEMP VALUES (42)}"))
+        << Error();
+    EXPECT_EQ(Query(other, "SELECT X FROM CS_TEMP"), "42|");
+    SQLDisconnect(other);
+    ExecIgnoreError("DROP TABLE CS_TEMP");
+}
 
-    bool connected = Connect(connStr);
-    // The connection should fail due to invalid SQL
-    EXPECT_FALSE(connected)
-        << "Expected connection to fail with invalid ConnSettings SQL";
+TEST_F(ConnSettingsTest, ExecuteBlockKeepsItsSemicolons) {
+    ASSERT_TRUE(Connect(setTenant)) << Error();
+    EXPECT_EQ(Query(other, tenant), "seven|");
+    EXPECT_EQ(Query(hDbc, tenant), "null|");
+}
+
+TEST_F(ConnSettingsTest, SettingsOfFirebird4) {
+    if (GetServerMajorVersion(hDbc) < 4) GTEST_SKIP() << "Firebird 4+ has these statements";
+    ASSERT_TRUE(Connect("{SET TIME ZONE 'America/Lima'; SET BIND OF DECFLOAT TO VARCHAR}")) << Error();
+    EXPECT_EQ(Query(other, "SELECT RDB$GET_CONTEXT('SYSTEM', 'SESSION_TIMEZONE') FROM RDB$DATABASE"), "America/Lima|");
+    EXPECT_EQ(Query(other, "SELECT CAST('1.234567890123456789012' AS DECFLOAT(34)) FROM RDB$DATABASE"),
+              "1.234567890123456789012|");
+}
+
+TEST_F(ConnSettingsTest, EmptySettingsAreIgnored) {
+    for (const char* settings : {"", "{}", "{ ; }"}) {
+        EXPECT_TRUE(Connect(settings)) << settings << ": " << Error();
+        SQLDisconnect(other);
+    }
+}
+
+TEST_F(ConnSettingsTest, AnErrorRefusesTheConnection) {
+    EXPECT_FALSE(Connect("THIS IS NOT VALID"));
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, other), "42000") << Error();
+    EXPECT_NE(Error().find("ConnSettings"), std::string::npos) << Error();
+
+    // What is not closed is reported too, and earlier statements stay
+    EXPECT_FALSE(Connect("{INSERT INTO CONN_SETTINGS VALUES ('first'); INSERT INTO CONN_SETTINGS VALUES ('open}"));
+    EXPECT_EQ(Rows(), "first|");
+
+    // The handle can be used again, and doesn't remember the settings
+    ASSERT_TRUE(ConnectTo(GetConnectionString())) << Error();
+    EXPECT_EQ(Query(other, "SELECT 1 FROM RDB$DATABASE"), "1|");
+}
+
+TEST_F(ConnSettingsTest, EndOfTransactionIsRefused) {
+    for (const char* settings : {"COMMIT", "ROLLBACK", "SET TRANSACTION"}) {
+        EXPECT_FALSE(Connect(settings)) << settings;
+        EXPECT_NE(Error().find("ConnSettings"), std::string::npos) << Error();
+        SQLDisconnect(other);
+    }
+    ASSERT_TRUE(ConnectTo(GetConnectionString())) << Error();
+}
+
+TEST_F(ConnSettingsTest, ConnectionStringOfTheDriverContainsThem) {
+    ASSERT_TRUE(Connect(setTenant)) << Error();
+    ASSERT_NE(outString.find("ConnSettings={EXECUTE BLOCK"), std::string::npos) << outString;
+    SQLDisconnect(other);
+    ASSERT_TRUE(ConnectTo(outString)) << Error();
+    EXPECT_EQ(Query(other, tenant), "seven|");
+}
+
+TEST_F(ConnSettingsTest, ExecutedAgainAfterAReset) {
+#ifdef _WIN32
+    GTEST_SKIP() << "The driver manager of Windows doesn't let programs set SQL_ATTR_RESET_CONNECTION";
+#endif
+    ASSERT_TRUE(Connect(setTenant)) << Error();
+    EXPECT_NE(Query(other, "SELECT RDB$SET_CONTEXT('USER_SESSION', 'TENANT', 'eight') FROM RDB$DATABASE"), "");
+    ASSERT_EQ(Query(other, tenant), "eight|");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(other, SQL_ATTR_RESET_CONNECTION, (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0)))
+        << Error();
+    EXPECT_EQ(Query(other, tenant), "seven|");
 }

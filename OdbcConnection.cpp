@@ -376,6 +376,7 @@ void OdbcConnection::resetConnectParameters()
 	jdbcDriver				= "";
 	pageSize				= "";
 	setCompatBindStr		= "";
+	connSettings			= "";
 	useSchemaIdentifier		= "";
 	useLockTimeoutWaitTransactions = "";
 	connectionTimeout		= loginTimeout;
@@ -466,6 +467,7 @@ SQLRETURN OdbcConnection::resetConnection()
 		}
 
 		connection->resetSession();
+		connection->executeSettings( connSettings );	// the reset has undone them
 	}
 	catch (const SQLException &ex)
 	{
@@ -810,6 +812,8 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 		}
 		else if ( IS_KEYWORD( SETUP_SET_COMPAT_BIND ) || IS_KEYWORD( KEY_DSN_SETCOMPATBIND ) )
 			setCompatBindStr = value;
+		else if ( IS_KEYWORD( SETUP_CONN_SETTINGS ) )
+			connSettings = value;
 		else if ( IS_KEYWORD(SETUP_ENABLE_COMPAT_BIND) || IS_KEYWORD( KEY_DSN_ENABLECOMPATBIND ) )
 		{
 			if (*value == 'N')
@@ -930,6 +934,14 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 		{
 			returnString += ";" KEY_FILEDSN"=";
 			returnString += (const char *)filedsn;
+		}
+
+		// A connection string can't contain a '}' in braces, only a data source can have one
+		if (!connSettings.IsEmpty() && !strchr( connSettings, '}' ))
+		{
+			returnString += ";" SETUP_CONN_SETTINGS"={";
+			returnString += (const char *)connSettings;
+			returnString += '}';
 		}
 
 		returnString += ';';
@@ -1901,6 +1913,7 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 
 		connection->openDatabase (databaseName, properties);
 		properties->release();
+		properties = NULL;
 
 		{
 			SafeEnvThread lock( env );
@@ -1914,6 +1927,9 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 		connection->setUseAppOdbcVersion( env->useAppOdbcVersion );
 		charsetCode = connection->getConnectionCharsetCode();
 		codec = WideCodec( charsetCode );
+
+		if ( databaseAccess != DROP_DB )
+			connection->executeSettings( connSettings );
 	}
 	catch (const SQLException &ex)
 	{
@@ -2014,6 +2030,9 @@ void OdbcConnection::expandConnectParameters()
 
 		if (setCompatBindStr.IsEmpty())
 			setCompatBindStr = readAttribute (SETUP_SET_COMPAT_BIND);
+
+		if (connSettings.IsEmpty())
+			connSettings = readAttribute (SETUP_CONN_SETTINGS);
 
 		if (!(defOptions & DEF_WIRECOMPRESSION))
 		{
@@ -2137,6 +2156,9 @@ void OdbcConnection::expandConnectParameters()
 
 		if (setCompatBindStr.IsEmpty())
 			setCompatBindStr = readAttributeFileDSN (SETUP_SET_COMPAT_BIND);
+
+		if (connSettings.IsEmpty())
+			connSettings = readAttributeFileDSN (SETUP_CONN_SETTINGS);
 
 		if (!(defOptions & DEF_WIRECOMPRESSION))
 		{
@@ -2276,6 +2298,7 @@ void OdbcConnection::saveConnectParameters()
 	writeAttributeFileDSN (SETUP_SAFETHREAD, safeThread ? "Y" : "N");
 	writeAttributeFileDSN (SETUP_ENABLE_COMPAT_BIND, enableCompatBind ? "Y" : "N");
 	writeAttributeFileDSN (SETUP_SET_COMPAT_BIND, setCompatBindStr);
+	writeAttributeFileDSN (SETUP_CONN_SETTINGS, connSettings);
 	writeAttributeFileDSN (SETUP_ENABLE_WIRECOMPRESSION, enableWireCompression ? "Y" : "N");
 
 	int size = (40 + (int)strlen( password )) * 2 + 1;
