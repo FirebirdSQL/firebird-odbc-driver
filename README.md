@@ -141,6 +141,10 @@ With Firebird 4 and later, client and server, the driver sends the sets of a par
 
 Arrays with BLOB or array columns, with data-at-execution parameters, with `RETURNING`, and for stored procedures are executed set by set.
 
+### GUIDs
+
+Firebird has no type for GUIDs and stores them in `BINARY(16)`, before Firebird 4 `CHAR(16) CHARACTER SET OCTETS`. `SQLGetTypeInfo` returns that name for `SQL_GUID`. The driver reports these columns as `SQL_BINARY`, because not every 16 bytes are a GUID, but programs can read and write them as `SQL_C_GUID`. This also works with columns that contain the text of a GUID. The order of the bytes is that of `GEN_UUID()` and `UUID_TO_CHAR()`.
+
 ### Types of Firebird 4
 
 ODBC has no types for `INT128`, `DECFLOAT`, and `TIME` and `TIMESTAMP` with a time zone. By default, programs get `INT128` (also `NUMERIC` and `DECIMAL` with more than 18 digits) as text, `DECFLOAT` as `DOUBLE PRECISION`, which rounds it, and the types with a time zone without the zone.
