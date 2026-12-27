@@ -171,6 +171,7 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	resultSet = NULL;
 	statement = connection->connection->createInternalStatement();
 	bulkInsert = NULL;
+	asyncCall.enabled = connect->asyncEnabled;
 	execute = &OdbcStatement::executeStatement;
 	updateCountParamArray = -1;
 	keysetSize = 0;
@@ -234,6 +235,12 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 
 OdbcStatement::~OdbcStatement()
 {
+	if ( isBusy() )
+	{
+		sqlCancel();
+		--connection->asyncCalls;
+	}
+	asyncCall.stop();
 	stopWatchdog();
 	// Descriptors of the program stay as they are
 	applicationRowDescriptor = saveApplicationRowDescriptor;
@@ -3045,9 +3052,110 @@ SQLRETURN OdbcStatement::sqlBindParameter(int parameter, int type, int cType,
 }
 
 // Called without the connection's lock, usually from another thread
+// True if the program sends or reads a parameter in parts, with SQLParamData
+bool OdbcStatement::needsSqlParamData()
+{
+	OdbcDesc *apd = applicationParamDescriptor;
+	const SQLLEN offset = apd->headBindOffsetPtr ? *apd->headBindOffsetPtr : 0;
+	const SQLLEN step = apd->headBindType ? (SQLLEN)apd->headBindType : (SQLLEN)sizeof( SQLLEN );
+
+	for ( int n = 1; n <= apd->headCount; ++n )
+	{
+		const int type = implementationParamDescriptor->getDescRecord( n )->parameterType;
+		if ( isStreamedParamType( type ) )
+			return true;
+
+		const char *indicator = (const char*)apd->getDescRecord( n )->indicatorPtr;
+		if ( !indicator || type == SQL_PARAM_OUTPUT )
+			continue;
+		for ( SQLUINTEGER row = 0; row < apd->headArraySize; ++row )
+		{
+			const SQLLEN length = *(const SQLLEN*)( indicator + offset + (SQLLEN)row * step );
+			if ( length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET )
+				return true;
+		}
+	}
+	return false;
+}
+
+// A driver can always do a call at once, even if SQL_ATTR_ASYNC_ENABLE is on
+bool OdbcStatement::canExecuteAsync( SQLUSMALLINT functionId )
+{
+	if ( !asyncCall.enabled )
+		return false;
+
+#if !defined(_WINDOWS) && !defined(ASYNC_FOR_ALL_FUNCTIONS)
+	// unixODBC (at least up to 2.3.14) mistakes the state of a statement after these functions
+	// have returned SQL_STILL_EXECUTING. When SQLFetch then finds no more rows, the statement
+	// can't be closed or freed any more.
+	switch ( functionId )
+	{
+	case SQL_API_SQLFETCH:
+	case SQL_API_SQLFETCHSCROLL:
+	case SQL_API_SQLEXTENDEDFETCH:
+	case SQL_API_SQLGETDATA:
+	case SQL_API_SQLSETPOS:
+	case SQL_API_SQLBULKOPERATIONS:
+	case SQL_API_SQLMORERESULTS:
+	case SQL_API_SQLPARAMDATA:
+		return false;
+
+	case SQL_API_SQLEXECDIRECT:
+	case SQL_API_SQLEXECUTE:
+		return !needsSqlParamData();
+	}
+#endif
+
+	return true;
+}
+
+SQLRETURN OdbcStatement::startAsyncCall( SQLUSMALLINT functionId, std::function<SQLRETURN()> work )
+{
+	++connection->asyncCalls;
+	const SQLRETURN ret = asyncCall.start( functionId, std::move( work ) );
+	if ( !isBusy() )
+		--connection->asyncCalls;
+	return ret;
+}
+
+SQLRETURN OdbcStatement::pollAsyncCall( SQLUSMALLINT functionId )
+{
+	const SQLRETURN ret = asyncCall.poll( functionId );
+	if ( !isBusy() )
+		--connection->asyncCalls;
+	return ret;
+}
+
+// SQLCancel came before the thread of the asynchronous call could begin
+SQLRETURN OdbcStatement::cancelledBeforeStart( SQLUSMALLINT functionId )
+{
+	if ( functionId == SQL_API_SQLEXECUTE || functionId == SQL_API_SQLEXECDIRECT )
+	{
+		// The results of an earlier execution must not look like those of this one
+		if ( implementationParamDescriptor->headRowsProcessedPtr )
+			*implementationParamDescriptor->headRowsProcessedPtr = 0;
+		if ( SQLUSMALLINT *status = implementationParamDescriptor->headArrayStatusPtr )
+			for ( SQLUINTEGER n = 0; n < applicationParamDescriptor->headArraySize; ++n )
+				status[n] = SQL_PARAM_UNUSED;
+	}
+
+	parameterNeedData = 0;
+	waitingForData = false;
+	needDataParamArray = false;
+	if ( hasOutputStream() )
+		sqlFreeStmt( SQL_CLOSE );
+	clearErrors();
+	return sqlReturn( SQL_ERROR, "HY008", "Operation canceled" );
+}
+
 SQLRETURN OdbcStatement::sqlCancel()
 {
 	std::unique_lock<std::mutex> lock( callMutex );
+	const bool busy = isBusy();
+
+	// The thread of the asynchronous call may still have to begin
+	if ( busy )
+		asyncCall.cancel();
 
 	// The rest of an open cursor is given up, also if this call comes between two
 	// fetches. The next execution clears it.
@@ -3055,7 +3163,7 @@ SQLRETURN OdbcStatement::sqlCancel()
 
 	if ( callDepth )
 		interruptCall( lock );
-	else if ( parameterNeedData )
+	else if ( parameterNeedData && !busy )
 	{
 		// SQL_NEED_DATA was returned: give up this execution
 		parameterNeedData = 0;
@@ -3265,7 +3373,7 @@ SQLRETURN OdbcStatement::sqlGetStmtAttr(int attribute, SQLPOINTER ptr, int buffe
 			break;
 
 		case SQL_ATTR_ASYNC_ENABLE:
-			value = 0;							// driver doesn't do async
+			value = asyncCall.enabled ? SQL_ASYNC_ENABLE_ON : SQL_ASYNC_ENABLE_OFF;
 			TRACE02(SQL_ATTR_ASYNC_ENABLE,value);
 			break;
 
@@ -4732,9 +4840,9 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 
 		case SQL_ATTR_ASYNC_ENABLE:			// 4
 			TRACE02(SQL_ATTR_ASYNC_ENABLE,(intptr_t) ptr);
-			// Every call waits until it is done
-			if ( (intptr_t) ptr != SQL_ASYNC_ENABLE_OFF )
-				return sqlReturn( SQL_ERROR, "HYC00", "Optional feature not implemented" );
+			if ( (intptr_t) ptr != SQL_ASYNC_ENABLE_OFF && (intptr_t) ptr != SQL_ASYNC_ENABLE_ON )
+				return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
+			asyncCall.enabled = (intptr_t) ptr == SQL_ASYNC_ENABLE_ON;
 			break;
 
 		case SQL_ATTR_MAX_ROWS:					// SQL_MAX_ROWS 1
