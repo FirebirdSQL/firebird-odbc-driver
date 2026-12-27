@@ -674,7 +674,10 @@ SQLRETURN OdbcStatement::updateReturnValue()
 	{
 		// Without the return value it is a query, see sqlPrepare()
 		std::string sql = returnValueCall;
-		return sqlPrepare( (SQLCHAR*)sql.c_str(), SQL_NTS );
+		const bool prepared = preparedByProgram;
+		const SQLRETURN ret = sqlPrepare( (SQLCHAR*)sql.c_str(), SQL_NTS );
+		preparedByProgram = prepared;
+		return ret;
 	}
 
 	implementationParamDescriptor->isReturnValueFirst = isFirst;
@@ -897,11 +900,13 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 		return SQL_ERROR;
 	}
 
+	preparedByProgram = true;
 	return sqlSuccess();
 }
 
 void OdbcStatement::releaseStatement()
 {
+	preparedByProgram = false;
 	eof = false;
 	cancel = false;
 	numberColumns = 0;
@@ -2003,6 +2008,10 @@ SQLRETURN OdbcStatement::sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN 
     SQLUSMALLINT InfoType;
     SQLUINTEGER InfoValuePtr = 0;
 
+	clearErrors();
+	if ( checkCursorCanChange() != SQL_SUCCESS )
+		return SQL_ERROR;
+
     switch( crowKeyset )
     {
       case SQL_SCROLL_FORWARD_ONLY:
@@ -2713,6 +2722,7 @@ SQLRETURN OdbcStatement::sqlExecDirect(SQLCHAR * sql, int sqlLength)
 {
 	ServerCall call( this );
 	int retcode = sqlPrepare (sql, sqlLength);
+	preparedByProgram = false;
 	if (retcode && retcode != SQL_SUCCESS_WITH_INFO)
 		return retcode;
 	try
@@ -4836,9 +4846,31 @@ SQLRETURN OdbcStatement::returnDataFromExtendedFetch( int row, SQLLEN bindOffset
 	return ret;
 }
 
+// The kind of cursor is chosen before the statement is prepared. unixODBC checks this itself.
+SQLRETURN OdbcStatement::checkCursorCanChange()
+{
+	if ( resultSet )
+		return sqlReturn( SQL_ERROR, "24000", "Invalid cursor state" );
+	if ( preparedByProgram )
+		return sqlReturn( SQL_ERROR, "HY011", "Attribute cannot be set now" );
+	return SQL_SUCCESS;
+}
+
 SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int length)
 {
 	clearErrors();
+
+	switch ( attribute )
+	{
+	case SQL_ATTR_CONCURRENCY:
+	case SQL_ATTR_CURSOR_TYPE:
+	case SQL_ATTR_SIMULATE_CURSOR:
+	case SQL_ATTR_USE_BOOKMARKS:
+	case SQL_ATTR_CURSOR_SCROLLABLE:
+	case SQL_ATTR_CURSOR_SENSITIVITY:
+		if ( checkCursorCanChange() != SQL_SUCCESS )
+			return SQL_ERROR;
+	}
 
 	try
 	{
