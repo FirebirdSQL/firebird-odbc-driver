@@ -1913,7 +1913,8 @@ SQLRETURN OdbcStatement::sqlBulkOperations( int operation )
 SQLRETURN OdbcStatement::sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN crowKeyset, SQLUSMALLINT crowRowset)
 {
 	bool bOk;
-    SQLUSMALLINT InfoType, InfoValuePtr;
+    SQLUSMALLINT InfoType;
+    SQLUINTEGER InfoValuePtr = 0;
 
     switch( crowKeyset )
     {
@@ -4560,6 +4561,8 @@ SQLRETURN OdbcStatement::abandonNeedData( DescRecord * binding, SQLRETURN ret )
 SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 {
 	ServerCall call( this );
+	clearErrors();
+
 	if (parameterNeedData == 0)
 		return sqlReturn (SQL_ERROR, "HY010", "Function sequence error :: OdbcStatement::sqlPutData");
 
@@ -4567,6 +4570,31 @@ SQLRETURN OdbcStatement::sqlPutData (SQLPOINTER value, SQLLEN valueSize)
 		return sqlReturn (SQL_ERROR, "HY000", "General error :: OdbcStatement::sqlPutData");
 
 	DescRecord *binding = getInputRecord (parameterNeedData);
+	const bool hasLength = isStreamedType( binding->conciseType );
+
+	if ( !value && valueSize != SQL_NULL_DATA && ( valueSize || !hasLength ) )
+		return abandonNeedData( binding, sqlReturn( SQL_ERROR, "HY009", "Invalid use of null pointer" ) );
+	if ( hasLength && valueSize < 0 && valueSize != SQL_NTS && valueSize != SQL_NULL_DATA )
+		return abandonNeedData( binding, sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length" ) );
+
+	try
+	{
+		return putData( binding, value, valueSize );
+	}
+	catch ( const SQLException &ex )
+	{
+		postError( "HY000", ex );
+	}
+	catch ( const std::exception &ex )
+	{
+		postError( "HY000", ex );
+	}
+	return abandonNeedData( binding, SQL_ERROR );	// the statement can be executed again
+}
+
+// Takes one piece of a parameter that is sent during execution
+SQLRETURN OdbcStatement::putData( DescRecord *binding, SQLPOINTER value, SQLLEN valueSize )
+{
 	std::vector<char> bytes;
 
 	if ( valueSize != SQL_NULL_DATA && binding->isBlobOrArray && isStreamedType( binding->conciseType ) )

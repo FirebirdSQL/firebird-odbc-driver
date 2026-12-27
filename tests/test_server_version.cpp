@@ -174,3 +174,21 @@ TEST_F(ServerVersionTest, ScrollOptionsReported) {
     EXPECT_TRUE(scrollOpts & SQL_SO_FORWARD_ONLY) << "Should support forward-only";
     EXPECT_TRUE(scrollOpts & SQL_SO_STATIC) << "Should support static scrollable cursors";
 }
+
+// The length of the buffer counts only for text, and the buffer may be missing
+TEST_F(ServerVersionTest, NumbersIgnoreTheBufferLength) {
+    SQLUINTEGER expected = 0;
+    ASSERT_EQ(SQLGetInfo(hDbc, SQL_GETDATA_EXTENSIONS, &expected, sizeof(expected), nullptr), SQL_SUCCESS);
+    for (SQLSMALLINT size : {0, 1, 2, 4}) {
+        SQLUINTEGER value = 0xAAAAAAAA;
+        SQLSMALLINT length = 0;
+        EXPECT_EQ(SQLGetInfo(hDbc, SQL_GETDATA_EXTENSIONS, &value, size, &length), SQL_SUCCESS);
+        EXPECT_EQ(value, expected) << size;
+        EXPECT_EQ(length, 4) << size;
+    }
+    SQLSMALLINT length = 0;
+    EXPECT_EQ(SQLGetInfo(hDbc, SQL_GETDATA_EXTENSIONS, nullptr, 0, &length), SQL_SUCCESS);
+    EXPECT_EQ(length, 4);
+    EXPECT_EQ(SQLGetInfo(hDbc, SQL_CURSOR_COMMIT_BEHAVIOR, nullptr, 0, &length), SQL_SUCCESS);
+    EXPECT_EQ(length, 2);
+}

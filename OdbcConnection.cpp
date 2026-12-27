@@ -1452,6 +1452,16 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 		break;
 
 	case SQL_FBGETPAGEDB:
+	case SQL_FBGETWALDB:
+	case SQL_FBGETSTATINFODB:
+		if ( !ptr )
+			return sqlReturn( SQL_ERROR, "HY009", "Invalid use of null pointer" );
+		break;
+	}
+
+	switch (type)
+	{
+	case SQL_FBGETPAGEDB:
 		metaData->getSqlStrPageSizeBd(ptr,maxLength,actualLength);
 		return SQL_SUCCESS;
 
@@ -1791,7 +1801,8 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 		sprintf (temp, "  %s (short) %d\n", item->name, value);
 		OutputDebugString (temp);
 #endif
-		*((SQLUSMALLINT*) ptr) = (SQLUSMALLINT) value;
+		if (ptr)
+			*((SQLUSMALLINT*) ptr) = (SQLUSMALLINT) value;
 		if (actualLength)
 			*actualLength = sizeof (SQLUSMALLINT);
 		break;
@@ -1801,18 +1812,11 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 		sprintf (temp, "  %s (int) %d\n", item->name, value);
 		OutputDebugString (temp);
 #endif
-		if ( maxLength == sizeof (SQLUSMALLINT) )
-		{
-			*((SQLUSMALLINT*) ptr) = (SQLUSMALLINT)value;
-			if (actualLength)
-				*actualLength = sizeof (SQLUSMALLINT);
-		}
-		else
-		{
+		// The length of the buffer counts only for text
+		if (ptr)
 			*((SQLUINTEGER*) ptr) = value;
-			if (actualLength)
-				*actualLength = sizeof (SQLUINTEGER);
-		}
+		if (actualLength)
+			*actualLength = sizeof (SQLUINTEGER);
 		break;
 
 	case infoUnsupported:
@@ -1820,7 +1824,8 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 		sprintf (temp, "  %s (string) %s\n", item->name, "*unsupported*");
 		OutputDebugString (temp);
 #endif
-		*((SQLUINTEGER*) ptr) = value;
+		if (ptr)
+			*((SQLUINTEGER*) ptr) = value;
 		break;
 	}
 

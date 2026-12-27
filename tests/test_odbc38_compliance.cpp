@@ -215,44 +215,54 @@ TEST_F(Odbc38ConnectedTest, OdbcInterfaceConformance) {
 
 // The driver manager of ODBC 3.8 lets programs give up a connection that was lost in a transaction.
 // SQLDisconnect must then release everything, the transaction is gone anyway.
-class LostConnectionTest : public OdbcConnectedTest, public ::testing::WithParamInterface<bool> {};
+class LostConnectionTest : public OdbcConnectedTest, public ::testing::WithParamInterface<bool> {
+protected:
+    void ReadConnectionId(SQLINTEGER& id) {
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT CURRENT_CONNECTION FROM RDB$DATABASE", SQL_NTS)))
+            << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_SLONG, &id, 0, nullptr)));
+    }
+
+    // Another connection ends this one
+    void EndConnection(SQLINTEGER id) {
+        {
+            SQLHDBC other = SQL_NULL_HDBC;
+            SQLHSTMT stmt = SQL_NULL_HSTMT;
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &other)));
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(other, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
+                                                       nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT)));
+            ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, other, &stmt)));
+            std::string sql = "DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = " + std::to_string(id);
+            EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS)))
+                << GetOdbcError(SQL_HANDLE_STMT, stmt);
+            SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+            SQLDisconnect(other);
+            SQLFreeHandle(SQL_HANDLE_DBC, other);
+        }
+
+        // The server ends the connection in the background
+        SQLINTEGER dead = SQL_CD_FALSE;
+        for (int i = 0; i < 100 && dead != SQL_CD_TRUE; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            SQLGetConnectAttr(hDbc, SQL_ATTR_CONNECTION_DEAD, &dead, 0, nullptr);
+        }
+        ASSERT_EQ(dead, SQL_CD_TRUE);
+    }
+};
 
 TEST_P(LostConnectionTest, CanBeDisconnectedAndUsedAgain) {
     REQUIRE_FIREBIRD_CONNECTION();
 
     ASSERT_TRUE(SQL_SUCCEEDED(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0)));
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT CURRENT_CONNECTION FROM RDB$DATABASE", SQL_NTS)))
-        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     SQLINTEGER id = 0;
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_SLONG, &id, 0, nullptr)));
+    ASSERT_NO_FATAL_FAILURE(ReadConnectionId(id));
 
     // With a transaction that is alive this is an error, and the connection stays
     EXPECT_EQ(SQLDisconnect(hDbc), SQL_ERROR);
     EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "25000");
 
-    {
-        SQLHDBC other = SQL_NULL_HDBC;
-        SQLHSTMT stmt = SQL_NULL_HSTMT;
-        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &other)));
-        ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(other, NULL, (SQLCHAR*)GetConnectionString().c_str(), SQL_NTS,
-                                                   nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT)));
-        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, other, &stmt)));
-        std::string sql = "DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = " + std::to_string(id);
-        EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS)))
-            << GetOdbcError(SQL_HANDLE_STMT, stmt);
-        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
-        SQLDisconnect(other);
-        SQLFreeHandle(SQL_HANDLE_DBC, other);
-    }
-
-    // The server ends the connection in the background
-    SQLINTEGER dead = SQL_CD_FALSE;
-    for (int i = 0; i < 100 && dead != SQL_CD_TRUE; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        SQLGetConnectAttr(hDbc, SQL_ATTR_CONNECTION_DEAD, &dead, 0, nullptr);
-    }
-    ASSERT_EQ(dead, SQL_CD_TRUE);
+    ASSERT_NO_FATAL_FAILURE(EndConnection(id));
 
     if (GetParam())
         EXPECT_EQ(SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_COMMIT), SQL_ERROR);
@@ -269,6 +279,41 @@ TEST_P(LostConnectionTest, CanBeDisconnectedAndUsedAgain) {
         << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     SQLCloseCursor(hStmt);
     SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+}
+
+// No exception may leave the driver: a program in C can't catch it, and ends
+TEST_P(LostConnectionTest, SendingABlobReportsTheError) {
+    REQUIRE_FIREBIRD_CONNECTION();
+    const bool wide = GetParam();
+    SQLINTEGER id = 0;
+    ASSERT_NO_FATAL_FAILURE(ReadConnectionId(id));
+    SQLCloseCursor(hStmt);
+
+    SQLLEN length = SQL_DATA_AT_EXEC;
+    ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE WHERE RDB$DESCRIPTION = ?", SQL_NTS), SQL_SUCCESS)
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, wide ? SQL_C_WCHAR : SQL_C_CHAR, wide ? SQL_WLONGVARCHAR : SQL_LONGVARCHAR,
+                               100000, 0, (SQLPOINTER)1, 0, &length), SQL_SUCCESS);
+    ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+    std::vector<char> text(60000, 'x');
+    if (wide) {
+        SQLWCHAR* units = (SQLWCHAR*)text.data();
+        std::fill(units, units + text.size() / sizeof(SQLWCHAR), (SQLWCHAR)'x');
+    }
+    ASSERT_EQ(SQLPutData(hStmt, text.data(), (SQLLEN)text.size()), SQL_SUCCESS);
+
+    ASSERT_NO_FATAL_FAILURE(EndConnection(id));
+
+    // The error comes with a piece, or at the end
+    SQLRETURN ret = SQL_SUCCESS;
+    for (int i = 0; i < 5 && ret == SQL_SUCCESS; ++i)
+        ret = SQLPutData(hStmt, text.data(), (SQLLEN)text.size());
+    if (ret == SQL_SUCCESS)
+        ret = SQLParamData(hStmt, &token);
+    EXPECT_EQ(ret, SQL_ERROR);
+    EXPECT_NE(GetOdbcError(SQL_HANDLE_STMT, hStmt), "");
 }
 
 INSTANTIATE_TEST_SUITE_P(CommitFirst, LostConnectionTest, ::testing::Bool());

@@ -211,9 +211,12 @@ static SQLRETURN colAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 		{
 			WideOutput<> CharacterAttribute( GETCONNECT_STMT( hStmt ), bufferLength, characterAttribute, stringLength );
 
-			return CharacterAttribute.finish( ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
-											(SQLPOINTER)(SQLCHAR*)CharacterAttribute, CharacterAttribute.getLength(),
-											stringLength, numericAttribute ), (OdbcStatement*) hStmt );
+			return reportErrors( hStmt, [&]
+			{
+				return CharacterAttribute.finish( ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
+												(SQLPOINTER)(SQLCHAR*)CharacterAttribute, CharacterAttribute.getLength(),
+												stringLength, numericAttribute ), (OdbcStatement*) hStmt );
+			} );
 		}
 		else
 		{
@@ -228,9 +231,12 @@ static SQLRETURN colAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 		}
 	}
 
-	return ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
-													characterAttribute, bufferLength,
-													stringLength, numericAttribute );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
+														characterAttribute, bufferLength,
+														stringLength, numericAttribute );
+	} );
 }
 
 ///// SQLColAttributesW /////	ODBC 1.0	///// Deprecated
@@ -296,17 +302,23 @@ SQLRETURN SQL_API SQLDescribeColW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 
 	// Without room nothing is written: zero is reported as truncation, less is refused
 	if ( bufferLength <= 0 )
-		return ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
-													(SQLCHAR*)columnName, bufferLength,
-													nameLength, dataType, columnSize,
-													decimalDigits, nullable );
+		return reportErrors( hStmt, [&]
+		{
+			return ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
+														(SQLCHAR*)columnName, bufferLength,
+														nameLength, dataType, columnSize,
+														decimalDigits, nullable );
+		} );
 
 	WideOutput<> ColumnName( GETCONNECT_STMT( hStmt ), bufferLength, columnName, nameLength, false );
 
-	return ColumnName.finish( ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
-													ColumnName, ColumnName.getLength(),
-													nameLength, dataType, columnSize,
-													decimalDigits, nullable ), (OdbcStatement*) hStmt );
+	return reportErrors( hStmt, [&]
+	{
+		return ColumnName.finish( ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber,
+														ColumnName, ColumnName.getLength(),
+														nameLength, dataType, columnSize,
+														decimalDigits, nullable ), (OdbcStatement*) hStmt );
+	} );
 }
 
 ///// SQLErrorW /////	ODBC 1.0	///// Deprecated
@@ -375,8 +387,11 @@ SQLRETURN SQL_API SQLGetCursorNameW( SQLHSTMT hStmt, SQLWCHAR *cursorName,
 	bool isByte = false;
 	WideOutput<> CursorName( GETCONNECT_STMT( hStmt ), bufferLength, cursorName, nameLength, isByte );
 
-	return CursorName.finish( ((OdbcStatement*) hStmt)->sqlGetCursorName( CursorName, CursorName.getLength(), nameLength ),
-							  (OdbcStatement*) hStmt );
+	return reportErrors( hStmt, [&]
+	{
+		return CursorName.finish( ((OdbcStatement*) hStmt)->sqlGetCursorName( CursorName, CursorName.getLength(), nameLength ),
+								  (OdbcStatement*) hStmt );
+	} );
 }
 
 ///// SQLPrepareW /////	ODBC 1.0	///// ISO 92
@@ -406,7 +421,10 @@ SQLRETURN SQL_API SQLSetCursorNameW( SQLHSTMT hStmt, SQLWCHAR *cursorName,
 
 	WideInput CursorName( GETCONNECT_STMT( hStmt ), cursorName, nameLength );
 
-	return ((OdbcStatement*) hStmt)->sqlSetCursorName( CursorName, CursorName.getLength() );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetCursorName( CursorName, CursorName.getLength() );
+	} );
 }
 
 ///// SQLColumnsW /////
@@ -489,14 +507,20 @@ SQLRETURN SQL_API SQLGetConnectOptionW( SQLHDBC hDbc, SQLUSMALLINT option, SQLPO
 
 			WideOutput<> ConnStrOut( (OdbcConnection*)hDbc, bufferLength, value );
 
-			return ConnStrOut.finish( ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option,
-													ConnStrOut, ConnStrOut.getLength(), NULL ), (OdbcConnection*) hDbc );
+			return reportErrors( hDbc, [&]
+			{
+				return ConnStrOut.finish( ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option,
+														ConnStrOut, ConnStrOut.getLength(), NULL ), (OdbcConnection*) hDbc );
+			} );
 		}
 	default:
 		bufferLength = 0;
 	}
 
-	return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option, value, bufferLength, NULL);
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option, value, bufferLength, NULL);
+	} );
 }
 
 ///// SQLGetInfoW /////
@@ -553,8 +577,11 @@ SQLRETURN SQL_API SQLGetInfoW( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER i
 		{
 			WideOutput<> InfoValue( (OdbcConnection*)hDbc, bufferLength, infoValue, stringLength );
 
-			return InfoValue.finish( ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, (SQLPOINTER)(SQLCHAR*)InfoValue,
-														InfoValue.getLength(), stringLength ), (OdbcConnection*) hDbc );
+			return reportErrors( hDbc, [&]
+			{
+				return InfoValue.finish( ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, (SQLPOINTER)(SQLCHAR*)InfoValue,
+															InfoValue.getLength(), stringLength ), (OdbcConnection*) hDbc );
+			} );
 		}
 		else
 		{
@@ -566,8 +593,11 @@ SQLRETURN SQL_API SQLGetInfoW( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER i
 		}
 	}
 
-	return ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, infoValue,
-													bufferLength, stringLength );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, infoValue,
+														bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetTypeInfoW /////
@@ -598,12 +628,18 @@ SQLRETURN SQL_API SQLSetConnectOptionW( SQLHDBC hDbc, SQLUSMALLINT option, SQLUL
 			// There is no length, so the value is terminated
 			WideInput Value( (OdbcConnection*)hDbc, (SQLWCHAR *)value, SQL_NTS );
 
-			return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, 
-												(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
+			return reportErrors( hDbc, [&]
+			{
+				return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, 
+													(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
+			} );
 		}
 	}
 
-	return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, (SQLPOINTER)value, 0 );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, (SQLPOINTER)value, 0 );
+	} );
 }
 
 
@@ -720,9 +756,12 @@ SQLRETURN SQL_API SQLDataSourcesW( SQLHENV hEnv,
 	WideOutput<> ServerName( NULL, bufferLength1, serverName, nameLength1, false );
 	WideOutput<> Description( NULL, bufferLength2, description, nameLength2, false );
 
-	SQLRETURN ret = ((OdbcEnv*)hEnv)->sqlDataSources( direction, ServerName,
-											ServerName.getLength(), nameLength1, Description,
-											Description.getLength(), nameLength2 );
+	SQLRETURN ret = reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*)hEnv)->sqlDataSources( direction, ServerName,
+												ServerName.getLength(), nameLength1, Description,
+												Description.getLength(), nameLength2 );
+	} );
 	return Description.finish( ServerName.finish( ret, (OdbcEnv*)hEnv ), (OdbcEnv*)hEnv );
 }
 
@@ -783,8 +822,11 @@ SQLRETURN SQL_API SQLNativeSqlW( SQLHDBC hDbc,
 	std::vector<char> native( sqlIn ? nativeSqlBufferSize( sqlIn, SqlStrIn.getLength() ) : 1 );
 	SQLINTEGER nativeLength = 0;
 
-	SQLRETURN ret = connection->sqlNativeSql( SqlStrIn, SqlStrIn.getLength(),
-											  (SQLCHAR*)native.data(), (SQLINTEGER)native.size(), &nativeLength );
+	SQLRETURN ret = reportErrors( hDbc, [&]
+	{
+		return connection->sqlNativeSql( SqlStrIn, SqlStrIn.getLength(),
+										 (SQLCHAR*)native.data(), (SQLINTEGER)native.size(), &nativeLength );
+	} );
 	if ( !SQL_SUCCEEDED( ret ) )
 		return ret;
 
@@ -938,9 +980,12 @@ SQLRETURN SQL_API SQLDriversW( SQLHENV hEnv, SQLUSMALLINT fDirection,
 	WideOutput<> DriverDesc( NULL, cbDriverDescMax, szDriverDesc, pcbDriverDesc, false );
 	WideOutput<> DriverAttributes( NULL, cbDrvrAttrMax, szDriverAttributes, pcbDrvrAttr, false );
 
-	SQLRETURN ret = ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, DriverDesc, DriverDesc.getLength(),
-										pcbDriverDesc, DriverAttributes, DriverAttributes.getLength(),
-										pcbDrvrAttr );
+	SQLRETURN ret = reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, DriverDesc, DriverDesc.getLength(),
+											pcbDriverDesc, DriverAttributes, DriverAttributes.getLength(),
+											pcbDrvrAttr );
+	} );
 	return DriverAttributes.finish( DriverDesc.finish( ret, (OdbcEnv*) hEnv ), (OdbcEnv*) hEnv );
 }
 
@@ -980,13 +1025,19 @@ SQLRETURN SQL_API SQLGetConnectAttrW( SQLHDBC hDbc,
 		{
 			WideOutput<SQLINTEGER> Value( (OdbcConnection*)hDbc, bufferLength, value, stringLength );
 
-			return Value.finish( ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute,
-											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcConnection*) hDbc );
+			return reportErrors( hDbc, [&]
+			{
+				return Value.finish( ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute,
+												(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcConnection*) hDbc );
+			} );
 		}
 	}
 
-	return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute, value,
-														bufferLength, stringLength );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute, value,
+															bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetDescFieldW /////
@@ -1016,13 +1067,19 @@ SQLRETURN SQL_API SQLGetDescFieldW( SQLHDESC hDesc, SQLSMALLINT recNumber,
 		{
 			WideOutput<SQLINTEGER> Value( GETCONNECT_DESC( hDesc ), bufferLength, value, stringLength );
 
-			return Value.finish( ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
-											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcDesc*) hDesc );
+			return reportErrors( hDesc, [&]
+			{
+				return Value.finish( ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
+												(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcDesc*) hDesc );
+			} );
 		}
 	}
 
-	return ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
-												value, bufferLength, stringLength );
+	return reportErrors( hDesc, [&]
+	{
+		return ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
+													value, bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetDescRecW /////
@@ -1039,9 +1096,12 @@ SQLRETURN SQL_API SQLGetDescRecW( SQLHDESC hDesc,
 
 	WideOutput<> Name( GETCONNECT_DESC( hDesc ), bufferLength, name, stringLength, false );
 
-	return Name.finish( ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, Name, Name.getLength(),
-											  stringLength, type, subType,
-											  length, precision, scale, nullable ), (OdbcDesc*) hDesc );
+	return reportErrors( hDesc, [&]
+	{
+		return Name.finish( ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, Name, Name.getLength(),
+												  stringLength, type, subType,
+												  length, precision, scale, nullable ), (OdbcDesc*) hDesc );
+	} );
 }
 
 ///// SQLGetDiagFieldW /////
@@ -1133,13 +1193,19 @@ SQLRETURN SQL_API SQLGetStmtAttrW( SQLHSTMT hStmt,
 		{
 			WideOutput<SQLINTEGER> Value( GETCONNECT_STMT( hStmt ), bufferLength, value, stringLength );
 
-			return Value.finish( ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute,
-											(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcStatement*) hStmt );
+			return reportErrors( hStmt, [&]
+			{
+				return Value.finish( ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute,
+												(SQLPOINTER)(SQLCHAR*)Value, Value.getLength(), stringLength ), (OdbcStatement*) hStmt );
+			} );
 		}
 	}
 
-	return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute, value,
-													bufferLength, stringLength );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute, value,
+														bufferLength, stringLength );
+	} );
 }
 
 ///// SQLSetConnectAttrW /////
@@ -1161,15 +1227,21 @@ SQLRETURN SQL_API SQLSetConnectAttrW( SQLHDBC hDbc, SQLINTEGER attribute,
 			WideInput Value( (OdbcConnection*)hDbc, (SQLWCHAR *)value,
 										stringLength == SQL_NTS ? SQL_NTS : stringLength / (int)sizeof(SQLWCHAR) );
 
-			return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute,
-														(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
+			return reportErrors( hDbc, [&]
+			{
+				return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute,
+															(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
+			} );
 		}
 	}
 
 	if ( stringLength <= SQL_LEN_BINARY_ATTR_OFFSET )
 		stringLength = -stringLength + SQL_LEN_BINARY_ATTR_OFFSET;
 
-	return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute, value, stringLength );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute, value, stringLength );
+	} );
 }
 
 ///// SQLSetDescFieldW /////
@@ -1206,13 +1278,19 @@ SQLRETURN SQL_API SQLSetDescFieldW( SQLHDESC hDesc,
 
 			WideInput Value( GETCONNECT_DESC( hDesc ), (SQLWCHAR *)value, len );
 
-			return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
-													(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
+			return reportErrors( hDesc, [&]
+			{
+				return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
+														(SQLPOINTER)(SQLCHAR*)Value, Value.getLength() );
+			} );
 		}
 	}
 
-	return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
-												value, bufferLength );
+	return reportErrors( hDesc, [&]
+	{
+		return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
+													value, bufferLength );
+	} );
 }
 
 ///// SQLSetStmtAttrW /////
@@ -1223,5 +1301,8 @@ SQLRETURN SQL_API SQLSetStmtAttrW( SQLHSTMT hStmt, SQLINTEGER attribute,
 	TRACE ("SQLSetStmtAttrW");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlSetStmtAttr( attribute, value, stringLength );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetStmtAttr( attribute, value, stringLength );
+	} );
 }
