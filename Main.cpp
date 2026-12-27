@@ -212,7 +212,18 @@ SQLRETURN SQL_API SQLCancel( SQLHSTMT hStmt )
 	TRACE ("SQLCancel");
 	CHECK_HANDLE( hStmt );	// no lock: another thread may be executing
 
-	return ((OdbcStatement*) hStmt)->sqlCancel();
+	SQLRETURN ret = ((OdbcStatement*) hStmt)->sqlCancel();
+
+	if ( ((OdbcStatement*) hStmt)->hasOutputStream() )
+	{
+		// The rest of the streamed parameters is given up. That ends the transaction, so
+		// this waits for its turn, unlike the cancel itself.
+		GUARD_HSTMT( hStmt );
+		if ( ((OdbcStatement*) hStmt)->hasOutputStream() )
+			return ((OdbcStatement*) hStmt)->sqlFreeStmt( SQL_CLOSE );
+	}
+
+	return ret;
 }
 
 ///// SQLColAttributes /////	ODBC 1.0	///// Deprecated

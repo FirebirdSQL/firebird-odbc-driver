@@ -144,6 +144,7 @@ Arrays with BLOB or array columns, with data-at-execution parameters, with `RETU
 ### Cancelling and time limits
 
 - `SQLCancel`, called from another thread, stops what its statement is doing on the server: an execution as well as a fetch. The interrupted call returns `HY008`. Other statements of the connection are not affected.
+- Large output values of a procedure can be read in parts (ODBC 3.8). Bind the parameter with `SQL_PARAM_OUTPUT_STREAM` and a token of your choice instead of a buffer. `SQLExecute` then returns `SQL_PARAM_DATA_AVAILABLE`, `SQLParamData` tells which parameter is available, and `SQLGetData` reads it. With autocommit, the call is committed after the last parameter, or when the program gives up the rest with `SQLCancel` or `SQLMoreResults`. Arrays of parameters cannot be streamed.
 - `SQL_ATTR_QUERY_TIMEOUT` limits, in seconds, how long a single call such as `SQLExecute` or `SQLFetch` may take. A call that takes longer returns `HYT00`. Time that the application spends between two calls doesn't count. The default is 0, no limit.
 - `SQL_ATTR_CONNECTION_TIMEOUT` is such a limit for all statements of a connection. If both are set, the shorter one counts. A call that takes longer returns `HYT01`. Neither limit helps if the server can no longer be reached.
 

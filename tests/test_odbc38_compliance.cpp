@@ -102,38 +102,15 @@ TEST_F(Odbc38ConnectedTest, DriverOdbcVerIs380) {
     EXPECT_STREQ((char*)version, "03.80") << "Driver should report ODBC 3.80 compliance";
 }
 
-// Streamed output parameters are optional. The driver has none and must say so: programs of
-// ODBC 3.8 look at this bit.
-TEST_F(Odbc38ConnectedTest, NoStreamedOutputParameters) {
+// Programs of ODBC 3.8 look at this bit before they use streamed output parameters
+TEST_F(Odbc38ConnectedTest, ReportsStreamedOutputParameters) {
     REQUIRE_FIREBIRD_CONNECTION();
 
     SQLUINTEGER extensions = 0;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetInfo(hDbc, SQL_GETDATA_EXTENSIONS, &extensions, sizeof(extensions), nullptr)))
         << GetOdbcError(SQL_HANDLE_DBC, hDbc);
-    EXPECT_EQ(extensions, (SQLUINTEGER)(SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_BOUND));
-
-    for (int type : {8 /* SQL_PARAM_INPUT_OUTPUT_STREAM */, 16 /* SQL_PARAM_OUTPUT_STREAM */}) {
-        // The program gives a token instead of a buffer
-        SQLLEN ind = SQL_DATA_AT_EXEC;
-        SQLRETURN ret = SQLBindParameter(hStmt, 1, (SQLSMALLINT)type, SQL_C_CHAR, SQL_VARCHAR, 20, 0,
-                                         (SQLPOINTER)(intptr_t)1, 0, &ind);
-        EXPECT_EQ(ret, SQL_ERROR) << "type " << type;
-        std::string state = GetSqlState(SQL_HANDLE_STMT, hStmt);
-        EXPECT_TRUE(state == "HYC00" || state == "HY105") << "type " << type << ": " << state;
-
-        SQLHDESC ipd = SQL_NULL_HDESC;
-        ASSERT_TRUE(SQL_SUCCEEDED(SQLGetStmtAttr(hStmt, SQL_ATTR_IMP_PARAM_DESC, &ipd, 0, nullptr)));
-        EXPECT_EQ(SQLSetDescField(ipd, 1, SQL_DESC_PARAMETER_TYPE, (SQLPOINTER)(intptr_t)type, 0), SQL_ERROR);
-    }
-
-    // The statement still works
-    SQLINTEGER number = 5, result = 0;
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &number, 0, nullptr)));
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT CAST(? AS INTEGER) FROM RDB$DATABASE", SQL_NTS)))
-        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_SLONG, &result, 0, nullptr)));
-    EXPECT_EQ(result, 5);
+    EXPECT_EQ(extensions, (SQLUINTEGER)(SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_BOUND
+                                        | 0x10 /* SQL_GD_OUTPUT_PARAMS */));
 }
 
 // The other optional features of ODBC 3.8
