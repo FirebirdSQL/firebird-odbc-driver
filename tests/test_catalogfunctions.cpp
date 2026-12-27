@@ -564,7 +564,6 @@ TEST_F(TypeInfoTest, NonexistentTypeReturnsNoRows) {
 
 // SQL_GUID type should have SEARCHABLE = SQL_ALL_EXCEPT_LIKE (2)
 TEST_F(TypeInfoTest, GuidSearchabilityIsAllExceptLike) {
-    GTEST_SKIP() << "Requires Phase 11: SQL_GUID searchability fix";
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_ALL_TYPES);
     ASSERT_TRUE(SQL_SUCCEEDED(ret));
 

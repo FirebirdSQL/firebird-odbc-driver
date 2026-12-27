@@ -110,6 +110,10 @@ struct Types {
 #define DATE(type,code,prec,prefix,suffix,datetimesub) 0,sizeof(type)-1,type,code,prec,sizeof(prefix)-1,prefix,sizeof(suffix)-1,suffix,0,"",NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,UNSCALED,UNSCALED,TYPE_SQL_DATETIME,datetimesub,NOT_NUMERIC,NOT_NUMERIC
 #define DATETIME(type,code,prec,prefix,suffix,datetimesub) 0,sizeof(type)-1,type,code,prec,sizeof(prefix)-1,prefix,sizeof(suffix)-1,suffix,0,"",NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,0,4,TYPE_SQL_DATETIME,datetimesub,NOT_NUMERIC,NOT_NUMERIC
 
+// The name contains the length, because there is nothing for a program to choose. Columns of
+// this type are reported as SQL_BINARY, as not every 16 bytes are a GUID.
+#define GUID_TYPE(type,code,prec) 0,sizeof(type)-1,type,code,prec,0,"",0,"",0,"",NULLABLE,CASE_INSENSITIVE,SEARCHABLE_EXCEPT_LIKE,NOT_NUMERIC,NOT_MONEY,NOT_NUMERIC,sizeof(type)-1,type,UNSCALED,UNSCALED,code,NOT_NUMERIC,NOT_NUMERIC,NOT_NUMERIC
+
 static const Types defaults[] =
 {
 	ALPHA ("CHAR", JDBC_CHAR, MAX_CHAR_LENGTH),
@@ -121,6 +125,7 @@ static const Types defaults[] =
 	BLOB ("BLOB SUB_TYPE 0", JDBC_LONGVARBINARY, MAX_BLOB_LENGTH, "","",CASE_INSENSITIVE),
 	OCTETS ("VARBINARY", JDBC_VARBINARY, MAX_VARCHAR_LENGTH),
 	OCTETS ("BINARY", JDBC_BINARY, MAX_CHAR_LENGTH),
+	GUID_TYPE ("BINARY(16)", JDBC_GUID, 36),
 	NUMERIC ("NUMERIC", JDBC_NUMERIC, MAX_NUMERIC_LENGTH, "precision,scale", 0, MAX_NUMERIC_LENGTH, 10),
 	NUMERIC ("DECIMAL", JDBC_DECIMAL, MAX_DECIMAL_LENGTH, "precision,scale", 0, MAX_DECIMAL_LENGTH, 10),
 	NUMERIC ("INTEGER", JDBC_INTEGER, MAX_INT_LENGTH, "", 0, 0, 10),
@@ -199,6 +204,9 @@ TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCha
 		types[--endRow].typeType = JDBC_SQL_DATE;
 	}
 
+	if ( appOdbcVersion == 2 )	// SQL_GUID is of ODBC 3.5
+		types.erase( std::remove_if( types.begin(), types.end(), []( const Types & type ) { return type.typeType == JDBC_GUID; } ), types.end() );
+
 	if ( conn->attachment->majorFb < 4 )	// has no names for these types
 		for ( auto & type : types )
 		{
@@ -206,6 +214,8 @@ TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCha
 				setTypeName( type, "CHAR(x) CHARACTER SET OCTETS" );
 			else if ( type.typeType == JDBC_VARBINARY )
 				setTypeName( type, "VARCHAR(x) CHARACTER SET OCTETS" );
+			else if ( type.typeType == JDBC_GUID )
+				setTypeName( type, "CHAR(16) CHARACTER SET OCTETS" );
 		}
 
 	types[0].typePrecision = MAX_CHAR_LENGTH / bytesPerCharacter;

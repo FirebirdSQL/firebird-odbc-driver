@@ -391,6 +391,18 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 	if ( getFirebirdTypeSize( from->conciseType ) || getFirebirdTypeSize( to->conciseType ) )
 		return getFirebirdTypeFunction( from, to );
 
+	if ( to->conciseType == SQL_C_GUID && from->isIndicatorSqlDa && !from->isBlobOrArray )
+		switch ( from->type )
+		{
+		case JDBC_BINARY:
+		case JDBC_VARBINARY:
+		case JDBC_CHAR:
+		case JDBC_VARCHAR:
+		case JDBC_WCHAR:
+		case JDBC_WVARCHAR:
+			return &OdbcConvert::convColumnToGuid;
+		}
+
 	switch(from->conciseType)
 	{
 	case SQL_C_BIT:
@@ -1268,9 +1280,7 @@ ADRESS_FUNCTION OdbcConvert::getAdressFunction(DescRecord * from, DescRecord * t
 					return &OdbcConvert::convGuidToBinary;
 				return &OdbcConvert::convGuidToString;
 			}
-			// Fetching a column described as SQL_GUID into the application
-			// buffer.  Unreachable until the column-side SQL_GUID mapping
-			// lands (T5-5, #287).
+			// Columns are never described as SQL_GUID, so this isn't reached
 			if ( to->conciseType == SQL_C_WCHAR )
 				return &OdbcConvert::convGuidToStringW;
 			return &OdbcConvert::convGuidToString;
@@ -2110,6 +2120,98 @@ int OdbcConvert::convGuidToBinary(DescRecord * from, DescRecord * to)
 	memcpy( pointer, buf, GUID_BINARY_LEN );
 	to->headSqlVarPtr->setSqlLen( GUID_BINARY_LEN );
 
+	return SQL_SUCCESS;
+}
+
+static int hexDigit( char c )
+{
+	if ( c >= '0' && c <= '9' )
+		return c - '0';
+	c |= 0x20;
+	return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+// 16 bytes in the order of the text, as GEN_UUID() returns them. false if the text isn't a GUID.
+static bool parseGuid( const char * text, int length, unsigned char * bytes )
+{
+	while ( length > 0 && text[length - 1] == ' ' )		// CHAR columns
+		--length;
+	if ( length == GUID_STRING_LEN + 2 && text[0] == '{' && text[length - 1] == '}' )
+	{
+		++text;
+		length -= 2;
+	}
+	if ( length != GUID_STRING_LEN )
+		return false;
+
+	for ( int i = 0; i < GUID_STRING_LEN; )
+		if ( i == 8 || i == 13 || i == 18 || i == 23 )
+		{
+			if ( text[i++] != '-' )
+				return false;
+		}
+		else
+		{
+			const int high = hexDigit( text[i] ), low = hexDigit( text[i + 1] );
+			if ( high < 0 || low < 0 )
+				return false;
+			*bytes++ = (unsigned char)( high << 4 | low );
+			i += 2;
+		}
+	return true;
+}
+
+// A binary column with 16 bytes, or a text column with the text of a GUID
+int OdbcConvert::convColumnToGuid(DescRecord * from, DescRecord * to)
+{
+	const char * data = (const char*)getAdressBindDataFrom((char*)from->dataPtr);
+	SQLPOINTER pointer = getAdressBindDataTo((char*)to->dataPtr);
+	SQLLEN * indicatorTo = getAdressBindIndTo((char*)to->indicatorPtr);
+	SQLLEN * indicatorFrom = getAdressBindIndFrom((char*)from->indicatorPtr);
+
+	if ( checkIndicatorPtr( indicatorFrom, SQL_NULL_DATA, from ) )
+	{
+		if ( indicatorTo )
+			setIndicatorPtr( indicatorTo, SQL_NULL_DATA, to );
+		return SQL_SUCCESS;
+	}
+
+	int length;
+	if ( from->type == JDBC_VARBINARY || from->type == JDBC_VARCHAR || from->type == JDBC_WVARCHAR )
+	{
+		length = *(unsigned short*)data;
+		data += sizeof( short );
+	}
+	else
+		length = from->type == JDBC_BINARY ? (int)from->length : getCharLength( from, data );
+
+	unsigned char bytes[GUID_BINARY_LEN];
+	if ( from->type == JDBC_BINARY || from->type == JDBC_VARBINARY )
+	{
+		if ( length != GUID_BINARY_LEN )
+		{
+			parentStmt->postError( "22003", "A binary value needs 16 bytes to be a GUID" );
+			return SQL_ERROR;
+		}
+		memcpy( bytes, data, GUID_BINARY_LEN );
+	}
+	else if ( !parseGuid( data, length, bytes ) )
+	{
+		parentStmt->postError( "22018", "The text is not a GUID" );
+		return SQL_ERROR;
+	}
+
+	if ( pointer )
+	{
+		SQLGUID guid;
+		guid.Data1 = (unsigned)bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3];
+		guid.Data2 = (unsigned short)( bytes[4] << 8 | bytes[5] );
+		guid.Data3 = (unsigned short)( bytes[6] << 8 | bytes[7] );
+		memcpy( guid.Data4, bytes + 8, 8 );
+		memcpy( pointer, &guid, sizeof( guid ) );
+	}
+	if ( indicatorTo )
+		setIndicatorPtr( indicatorTo, sizeof( SQLGUID ), to );
 	return SQL_SUCCESS;
 }
 

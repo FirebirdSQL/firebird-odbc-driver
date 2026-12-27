@@ -14,7 +14,6 @@ class GuidTest : public OdbcConnectedTest {};
 
 // Test: SQLGetTypeInfo includes SQL_GUID type
 TEST_F(GuidTest, TypeInfoIncludesGuid) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     SQLRETURN ret = SQLGetTypeInfo(hStmt, SQL_GUID);
@@ -35,6 +34,111 @@ TEST_F(GuidTest, TypeInfoIncludesGuid) {
                 strstr((char*)typeName, "BINARY") != nullptr ||
                 strstr((char*)typeName, "GUID") != nullptr)
         << "GUID type name was: " << typeName;
+}
+
+// The name can be used as it is, and GUIDs can be written to and read from such a column
+TEST_F(GuidTest, TypeFromTypeInfoStoresGuids) {
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetTypeInfo(hStmt, SQL_GUID)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    char name[128] = {};
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_CHAR, name, sizeof(name), NULL)));
+    EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
+    ReallocStmt();
+
+    TempTable table(this, "TEST_GUID_TYPE", (std::string("ID ") + name).c_str());
+    SQLGUID guid = {0x12345678, 0x9ABC, 0xDEF0, {1, 2, 3, 4, 5, 6, 7, 8}};
+    SQLLEN length = sizeof(guid);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_GUID, SQL_GUID, 36, 0, &guid,
+                                               sizeof(guid), &length)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ExecDirect("INSERT INTO TEST_GUID_TYPE VALUES (?)");
+    Commit();
+    ReallocStmt();
+
+    ExecDirect("SELECT ID, UUID_TO_CHAR(ID) FROM TEST_GUID_TYPE");
+    SQLSMALLINT type = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLDescribeCol(hStmt, 1, NULL, 0, NULL, &type, NULL, NULL, NULL)));
+    EXPECT_EQ(type, SQL_BINARY) << "not every 16 bytes are a GUID";
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQLGUID back = {};
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_GUID, &back, sizeof(back), &length)))
+        << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(memcmp(&back, &guid, sizeof(guid)), 0);
+    char text[64] = {};
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 2, SQL_C_CHAR, text, sizeof(text), NULL)));
+    EXPECT_STREQ(text, "12345678-9ABC-DEF0-0102-030405060708");
+}
+
+TEST_F(GuidTest, ColumnsReadAsGuid) {
+    const char* const text = "12345678-9ABC-DEF0-0102-030405060708";
+    const SQLGUID expected = {0x12345678, 0x9ABC, 0xDEF0, {1, 2, 3, 4, 5, 6, 7, 8}};
+    const std::string value = std::string("'") + text + "'";
+    const std::string bytes = "CHAR_TO_UUID(" + value + ")";
+    struct Case { std::string sql; const char* state; };    // "" if it is a GUID, "null" for NULL
+    const Case cases[] = {
+        {bytes, ""},
+        {"CAST(" + bytes + " AS VARCHAR(20) CHARACTER SET OCTETS)", ""},
+        {"CAST(" + value + " AS CHAR(40))", ""},
+        {"CAST(" + value + " AS VARCHAR(36))", ""},
+        {"CAST(" + value + " AS VARCHAR(36) CHARACTER SET UTF8)", ""},
+        {"CAST(LOWER(" + value + ") AS VARCHAR(40))", ""},
+        {"CAST('{' || " + value + " || '}' AS VARCHAR(40))", ""},
+        {"CAST(NULL AS CHAR(16) CHARACTER SET OCTETS)", "null"},
+        {"CAST(x'0102' AS VARCHAR(16) CHARACTER SET OCTETS)", "22003"},
+        {"CAST(x'0102' AS CHAR(17) CHARACTER SET OCTETS)", "22003"},
+        {"CAST('12345678-9ABC-DEF0-0102-03040506070X' AS VARCHAR(36))", "22018"},
+        {"CAST('12345678+9ABC-DEF0-0102-030405060708' AS VARCHAR(36))", "22018"},
+        {"CAST('' AS VARCHAR(36))", "22018"},
+        {"CAST('' AS CHAR(36))", "22018"},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.sql);
+        for (const bool bound : {false, true}) {
+            ReallocStmt();
+            struct { SQLGUID guid; unsigned char after; } buffer;
+            memset(&buffer, 0x55, sizeof(buffer));
+            SQLLEN length = 99;
+            if (bound)
+                ASSERT_TRUE(SQL_SUCCEEDED(SQLBindCol(hStmt, 1, SQL_C_GUID, &buffer.guid, sizeof(SQLGUID), &length)));
+            ExecDirect(("SELECT " + c.sql + " FROM RDB$DATABASE").c_str());
+            SQLRETURN ret = SQLFetch(hStmt);
+            if (!bound) {
+                ASSERT_TRUE(SQL_SUCCEEDED(ret));
+                ret = SQLGetData(hStmt, 1, SQL_C_GUID, &buffer.guid, sizeof(SQLGUID), &length);
+            }
+            EXPECT_EQ(buffer.after, 0x55);
+            const std::string state = c.state;
+            if (state.empty()) {
+                ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                EXPECT_EQ(length, (SQLLEN)sizeof(SQLGUID));
+                EXPECT_EQ(memcmp(&buffer.guid, &expected, sizeof(expected)), 0);
+            } else if (state == "null") {
+                ASSERT_TRUE(SQL_SUCCEEDED(ret));
+                EXPECT_EQ(length, SQL_NULL_DATA);
+            } else {
+                // For a bound column the driver returns SQL_SUCCESS_WITH_INFO
+                EXPECT_EQ(ret, bound ? SQL_SUCCESS_WITH_INFO : SQL_ERROR);
+                EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), state);
+            }
+        }
+    }
+}
+
+class GuidOdbc2Test : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        odbcVersion = SQL_OV_ODBC2;
+        OdbcConnectedTest::SetUp();
+    }
+};
+
+TEST_F(GuidOdbc2Test, NotListed) {
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetTypeInfo(hStmt, SQL_ALL_TYPES)));
+    while (SQL_SUCCEEDED(SQLFetch(hStmt))) {
+        SQLSMALLINT type = 0;
+        SQLGetData(hStmt, 2, SQL_C_SSHORT, &type, 0, NULL);
+        EXPECT_NE(type, SQL_GUID);
+    }
 }
 
 // Test: Create table with CHAR(16) CHARACTER SET OCTETS, insert UUID via GEN_UUID()
@@ -231,7 +335,6 @@ TEST_F(GuidTest, RetrieveAsSqlGuidStruct) {
 
 // Test: SQLGetTypeInfo for all supported types (coverage test)
 TEST_F(GuidTest, TypeInfoCoversAllBaseTypes) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
 
     // Request all types
@@ -336,42 +439,6 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesBinary) {
     }
     EXPECT_TRUE(foundBinary) << "BINARY should be in type list on Firebird 4+";
     EXPECT_TRUE(foundVarbinary) << "VARBINARY should be in type list on Firebird 4+";
-}
-
-// Test: Create table with BINARY(16) on Firebird 4+ — should map to SQL_GUID
-TEST_F(Fb4PlusTest, Binary16MapsToGuid) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
-    REQUIRE_FIREBIRD_CONNECTION();
-    RequireFb4Plus();
-    if (IsSkipped()) return;
-
-    TempTable table(this, "TEST_BINARY16",
-        "ID BINARY(16) NOT NULL, "
-        "NAME VARCHAR(50)");
-
-    ExecDirect("INSERT INTO TEST_BINARY16 (ID, NAME) VALUES (GEN_UUID(), 'binary_test')");
-    Commit();
-    ReallocStmt();
-
-    ExecDirect("SELECT ID FROM TEST_BINARY16");
-
-    SQLSMALLINT sqlType = 0;
-    SQLULEN columnSize = 0;
-    SQLRETURN ret = SQLDescribeCol(hStmt, 1, NULL, 0, NULL, &sqlType, &columnSize, NULL, NULL);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
-
-    // BINARY(16) should map to SQL_GUID
-    EXPECT_EQ(sqlType, SQL_GUID)
-        << "BINARY(16) should map to SQL_GUID on Firebird 4+, got " << sqlType;
-
-    ret = SQLFetch(hStmt);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-
-    unsigned char data[16] = {};
-    SQLLEN ind = 0;
-    ret = SQLGetData(hStmt, 1, SQL_C_BINARY, data, sizeof(data), &ind);
-    ASSERT_TRUE(SQL_SUCCEEDED(ret));
-    EXPECT_EQ(ind, 16);
 }
 
 // ============================================================

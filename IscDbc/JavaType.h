@@ -63,6 +63,7 @@
 
 #define JDBC_BINARY		  -2
 #define JDBC_VARBINARY 	  -3
+#define JDBC_GUID		 -11
 #define JDBC_LONGVARBINARY 	  -4
 
 #define TYPE_BOOLEAN	  bool

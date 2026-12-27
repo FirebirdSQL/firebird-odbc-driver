@@ -445,6 +445,13 @@ task test build, build-test-databases, install, {
 		$testConfigs[0].Filter = 'ThreadTest.*:AsyncTest.*:FirstConnectionsTest.*:Cancel*:NetworkTest.SeveralClients'
 	}
 
+	# These tests disturb the others when all use the same server. There they run alone, after them.
+	$killingTests = 'CommitFirst/LostConnectionTest'
+	$aloneConfigs = @()
+	if ($DatabaseHost -and $Sanitizer -ne 'Tsan') {
+		$aloneConfigs = @($testConfigs | Where-Object { -not $_.Filter -or $_.Filter -eq '*' })
+	}
+
 	# Every configuration has a database of its own, so they all run at the same time.
 	$runs = foreach ($cfg in $testConfigs) {
 		if ($Sanitizer -eq 'Valgrind' -and -not $IsWindowsOS) {
@@ -467,11 +474,13 @@ task test build, build-test-databases, install, {
 		} elseif ($cfg.Filter) {
 			# In one process, which is much faster than CTest with a process for each test
 			$command = $testExe
-			$arguments = @("--gtest_filter=$($cfg.Filter)")
+			$without = if ($aloneConfigs -contains $cfg) { "-$killingTests.*" } else { '' }
+			$arguments = @("--gtest_filter=$($cfg.Filter)$without")
 		} else {
 			# The primary (UTF8) configuration
 			$command = 'ctest'
 			$arguments = @('--test-dir', $BuildDir, '-C', $Configuration, '--output-on-failure')
+			if ($aloneConfigs) { $arguments += @('-E', $killingTests) }
 		}
 
 		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
@@ -511,6 +520,12 @@ task test build, build-test-databases, install, {
 		} else {
 			print Green "Passed in $([int]($run.Process.ExitTime - $run.Started).TotalSeconds) s: $($run.Label)"
 		}
+	}
+	foreach ($cfg in $aloneConfigs) {
+		print Cyan "--- Tests that kill a connection: $($cfg.Label) ---"
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
+		& $testExe "--gtest_filter=$killingTests.*" | Out-Host
+		if ($LASTEXITCODE -ne 0) { $failed += "$($cfg.Label), tests that kill a connection" }
 	}
 	assert (-not $failed) "Failed test runs: $($failed -join '; ')"
 
