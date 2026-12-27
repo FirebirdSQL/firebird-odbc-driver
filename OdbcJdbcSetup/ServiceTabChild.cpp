@@ -452,7 +452,7 @@ void CServiceTabChild::writeHeadToLogFile()
 {
 	if ( hTmpFile )
 	{
-		char *head =
+		const char *head =
 			"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">"
 			"<HTML>"
 			"<HEAD>"
@@ -470,7 +470,7 @@ void CServiceTabChild::writeFooterToLogFile()
 {
 	if ( hTmpFile )
 	{
-		char *footer = "</BODY></HTML>";
+		const char *footer = "</BODY></HTML>";
 		DWORD dwWritten = 0;
 		WriteFile( hTmpFile, footer, (DWORD)strlen( footer ), &dwWritten, NULL );
 		FlushFileBuffers( hTmpFile );

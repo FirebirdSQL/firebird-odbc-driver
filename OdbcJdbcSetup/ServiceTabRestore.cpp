@@ -263,7 +263,7 @@ void CServiceTabRestore::onStartRestore()
 
 			if ( !noReadOnly )
 			{
-				char *pt = "<UL><B>Database is Read Only</UL></B>";
+				const char *pt = "<UL><B>Database is Read Only</UL></B>";
 				WriteFile( hTmpFile, pt, (DWORD)strlen( pt ), &dwWritten, NULL );
 			}
 

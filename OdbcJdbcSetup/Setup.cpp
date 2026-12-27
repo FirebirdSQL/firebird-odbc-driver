@@ -264,8 +264,7 @@ extern "C" STDAPI DllRegisterServer (void)
 
 bool installDriver( void )
 {
-	char temp [80];
-	char *fullDriverName = temp;
+	const char *fullDriverName;
 	char pathIn[MAX_PATH];
 	char pathOut [MAX_PATH];
 	WORD length = sizeof (pathOut) - 1;
@@ -430,8 +429,7 @@ bool removeVersionDriver( void )
 	bool ret = true;
 	DWORD useCount = 0;
 	BOOL fRemoveDSN = FALSE;
-	char temp [80];
-	char * fullDriverName = temp;
+	const char * fullDriverName;
 
 	fullDriverName = DRIVER_FULL_NAME;
 
