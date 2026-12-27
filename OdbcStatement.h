@@ -257,6 +257,7 @@ private:
 	int						callDepth;		// calls can be nested, as in SQLExecDirect
 	unsigned				callNumber;
 	bool					callTimedOut;
+	bool					callLimitOfConnection;	// SQL_ATTR_CONNECTION_TIMEOUT comes first
 	SQLULEN					queryTimeout;	// seconds, 0 is no limit
 	Clock::time_point		callDeadline;	// of the current call if there is a limit
 	bool					callHasDeadline;

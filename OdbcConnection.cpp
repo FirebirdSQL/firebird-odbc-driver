@@ -325,6 +325,7 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 	connected			= false;
 	levelBrowseConnect	= 0;
 	loginTimeout		= 0;
+	requestTimeout		= 0;
 	connection			= NULL;
 	statements			= NULL;
 	descriptors			= NULL;
@@ -471,6 +472,7 @@ SQLRETURN OdbcConnection::resetConnection()
 	autoCommit = true;
 	accessMode = SQL_MODE_READ_WRITE;
 	loginTimeout = 0;
+	requestTimeout = 0;
 
 	return sqlSuccess();
 }
@@ -539,6 +541,16 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 
 	case SQL_ATTR_LOGIN_TIMEOUT:
 		loginTimeout = (intptr_t) value;
+		break;
+
+	case SQL_ATTR_CONNECTION_TIMEOUT:
+		{
+			const SQLULEN maxTimeout = 100000000;	// three years, as for SQL_ATTR_QUERY_TIMEOUT
+			SQLULEN seconds = (SQLULEN) value;
+			requestTimeout = (int)( seconds > maxTimeout ? maxTimeout : seconds );
+			if ( seconds > maxTimeout )
+				return sqlReturn( SQL_SUCCESS_WITH_INFO, "01S02", "Option value changed" );
+		}
 		break;
 
 	case SQL_ATTR_AUTOCOMMIT:
@@ -2309,6 +2321,14 @@ SQLRETURN OdbcConnection::sqlGetConnectAttr(int attribute, SQLPOINTER ptr, int b
 	{
 	case SQL_ATTR_ASYNC_ENABLE:
 		value = SQL_ASYNC_ENABLE_OFF;
+		break;
+
+	case SQL_ATTR_LOGIN_TIMEOUT:
+		value = loginTimeout;
+		break;
+
+	case SQL_ATTR_CONNECTION_TIMEOUT:
+		value = requestTimeout;
 		break;
 
 	case SQL_ATTR_ACCESS_MODE:			//   101		

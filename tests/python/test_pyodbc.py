@@ -101,6 +101,16 @@ class Values(Base):
         text = "aü" * 4000
         self.assertTrue(self.value("SELECT CAST(? AS VARCHAR(8000)) FROM RDB$DATABASE", text) == text)
 
+    # pyodbc sets the limit for the connection and for each statement
+    def test_timeout(self):
+        self.connection.timeout = 1
+        self.assertEqual(self.connection.timeout, 1)
+        with self.assertRaises(pyodbc.Error) as error:
+            self.connection.execute("EXECUTE BLOCK AS DECLARE I BIGINT = 0; BEGIN WHILE (1 = 1) DO I = I + 1; END")
+        self.assertIn(error.exception.args[0], ("HYT00", "HYT01"))
+        self.connection.timeout = 0
+        self.assertEqual(self.value("SELECT 1 FROM RDB$DATABASE"), 1)
+
     def test_literals(self):
         self.assertEqual(self.value("SELECT 'Grüße 日本' FROM RDB$DATABASE"), "Grüße 日本")
         self.cursor.execute('SELECT 1 AS "Größe" FROM RDB$DATABASE')
