@@ -926,6 +926,8 @@ void OdbcStatement::releaseResultSet()
 	}
 	
 	lastRowsetSize = 0;
+	rowsInRowset = 0;
+	rowInRowset = 0;
 	countFetched = 0;
 	isResultSetFromSystemCatalog = false;
 
@@ -973,6 +975,8 @@ void OdbcStatement::setResultSet(ResultSet * results, bool fromSystemCatalog)
 	forwardRowsFetched = 0;
 	indicatorRowNumber = 0;
 	lastRowsetSize = 0;
+	rowsInRowset = 0;
+	rowInRowset = 0;
 	rowNumberParamArray = 0;
 
 	if ( fromSystemCatalog )
@@ -1168,6 +1172,8 @@ SQLRETURN OdbcStatement::fetchData()
 		return SQL_ERROR;
 	};
 
+	rowsInRowset = 0;
+
 	try
 	{
 		int nRow = 0;
@@ -1223,7 +1229,7 @@ SQLRETURN OdbcStatement::fetchData()
 					memset(statusPtr, SQL_ROW_SUCCESS, sizeof(*statusPtr) * nRow);
 			}
 
-			*rowCountPt = nRow;
+			*rowCountPt = rowsInRowset = nRow;
 			setZeroColumn(rowNumber);
 			bindOffsetPtr = bindOffsetPtrSave;
 
@@ -1315,6 +1321,10 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 
 	*rowCountPt = 0;	// for every early return of SQL_NO_DATA below
 	rowNumber = resultSet->getPosRowInSet();
+	if ( rowInRowset )	// the next rowset is counted from the start of this one
+		rowNumber -= rowInRowset - 1;
+	rowInRowset = 0;
+	rowsInRowset = 0;
 
 	switch(orientation) 
 	{
@@ -1495,8 +1505,10 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 	if( rowNumber >= 0 && rowNumber < sqlDiagCursorRowCount )
 	{
 		int nRow = 0;
+		const int firstRow = rowNumber;
 		resultSet->setPosRowInSet(rowNumber);
 		resultSet->currRowsetStart();
+		rowsInRowset = MIN( rowsetSize, sqlDiagCursorRowCount - rowNumber );
 		eof = false;
 
 		if ( fetchRetData == SQL_RD_OFF )
@@ -1576,6 +1588,7 @@ SQLRETURN OdbcStatement::sqlFetchScrollCursorStatic(int orientation, int offset)
 			}
 		}
 
+		rowNumber = firstRow + 1;	// a fetch puts the cursor on the first row of the rowset
 		return sqlSuccess();
 	}
 	else if ( rowNumber < 0 )
@@ -1709,13 +1722,24 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 	switch ( operation )
 	{
 	case SQL_POSITION:
-		if( fetchBookmarkPtr )
-			rowNumber = (*(int*)fetchBookmarkPtr - 1) + row - 1;
-		else
-			rowNumber = row - 1;
-		if( resultSet )
-			resultSet->setPosRowInSet(rowNumber);
-		++countFetched;
+		if( !resultSet || enFetch == NoneFetch )
+			return sqlReturn( SQL_ERROR, "24000", "Invalid cursor state" );
+		if( !row || !rowsInRowset )
+			return sqlReturn( SQL_ERROR, "HY109", "Invalid cursor position" );
+		if( row > rowsInRowset )
+			return sqlReturn( SQL_ERROR, "HY107", "Row value out of range" );
+
+		if( isFetchStaticCursor )
+		{
+			const int firstRow = resultSet->getPosRowInSet() - ( rowInRowset ? rowInRowset - 1 : 0 );
+			rowInRowset = row;
+			resultSet->setPosRowInSet( firstRow + row - 1 );
+			rowNumber = firstRow + row;
+		}
+		else if( row != rowsInRowset )	// only the row that was fetched last is still there
+			return sqlReturn( SQL_ERROR, "HY109", "Invalid cursor position: the cursor is forward-only" );
+
+		++countFetched;		// SQLGetData begins again
 		break;
 	case SQL_REFRESH:
 	case SQL_UPDATE:
