@@ -109,7 +109,7 @@ add_executable(firebird_odbc_tests
     test_wide_functions.cpp
     test_wide_characters.cpp
 
-    # Category C — all tests SKIP'd (features not yet on upstream master)
+    # Category C
     test_null_handles.cpp
     test_savepoint.cpp
     test_conn_settings.cpp
