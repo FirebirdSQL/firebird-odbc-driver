@@ -60,7 +60,7 @@ jobs:
           # Official Firebird releases have no win-arm64 binaries; snapshots do.
           - os: windows-11-arm
             artifact-name: windows-arm64-binaries
-            firebird-branch: master
+            firebird-branch: v5.0-release
 
           # The released Linux binaries are built on ubuntu-22.04 on purpose: a
           # driver needs at least the glibc it was linked against (2.34 there,
@@ -157,6 +157,33 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: brew install unixodbc
 
+      # Every build of Firebird deletes its last snapshot, and a failed one leaves none.
+      # Then the driver is only built. A job that makes a package fails instead: a package
+      # is not released without tests.
+      - name: Look for the Firebird snapshot
+        id: snapshot
+        if: matrix.firebird-branch && !matrix.artifact-name
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ matrix.firebird-branch }}
+          SYSTEM: ${{ runner.os }}-${{ matrix.arch || runner.arch }}
+        run: |
+          case "$SYSTEM" in
+            Linux-X64)     file='-linux-x64\.tar\.gz$' ;;
+            Linux-ARM64)   file='-linux-arm64\.tar\.gz$' ;;
+            Windows-X64)   file='-windows-x64\.zip$' ;;
+            Windows-Win32) file='-windows-x86\.zip$' ;;
+            macOS-ARM64)   file='-macos-arm64\.pkg$' ;;
+            *) echo "::error::Unknown system $SYSTEM"; exit 1 ;;
+          esac
+          # Without an answer from GitHub, the tests are tried as usual
+          files=$(gh api "repos/FirebirdSQL/snapshots/releases/tags/snapshot-$BRANCH" --jq '.assets[].name') || exit 0
+          if ! grep -qE -- "$file" <<< "$files"; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Not tested::There is no snapshot of Firebird $BRANCH for $SYSTEM. The driver was only built."
+          fi
+
       - name: Build, install and test
         shell: pwsh
         env:
@@ -178,7 +205,8 @@ jobs:
           if ('${{ matrix.python }}') { $pythonArgs['Python'] = $true }
           $crusherArgs = @{}
           if ('${{ matrix.crusher }}') { $crusherArgs['Crusher'] = $true }
-          Invoke-Build test -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs @crusherArgs -File ./firebird-odbc-driver.build.ps1
+          $task = if ('${{ steps.snapshot.outputs.missing }}') { 'build' } else { 'test' }
+          Invoke-Build $task -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs @crusherArgs -File ./firebird-odbc-driver.build.ps1
 
       - name: Upload artifacts (Windows)
         if: runner.os == 'Windows' && matrix.artifact-name
