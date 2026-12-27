@@ -113,7 +113,7 @@ TEST_F(Odbc38ConnectedTest, ReportsStreamedOutputParameters) {
                                         | 0x10 /* SQL_GD_OUTPUT_PARAMS */));
 }
 
-// The other optional features of ODBC 3.8. unixODBC can't do asynchronous connections.
+// The other optional features of ODBC 3.8. unixODBC can't do asynchronous connections and notifications.
 TEST_F(Odbc38ConnectedTest, OptionalFeaturesAreReported) {
     REQUIRE_FIREBIRD_CONNECTION();
 
@@ -127,7 +127,7 @@ TEST_F(Odbc38ConnectedTest, OptionalFeaturesAreReported) {
         SQLUINTEGER value = 0xFFFF;
         SQLRETURN ret = SQLGetInfo(hDbc, (SQLUSMALLINT)type, &value, sizeof(value), nullptr);
         ASSERT_TRUE(SQL_SUCCEEDED(ret)) << "type " << type << ": " << GetOdbcError(SQL_HANDLE_DBC, hDbc);
-        EXPECT_EQ(value, type == 10023 ? asyncConnections : 0u) << "type " << type;
+        EXPECT_EQ(value, type == 10024 ? 0u : asyncConnections) << "type " << type;
     }
 
     EXPECT_EQ(SQLSetConnectAttr(hDbc, 117 /* SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE */,
