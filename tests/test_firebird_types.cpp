@@ -150,7 +150,9 @@ public:
                                                    &value, sizeof(value), &length)))
             << GetOdbcError(SQL_HANDLE_STMT, hStmt);
         const std::string sql = "SELECT CAST(CAST(? AS " + type + ") AS VARCHAR(100)) FROM RDB$DATABASE";
-        const SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS);
+        SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS);
+        // Firebird 6 converts the value, and so refuses it, only when the row is read
+        if (SQL_SUCCEEDED(ret)) ret = SQLFetch(hStmt);
         if (result) *result = ret;
         std::string text;
         if (!SQL_SUCCEEDED(ret)) {
@@ -158,7 +160,6 @@ public:
             text = State();
         } else {
             char buffer[101] = {};
-            EXPECT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
             EXPECT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_CHAR, buffer, sizeof(buffer), NULL)));
             text = buffer;
         }
@@ -299,6 +300,7 @@ TEST_F(FirebirdTypesTest, SendsTimeZones) {
     EXPECT_EQ(SendRefused("TIME WITH TIME ZONE", Time(1, 0, 0, 0, "UTC; x")), "22007");
     EXPECT_EQ(SendRefused("TIME WITH TIME ZONE", Time(1, 0, 0, 1, "UTC")), "22008");
     EXPECT_EQ(SendRefused("TIMESTAMP WITH TIME ZONE", Timestamp(2024, 13, 1, 0, 0, 0, 0, "UTC")), "22007");
+    // The driver doesn't know that this day doesn't exist, the server refuses it
     SendRefused("TIMESTAMP WITH TIME ZONE", Timestamp(2024, 2, 30, 0, 0, 0, 0, "UTC"));
 
     auto unterminated = Time(1, 0, 0, 0, "");
