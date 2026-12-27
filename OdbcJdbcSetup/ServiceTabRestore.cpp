@@ -288,11 +288,11 @@ void CServiceTabRestore::onStartRestore()
 
 bool CServiceTabRestore::OnFindFileBackup()
 {
-	char * szCaption    = "Select Firebird backup file";
-	char * szOpenFilter = "Firebird Backup Files (*.fbk;*.gbk)\0*.fbk;*.gbk\0"
+	const char * szCaption    = "Select Firebird backup file";
+	const char * szOpenFilter = "Firebird Backup Files (*.fbk;*.gbk)\0*.fbk;*.gbk\0"
                           "All files (*.*)\0*.*\0"
                           "\0";
-	char * szDefExt     = "*.fbk";
+	const char * szDefExt     = "*.fbk";
 
 	return CServiceTabChild::OnFindFile( szCaption, szOpenFilter, szDefExt, backupPathFile );
 }

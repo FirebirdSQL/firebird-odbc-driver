@@ -261,7 +261,7 @@ bool CServiceTabChild::OnFindFileDatabase()
     OPENFILENAME ofn;
     char strFullPathFileName[256];
     char achPathFileName[256];
-	char * szOpenFilter =	"Firebird Database Files (*.fdb;*.gdb)\0*.fdb;*.gdb\0"
+	const char * szOpenFilter =	"Firebird Database Files (*.fdb;*.gdb)\0*.fdb;*.gdb\0"
 							"All files (*.*)\0*.*\0"
 							"\0";
 
@@ -313,7 +313,7 @@ bool CServiceTabChild::OnFindFileDatabase()
 	return true;
 }
 
-bool CServiceTabChild::OnFindFile( char *szCaption, char *szOpenFilter, char *szDefExt, JString &pathFile )
+bool CServiceTabChild::OnFindFile( const char *szCaption, const char *szOpenFilter, const char *szDefExt, JString &pathFile )
 {
     OPENFILENAME ofn;
     char strFullPathFileName[256];
@@ -350,7 +350,7 @@ bool CServiceTabChild::OnFindFile( char *szCaption, char *szOpenFilter, char *sz
 	return true;
 }
 
-bool CServiceTabChild::setDefaultName( char *szDefExt, JString &pathFile )
+bool CServiceTabChild::setDefaultName( const char *szDefExt, JString &pathFile )
 {
 	if ( database.IsEmpty() )
 		return false;
