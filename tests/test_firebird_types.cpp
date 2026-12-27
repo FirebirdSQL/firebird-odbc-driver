@@ -404,3 +404,96 @@ TEST_F(FirebirdTypesTest, DefaultRulesNeverLoseDataSilently) {
     EXPECT_EQ(SendRefused("TIME WITH TIME ZONE", Time(1, 2, 3, 0, "UTC")), "07006");
     EXPECT_EQ(SendRefused("TIMESTAMP WITH TIME ZONE", Timestamp(2024, 1, 2, 3, 4, 5, 0, "UTC")), "07006");
 }
+
+// ===== SQLGetTypeInfo lists the types of Firebird 4 for programs of ODBC 3.8 =====
+
+class FirebirdTypeListTest : public FirebirdTypesTest {
+public:
+    void SetUp() override {
+        if (GetConnectionString().empty()) GTEST_SKIP() << "FIREBIRD_ODBC_CONNECTION not set";
+    }
+
+    // "type size" of each type of Firebird 4, and "-" if it isn't listed
+    std::string Listed(SQLSMALLINT which = SQL_ALL_TYPES) {
+        const std::vector<std::string> names = {"INT128", "DECFLOAT", "TIME WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"};
+        std::vector<std::string> found(names.size(), "-");
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetTypeInfo(hStmt, which))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        while (SQL_SUCCEEDED(SQLFetch(hStmt))) {
+            char name[100] = {}, prefix[10] = {}, parameters[50] = {};
+            SQLSMALLINT type = 0;
+            SQLINTEGER size = 0;
+            SQLLEN length = 0;
+            SQLGetData(hStmt, 1, SQL_C_CHAR, name, sizeof(name), NULL);
+            SQLGetData(hStmt, 2, SQL_C_SSHORT, &type, 0, NULL);
+            SQLGetData(hStmt, 3, SQL_C_SLONG, &size, 0, NULL);
+            SQLGetData(hStmt, 4, SQL_C_CHAR, prefix, sizeof(prefix), &length);
+            SQLGetData(hStmt, 6, SQL_C_CHAR, parameters, sizeof(parameters), &length);
+            for (size_t i = 0; i < names.size(); i++)
+                if (names[i] == name) {
+                    EXPECT_EQ(length, SQL_NULL_DATA) << name << " has the parameters " << parameters;
+                    EXPECT_GT(size, 0) << name;
+                    found[i] = std::to_string(type);
+                }
+        }
+        return found[0] + " " + found[1] + " " + found[2] + " " + found[3];
+    }
+
+    // The types that SQLDescribeCol reports for values of these types
+    std::string Described() {
+        std::string types;
+        Execute("SELECT CAST(1 AS INT128), CAST(1 AS DECFLOAT), CAST('10:00 UTC' AS TIME WITH TIME ZONE), "
+                "CAST('2024-01-01 10:00 UTC' AS TIMESTAMP WITH TIME ZONE) FROM RDB$DATABASE");
+        for (SQLUSMALLINT i = 1; i <= 4; i++) {
+            SQLSMALLINT type = 0;
+            SQLDescribeCol(hStmt, i, NULL, 0, NULL, &type, NULL, NULL, NULL);
+            if (type == SQL_WVARCHAR) type = SQL_VARCHAR;   // depends on the character set
+            types += (i > 1 ? " " : "") + std::to_string(type);
+        }
+        return types;
+    }
+
+    std::string FirstName(SQLSMALLINT type) {
+        char name[100] = {};
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+        SQLGetTypeInfo(hStmt, type);
+        SQLFetch(hStmt);
+        SQLGetData(hStmt, 1, SQL_C_CHAR, name, sizeof(name), NULL);
+        return name;
+    }
+};
+
+TEST_F(FirebirdTypeListTest, DefaultSettings) {
+    ASSERT_NO_FATAL_FAILURE(Connect(""));
+    if (GetServerMajorVersion(hDbc) < 4) {
+        EXPECT_EQ(Listed(), "- - - -");
+        return;
+    }
+    EXPECT_EQ(Listed(), "12 8 92 93");
+    EXPECT_EQ(Listed(), Described());
+    EXPECT_EQ(Listed(SQL_VARCHAR), "12 - - -");
+
+    // A program that looks for a type for its data has to find the usual one first
+    EXPECT_EQ(FirstName(SQL_VARCHAR), "VARCHAR");
+    EXPECT_EQ(FirstName(SQL_DOUBLE), "DOUBLE PRECISION");
+    EXPECT_EQ(FirstName(SQL_TYPE_TIME), "TIME");
+    EXPECT_EQ(FirstName(SQL_TYPE_TIMESTAMP), "TIMESTAMP");
+}
+
+TEST_F(FirebirdTypeListTest, FollowsSetCompatBind) {
+    ASSERT_NO_FATAL_FAILURE(Connect(exactTypes));
+    NEEDS_FIREBIRD_4();
+    EXPECT_EQ(Listed(), "12 12 12 12");
+    EXPECT_EQ(Listed(), Described());
+}
+
+TEST_F(FirebirdTypeListTest, NotListedIfTheDriverCannotReadThem) {
+    ASSERT_NO_FATAL_FAILURE(Connect("EnableCompatBind=N"));
+    EXPECT_EQ(Listed(), "- - - -");
+}
+
+TEST_F(FirebirdTypeListTest, NotListedForOlderPrograms) {
+    OdbcConnectedTest::SetUp();     // ODBC 3
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(Listed(), "- - - -");
+}

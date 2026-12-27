@@ -1125,7 +1125,7 @@ ResultSet* IscDatabaseMetaData::getCrossReference(
 	return resultSet;
 	}
 
-ResultSet* IscDatabaseMetaData::getTypeInfo(int dataType)
+ResultSet* IscDatabaseMetaData::getTypeInfo(int dataType, bool firebirdTypes)
 {
 	IscMetaDataResultSet resultSet(this);
 	int bytesPerCharacter = 1;
@@ -1140,7 +1140,7 @@ ResultSet* IscDatabaseMetaData::getTypeInfo(int dataType)
 		{
 			bytesPerCharacter = resultSet.sqlda->getShort(1);	
 		} 
-		return new TypesResultSet( dataType, connection->getUseAppOdbcVersion(), bytesPerCharacter, connection );
+		return new TypesResultSet( dataType, connection->getUseAppOdbcVersion(), bytesPerCharacter, connection, firebirdTypes );
 	}
 	catch (...)
 	{

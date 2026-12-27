@@ -33,6 +33,8 @@
 #include "TypesResultSet.h"
 #include "Types.h"
 #include "IscStatement.h"
+#include "IscMetaDataResultSet.h"
+#include "IscDatabaseMetaData.h"
 #include "IscConnection.h"
 #include "Attachment.h"
 #include "Value.h"
@@ -150,7 +152,7 @@ static void setTypeName( Types & type, const char * name )
 	strcpy( type.typeLocalName, name );
 }
 
-TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCharacter, IscConnection* conn) :
+TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCharacter, IscConnection* conn, bool firebirdTypes) :
 	IscResultSet{nullptr},
 	types(defaults, defaults + sizeof(defaults) / sizeof(defaults[0])),
 	outputSqlda {conn, Sqlda::SQLDA_OUTPUT}
@@ -220,6 +222,9 @@ TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCha
 	types[1].typePrecision = MAX_VARCHAR_LENGTH / bytesPerCharacter;
 	types[2].typePrecision = MAX_BLOB_LENGTH / bytesPerCharacter;
 
+	if ( firebirdTypes && conn->attachment->majorFb >= 4 )
+		addFirebirdTypes( conn );
+
 	recordNumber = 0;
 	numberColumns = 19;
 	values.alloc (numberColumns);
@@ -255,6 +260,65 @@ TypesResultSet::TypesResultSet(int dataType, int appOdbcVersion, int bytesPerCha
 }
 
 TypesResultSet::~TypesResultSet() {}
+
+// The types that ODBC doesn't have. How the server converts them, and so what they are for a
+// program, depends on SetCompatBind and EnableCompatBind. The server knows.
+void TypesResultSet::addFirebirdTypes( IscConnection* conn )
+{
+	static const char * const names[] = { "INT128", "DECFLOAT", "TIME WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE" };
+	const int count = sizeof( names ) / sizeof( names[0] );
+
+	std::string sql = "select ";
+	for ( int i = 0; i < count; ++i )
+		sql += std::string( i ? "," : "" ) + "cast(null as " + names[i] + ")";
+	sql += " from rdb$database";
+
+	IscMetaDataResultSet server( (IscDatabaseMetaData*)conn->getMetaData() );
+	server.prepareStatement( sql.c_str() );
+
+	for ( int i = 0; i < count; ++i )
+	{
+		const CAttrSqlVar * column = server.sqlda->Var( i + 1 );
+		const char * like;
+
+		switch ( column->sqltype & ~1 )
+		{
+		case SQL_TEXT:
+		case SQL_VARYING:
+			like = "VARCHAR";
+			break;
+		case SQL_DOUBLE:
+			like = "DOUBLE PRECISION";
+			break;
+		case SQL_TYPE_TIME:
+			like = "TIME";
+			break;
+		case SQL_TIMESTAMP:
+			like = "TIMESTAMP";
+			break;
+		default:	// not converted, and the driver can't read it
+			continue;
+		}
+
+		auto base = std::find_if( types.begin(), types.end(),
+			[like]( const Types & type ) { return !strcmp( type.typeName, like ); } );
+		if ( base == types.end() )
+			continue;
+
+		Types type = *base;
+		if ( !strcmp( like, "DOUBLE PRECISION" ) )
+			type.typeType = type.typeSqlDataType = JDBC_DOUBLE;		// the first one is SQL_FLOAT
+		else if ( !strcmp( like, "VARCHAR" ) )
+		{
+			type.typePrecision = column->sqllen;
+			type.typeCaseSensitive = CASE_INSENSITIVE;
+		}
+		setTypeName( type, names[i] );
+		type.lenTypeParams = 0;		// it has no length
+		type.typeParams[0] = 0;
+		types.push_back( type );	// after the usual name of the type, which has to be first
+	}
+}
 
 bool TypesResultSet::nextFetch()
 {

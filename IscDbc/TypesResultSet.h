@@ -39,7 +39,7 @@ public: // StatementMetaData
 	virtual int objectVersion(){ return STATEMENTMETADATA_VERSION; }
 
 public:
-	TypesResultSet( int dataType, int appOdbcVersion, int bytesPerCharacter, IscConnection* conn );
+	TypesResultSet( int dataType, int appOdbcVersion, int bytesPerCharacter, IscConnection* conn, bool firebirdTypes );
 	~TypesResultSet();
 
 	virtual bool nextFetch();
@@ -50,6 +50,9 @@ public:
 	int			dataTypes;
 	Sqlda		outputSqlda;
 	std::vector<SQLLEN> indicators;
+
+private:
+	void addFirebirdTypes( IscConnection* conn );
 };
 
 }; // end namespace IscDbcLibrary

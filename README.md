@@ -80,6 +80,7 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | **PAGESIZE** | - | Database page size (creation only) | `4096`, `8192`, `16384` | `8192` |
 | **ENABLECOMPATBIND** | - | Let the server convert the types of Firebird 4 and later that ODBC doesn't have, see [below](#types-of-firebird-4) | `Y` or `N` | `Y` |
 | **SETCOMPATBIND** | - | How the server converts them. Used with `ENABLECOMPATBIND=Y` | Rules of `SET BIND` in braces | `{int128 to varchar;decfloat to legacy;time zone to legacy}` |
+| **CONNSETTINGS** | - | SQL statements to execute after connecting, see [below](#connsettings) | SQL in braces | (none) |
 | **ENABLEWIRECOMPRESSION** | - | Enable wire protocol compression | `Y` or `N` | `N` |
 
 ### Parameter Details
@@ -92,6 +93,16 @@ Specifies the database location. Supports multiple formats:
 - **TCP/IP with IP**: `192.168.1.100:/path/to/db.fdb`
 - **Custom port**: `servername/3051:/path/to/db.fdb`
 - **Alias**: `myalias` (defined in Firebird's `databases.conf`)
+
+#### CONNSETTINGS
+SQL statements that the driver executes after connecting, separated by semicolons:
+
+    ConnSettings={SET TIME ZONE 'UTC'; SET BIND OF DECFLOAT TO VARCHAR}
+
+- Each statement has its own transaction, which is committed. If one fails, connecting fails too, and what the earlier ones have committed stays.
+- `EXECUTE BLOCK` contains semicolons itself, so it has to be the last statement: `ConnSettings={EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN X = RDB$SET_CONTEXT('USER_SESSION', 'TENANT', '7'); END}`
+- `COMMIT`, `ROLLBACK` and `SET TRANSACTION` are refused, and the text can't contain a `}`.
+- When a connection pool gives the connection to its next user, the statements are executed again, because the reset has undone them.
 
 #### CLIENT
 Names the Firebird client library to load:
@@ -152,6 +163,8 @@ ODBC has no types for `INT128`, `DECFLOAT`, and `TIME` and `TIMESTAMP` with a ti
 To get the exact values, connect with
 
     SetCompatBind={int128 to varchar;decfloat to varchar;time zone to varchar}
+
+`SQLGetTypeInfo` lists these types only for programs that use ODBC 3.8, with the type that they are converted to.
 
 All these columns and parameters are then `SQL_VARCHAR`, for example `1.50E-20` or `2024-10-27 02:30:00.1234 Europe/Berlin`. Programs that use ODBC 3.8 (`SQL_OV_ODBC3_80`) can also exchange them as numbers and dates, with the C types in [FirebirdOdbc.h](FirebirdOdbc.h):
 
