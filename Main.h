@@ -102,6 +102,38 @@ void trace (const char *msg);
 
 namespace OdbcJdbcLibrary {
 
+// Does the work of a function. The program that calls the driver may be written in C, so no
+// exception may leave the driver: what the work didn't handle becomes an error of the handle.
+template <typename F>
+SQLRETURN reportErrors( SQLHANDLE handle, F &&work )
+{
+	OdbcObject *object = (OdbcObject*)handle;
+	try
+	{
+		try
+		{
+			return (SQLRETURN)work();
+		}
+		catch ( const std::bad_alloc & )
+		{
+			object->sqlReturn( SQL_ERROR, "HY001", "Memory allocation error" );
+		}
+		catch ( const SQLException &ex )
+		{
+			object->postError( "HY000", ex );
+		}
+		catch ( const std::exception &ex )
+		{
+			object->postError( "HY000", ex );
+		}
+	}
+	catch ( const std::exception & )
+	{
+		// There isn't even memory for the message
+	}
+	return SQL_ERROR;
+}
+
 // Text must be copied for the call that starts, but not for one that only asks if it is done
 inline bool copiesText( SQLHSTMT hStmt )
 {
@@ -128,11 +160,11 @@ SQLRETURN runStatement( SQLHSTMT hStmt, SQLUSMALLINT functionId, F work )
 			OdbcStatement::ServerCall call( statement );
 			if ( statement->asyncCall.isCancelled() )
 				return statement->cancelledBeforeStart( functionId );
-			return (SQLRETURN)work();
+			return reportErrors( hStmt, work );
 		} );
 
 	LOCK_HSTMT( hStmt );
-	return work();
+	return reportErrors( hStmt, work );
 }
 
 // The same for the text of a connection
@@ -155,17 +187,17 @@ SQLRETURN runConnection( SQLHDBC hDbc, SQLUSMALLINT functionId, bool canWait, F 
 	REFUSE_BUSY( connection );
 
 	if ( !connection->asyncCall.enabled || !canWait )
-		return work();
+		return reportErrors( hDbc, work );
 
 	const bool connecting = functionId != SQL_API_SQLDISCONNECT && functionId != SQL_API_SQLENDTRAN;
 	if ( connecting && isImpersonating() )
-		return work();
+		return reportErrors( hDbc, work );
 
 	return connection->asyncCall.start( functionId, [=]() mutable
 	{
 		if ( connection->asyncCall.isCancelled() )
 			return connection->cancelledCall( functionId, false );
-		const SQLRETURN ret = work();
+		const SQLRETURN ret = reportErrors( hDbc, work );
 		if ( connecting && connection->asyncCall.isCancelled() && SQL_SUCCEEDED( ret ) )
 			return connection->cancelledCall( functionId, true );
 		return ret;

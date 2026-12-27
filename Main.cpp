@@ -149,7 +149,16 @@ static SQLRETURN __SQLAllocHandle( SQLSMALLINT handleType, SQLHANDLE inputHandle
 		if ( inputHandle != SQL_NULL_HANDLE || outputHandle == NULL)
 			return SQL_ERROR;
 
-		*outputHandle = (SQLHANDLE)new OdbcEnv;
+		// Without an environment nothing can hold a message
+		*outputHandle = SQL_NULL_HANDLE;
+		try
+		{
+			*outputHandle = (SQLHANDLE)new OdbcEnv;
+		}
+		catch ( const std::exception & )
+		{
+			return SQL_ERROR;
+		}
 
 		return SQL_SUCCESS;
 	}
@@ -159,7 +168,10 @@ static SQLRETURN __SQLAllocHandle( SQLSMALLINT handleType, SQLHANDLE inputHandle
 	if ( outputHandle == NULL )
 		return object->sqlReturn (SQL_ERROR, "HY009", "Invalid use of null pointer");
 
-	return object->allocHandle( handleType, outputHandle );
+	return reportErrors( inputHandle, [&]
+	{
+		return object->allocHandle( handleType, outputHandle );
+	} );
 }
 
 ///// SQLAllocConnect /////	ODBC 1.0	///// Deprecated
@@ -201,8 +213,11 @@ SQLRETURN SQL_API SQLBindCol( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	TRACE ("SQLBindCol");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlBindCol( columnNumber, targetType, targetValue, 
-												bufferLength, strLen_or_Ind );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlBindCol( columnNumber, targetType, targetValue, 
+													bufferLength, strLen_or_Ind );
+	} );
 }
 
 static SQLRETURN cancelStatement( SQLHSTMT hStmt )
@@ -229,7 +244,7 @@ SQLRETURN SQL_API SQLCancel( SQLHSTMT hStmt )
 	TRACE ("SQLCancel");
 	CHECK_HANDLE( hStmt );	// no lock: another thread may be executing
 
-	return cancelStatement( hStmt );
+	return reportErrors( hStmt, [&] { return cancelStatement( hStmt ); } );
 }
 
 ///// SQLCancelHandle /////	ODBC 3.8	///// ODBC
@@ -246,7 +261,7 @@ SQLRETURN SQL_API SQLCancelHandle( SQLSMALLINT handleType, SQLHANDLE handle )
 	switch ( handleType )
 	{
 	case SQL_HANDLE_STMT:
-		return cancelStatement( handle );
+		return reportErrors( handle, [&] { return cancelStatement( handle ); } );
 
 	case SQL_HANDLE_DBC:
 		// Firebird can't stop an attempt to connect, but the connection is closed again as
@@ -271,9 +286,12 @@ SQLRETURN SQL_API SQLColAttributes( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	TRACE("SQLColAttributes");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
-													characterAttribute, bufferLength,
-													stringLength, numericAttribute );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
+														characterAttribute, bufferLength,
+														stringLength, numericAttribute );
+	} );
 }
 
 ///// SQLConnect /////	ODBC 1.0	///// ISO 92
@@ -323,9 +341,12 @@ SQLRETURN SQL_API SQLDescribeCol( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	TRACE ("SQLDescribeCol");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber, columnName, bufferLength, 
-												nameLength, dataType, columnSize, decimalDigits,
-												nullable );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlDescribeCol( columnNumber, columnName, bufferLength, 
+													nameLength, dataType, columnSize, decimalDigits,
+													nullable );
+	} );
 }
 
 ///// SQLDisconnect /////	ODBC 1.0	///// ISO 92
@@ -445,7 +466,10 @@ SQLRETURN SQL_API SQLFreeStmt( SQLHSTMT hStmt, SQLUSMALLINT option )
 		return SQL_SUCCESS;
 	}
 
-	return ((OdbcStatement*) hStmt)->sqlFreeStmt( option );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlFreeStmt( option );
+	} );
 }
 
 ///// SQLGetCursorName /////	ODBC 1.0	///// ISO 92
@@ -456,7 +480,10 @@ SQLRETURN SQL_API SQLGetCursorName( SQLHSTMT hStmt, SQLCHAR *cursorName,
 	TRACE ("SQLGetCursorName called\n");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlGetCursorName( cursorName, bufferLength, nameLength );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlGetCursorName( cursorName, bufferLength, nameLength );
+	} );
 }
 
 ///// SQLNumResultCols /////	ODBC 1.0	///// ISO 92
@@ -466,7 +493,10 @@ SQLRETURN SQL_API SQLNumResultCols( SQLHSTMT hStmt, SQLSMALLINT *columnCount )
 	TRACE ("SQLNumResultCols");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlNumResultCols( columnCount );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlNumResultCols( columnCount );
+	} );
 }
 
 ///// SQLPrepare /////	ODBC 1.0	///// ISO 92
@@ -492,7 +522,10 @@ SQLRETURN SQL_API SQLRowCount( SQLHSTMT hStmt, SQLLEN* rowCount )
 	TRACE ("SQLRowCount");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlRowCount( rowCount );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlRowCount( rowCount );
+	} );
 }
 
 ///// SQLSetCursorName /////	ODBC 1.0	///// ISO 92
@@ -503,7 +536,10 @@ SQLRETURN SQL_API SQLSetCursorName( SQLHSTMT hStmt, SQLCHAR *cursorName,
 	TRACE ("SQLSetCursorName");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlSetCursorName( cursorName, nameLength );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetCursorName( cursorName, nameLength );
+	} );
 }
 
 ///// SQLSetParam ///// Deprecated in 2.0
@@ -517,10 +553,13 @@ SQLRETURN SQL_API SQLSetParam( SQLHSTMT hStmt,
 	TRACE ("SQLSetParam");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlSetParam( parameterNumber, valueType,
-													parameterType, lengthPrecision,
-													parameterScale, parameterValue,
-													strLen_or_Ind );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetParam( parameterNumber, valueType,
+														parameterType, lengthPrecision,
+														parameterScale, parameterValue,
+														strLen_or_Ind );
+	} );
 }
 
 ///// SQLTransact /////
@@ -536,7 +575,10 @@ SQLRETURN SQL_API SQLTransact( SQLHENV hEnv, SQLHDBC hDbc,
 	}
 
 	GUARD_ENV( hEnv );
-	return ((OdbcEnv*) hEnv)->sqlEndTran( completionType );
+	return reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*) hEnv)->sqlEndTran( completionType );
+	} );
 }
 
 ///// SQLColumns /////
@@ -617,7 +659,10 @@ SQLRETURN SQL_API SQLGetConnectOption( SQLHDBC hDbc, SQLUSMALLINT option, SQLPOI
 		bufferLength = 0;
 	}
 
-	return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option, value, bufferLength, NULL);
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( option, value, bufferLength, NULL);
+	} );
 }
 
 ///// SQLGetData /////
@@ -643,7 +688,10 @@ SQLRETURN SQL_API SQLGetFunctions( SQLHDBC hDbc, SQLUSMALLINT functionId,
 	TRACE ("SQLGetFunctions");
 	GUARD_HDBC_ALWAYS( hDbc );
 
-	return ((OdbcConnection*) hDbc)->sqlGetFunctions( functionId, supported );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetFunctions( functionId, supported );
+	} );
 }
 
 ///// SQLGetInfo /////
@@ -654,8 +702,11 @@ SQLRETURN SQL_API SQLGetInfo( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER in
 	TRACE ("SQLGetInfo");
 	GUARD_HDBC( hDbc );
 
-	return ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, infoValue,
-													bufferLength, stringLength );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetInfo( infoType, infoValue,
+														bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetStmtOption /////  Level 1
@@ -665,7 +716,10 @@ SQLRETURN SQL_API SQLGetStmtOption( SQLHSTMT hStmt, SQLUSMALLINT option, SQLPOIN
 	TRACE ("SQLGetStmtOption");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( option, value, 0, NULL );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( option, value, 0, NULL );
+	} );
 }
 
 ///// SQLGetTypeInfo /////
@@ -699,7 +753,10 @@ SQLRETURN SQL_API SQLPutData( SQLHSTMT hStmt, SQLPOINTER data, SQLLEN strLen_or_
 	TRACE ("SQLPutData");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlPutData( data, strLen_or_Ind );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlPutData( data, strLen_or_Ind );
+	} );
 }
 
 
@@ -710,7 +767,10 @@ SQLRETURN SQL_API SQLSetConnectOption( SQLHDBC hDbc, SQLUSMALLINT option, SQLULE
 	TRACE ("SQLSetConnectOption");
 	GUARD_HDBC( hDbc );
 
-	return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, (SQLPOINTER)value, 0 );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( option, (SQLPOINTER)value, 0 );
+	} );
 }
 
 
@@ -721,7 +781,10 @@ SQLRETURN SQL_API SQLSetStmtOption( SQLHSTMT hStmt, SQLUSMALLINT option, SQLULEN
 	TRACE ("SQLSetStmtOption");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlSetStmtAttr( option, (SQLPOINTER)value, 0);
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetStmtAttr( option, (SQLPOINTER)value, 0);
+	} );
 }
 
 ///// SQLSpecialColumns /////
@@ -826,9 +889,12 @@ SQLRETURN SQL_API SQLDataSources( SQLHENV hEnv,
 	TRACE ("SQLDataSources");
 	GUARD_ENV( hEnv );
 
-	return ((OdbcEnv*)hEnv)->sqlDataSources( direction, serverName,
-											bufferLength1, nameLength1, description,
-											bufferLength2, nameLength2 );
+	return reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*)hEnv)->sqlDataSources( direction, serverName,
+												bufferLength1, nameLength1, description,
+												bufferLength2, nameLength2 );
+	} );
 }
 
 ///// SQLDescribeParam /////
@@ -841,8 +907,11 @@ SQLRETURN SQL_API SQLDescribeParam( SQLHSTMT hStmt, SQLUSMALLINT iPar,
 	TRACE("SQLDescribeParam");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlDescribeParam( iPar, pfSqlType, pcbParamDef,
-														pibScale, pfNullable );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlDescribeParam( iPar, pfSqlType, pcbParamDef,
+															pibScale, pfNullable );
+	} );
 }
 
 ///// SQLExtendedFetch /////
@@ -910,8 +979,11 @@ SQLRETURN SQL_API SQLNativeSql( SQLHDBC hDbc,
 	TRACE ("SQLNativeSql");
 	GUARD_HDBC( hDbc );
 
-	return ((OdbcConnection*) hDbc)->sqlNativeSql( szSqlStrIn, cbSqlStrIn,
-													szSqlStr, cbSqlStrMax, pcbSqlStr );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlNativeSql( szSqlStrIn, cbSqlStrIn,
+														szSqlStr, cbSqlStrMax, pcbSqlStr );
+	} );
 }
 
 ///// SQLNumParams /////
@@ -921,7 +993,10 @@ SQLRETURN SQL_API SQLNumParams( SQLHSTMT hStmt, SQLSMALLINT *pcPar )
 	TRACE("SQLMoreResults");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlNumParams( pcPar );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlNumParams( pcPar );
+	} );
 }
 
 ///// SQLParamOptions /////
@@ -1028,7 +1103,10 @@ SQLRETURN SQL_API SQLSetScrollOptions( SQLHSTMT hStmt, SQLUSMALLINT fConcurrency
 	TRACE ("SQLSetScrollOptions");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlSetScrollOptions( fConcurrency, crowKeyset, crowRowset );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetScrollOptions( fConcurrency, crowKeyset, crowRowset );
+	} );
 }
 
 ///// SQLTablePrivileges /////
@@ -1088,9 +1166,12 @@ SQLRETURN SQL_API SQLDrivers( SQLHENV hEnv, SQLUSMALLINT fDirection,
 	TRACE ("SQLDrivers");
 	GUARD_ENV( hEnv );
 
-	return ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, szDriverDesc, cbDriverDescMax,
-										pcbDriverDesc, szDriverAttributes, cbDrvrAttrMax,
-										pcbDrvrAttr );
+	return reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*) hEnv)->sqlDrivers( fDirection, szDriverDesc, cbDriverDescMax,
+											pcbDriverDesc, szDriverAttributes, cbDrvrAttrMax,
+											pcbDrvrAttr );
+	} );
 }
 
 ///// SQLBindParameter /////
@@ -1103,9 +1184,12 @@ SQLRETURN SQL_API SQLBindParameter( SQLHSTMT hStmt, SQLUSMALLINT iPar, SQLSMALLI
 	TRACE ("SQLBindParameter");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlBindParameter( iPar, fParamType, fCType, fSqlType,
-													cbColDef, ibScale, rgbValue, cbValueMax,
-													pcbValue );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlBindParameter( iPar, fParamType, fCType, fSqlType,
+														cbColDef, ibScale, rgbValue, cbValueMax,
+														pcbValue );
+	} );
 }
 
 ///// SQLAllocHandle - global /////
@@ -1154,9 +1238,12 @@ SQLRETURN SQL_API SQLBindParam( SQLHSTMT hStmt, SQLUSMALLINT parameterNumber,
 	TRACE ("SQLBindParam");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*)hStmt)->sqlBindParameter( parameterNumber, SQL_PARAM_INPUT,
-									valueType, parameterType, lengthPrecision, parameterScale,
-									parameterValue, SQL_SETPARAM_VALUE_MAX, strLen_or_Ind );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*)hStmt)->sqlBindParameter( parameterNumber, SQL_PARAM_INPUT,
+										valueType, parameterType, lengthPrecision, parameterScale,
+										parameterValue, SQL_SETPARAM_VALUE_MAX, strLen_or_Ind );
+	} );
 }
 
 ///// SQLCloseCursor /////
@@ -1166,7 +1253,10 @@ SQLRETURN SQL_API SQLCloseCursor  (SQLHSTMT arg0)
 	TRACE ("SQLCloseCursor");
 	GUARD_HSTMT(arg0);
 
-	return ((OdbcStatement*) arg0)->sqlCloseCursor();
+	return reportErrors( arg0, [&]
+	{
+		return ((OdbcStatement*) arg0)->sqlCloseCursor();
+	} );
 }
 
 ///// SQLColAttribute ///// ODBC 3.0 ///// ISO 92
@@ -1183,9 +1273,12 @@ SQLRETURN SQL_API SQLColAttribute( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	TRACE ("SQLColAttribute");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*)hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
-													characterAttribute, bufferLength,
-													stringLength, numericAttribute );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*)hStmt)->sqlColAttribute( columnNumber, fieldIdentifier,
+														characterAttribute, bufferLength,
+														stringLength, numericAttribute );
+	} );
 }
 
 ///// SQLCopyDesc ///// ODBC 3.0 /////
@@ -1197,7 +1290,10 @@ SQLRETURN SQL_API SQLCopyDesc( SQLHDESC sourceDescHandle, SQLHDESC targetDescHan
 
 	CHECK_HANDLE( targetDescHandle );
 
-	return ((OdbcDesc*)targetDescHandle)->sqlCopyDesc( (OdbcDesc*)sourceDescHandle );
+	return reportErrors( targetDescHandle, [&]
+	{
+		return ((OdbcDesc*)targetDescHandle)->sqlCopyDesc( (OdbcDesc*)sourceDescHandle );
+	} );
 }
 
 ///// SQLEndTran ///// ODBC 3.0 ///// ISO 92
@@ -1219,7 +1315,10 @@ SQLRETURN SQL_API SQLEndTran( SQLSMALLINT handleType, SQLHANDLE handle,
 	case SQL_HANDLE_ENV:
 		{
 			GUARD_ENV( handle );
-			return ((OdbcEnv*) handle)->sqlEndTran( completionType );
+			return reportErrors( handle, [&]
+			{
+				return ((OdbcEnv*) handle)->sqlEndTran( completionType );
+			} );
 		}
 	}
 
@@ -1294,8 +1393,11 @@ SQLRETURN SQL_API SQLGetConnectAttr( SQLHDBC hDbc,
 	TRACE ("SQLGetConnectAttr");
 	GUARD_HDBC( hDbc );
 
-	return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute, value,
-														bufferLength, stringLength );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlGetConnectAttr( attribute, value,
+															bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetDescField /////
@@ -1307,8 +1409,11 @@ SQLRETURN SQL_API SQLGetDescField( SQLHDESC hDesc,
 	TRACE ("SQLGetDescField");
 	GUARD_HDESC( hDesc );
 
-	return ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
-												value, bufferLength, stringLength );
+	return reportErrors( hDesc, [&]
+	{
+		return ((OdbcDesc*) hDesc)->sqlGetDescField( recNumber, fieldIdentifier,
+													value, bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetDescRec /////
@@ -1323,9 +1428,12 @@ SQLRETURN SQL_API SQLGetDescRec( SQLHDESC hDesc,
 	TRACE ("SQLGetDescRec");
 	GUARD_HDESC( hDesc );
 
-	return ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, name,
-											bufferLength, stringLength, type, subType, 
-											length, precision, scale, nullable );
+	return reportErrors( hDesc, [&]
+	{
+		return ((OdbcDesc*) hDesc)->sqlGetDescRec( recNumber, name,
+												bufferLength, stringLength, type, subType, 
+												length, precision, scale, nullable );
+	} );
 }
 
 ///// SQLGetDiagField /////
@@ -1368,8 +1476,11 @@ SQLRETURN SQL_API SQLGetEnvAttr( SQLHENV hEnv,
 	TRACE ("SQLGetEnvAttr");
 	GUARD_ENV( hEnv );
 
-	return ((OdbcEnv*) hEnv)->sqlGetEnvAttr( attribute, value,
-											bufferLength, stringLength );
+	return reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*) hEnv)->sqlGetEnvAttr( attribute, value,
+												bufferLength, stringLength );
+	} );
 }
 
 ///// SQLGetStmtAttr /////
@@ -1384,8 +1495,11 @@ SQLRETURN SQL_API SQLGetStmtAttr( SQLHSTMT hStmt,
 	if ( bufferLength <= SQL_LEN_BINARY_ATTR_OFFSET )
 		bufferLength = -bufferLength + SQL_LEN_BINARY_ATTR_OFFSET;
 
-	return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute, value,
-													bufferLength, stringLength );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlGetStmtAttr( attribute, value,
+														bufferLength, stringLength );
+	} );
 }
 
 ///// SQLSetConnectAttr /////
@@ -1399,7 +1513,10 @@ SQLRETURN SQL_API SQLSetConnectAttr( SQLHDBC hDbc, SQLINTEGER attribute,
 	if ( stringLength <= SQL_LEN_BINARY_ATTR_OFFSET )
 		stringLength = -stringLength + SQL_LEN_BINARY_ATTR_OFFSET;
 
-	return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute, value, stringLength );
+	return reportErrors( hDbc, [&]
+	{
+		return ((OdbcConnection*) hDbc)->sqlSetConnectAttr( attribute, value, stringLength );
+	} );
 }
 
 ///// SQLSetDescField /////
@@ -1411,8 +1528,11 @@ SQLRETURN SQL_API SQLSetDescField( SQLHDESC hDesc,
 	TRACE ("SQLSetDescField");
 	GUARD_HDESC( hDesc );
 
-	return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
-												value, bufferLength );
+	return reportErrors( hDesc, [&]
+	{
+		return ((OdbcDesc*) hDesc)->sqlSetDescField( recNumber, fieldIdentifier,
+													value, bufferLength );
+	} );
 }
 
 ///// SQLSetDescRec /////
@@ -1427,9 +1547,12 @@ SQLRETURN SQL_API SQLSetDescRec( SQLHDESC hDesc,
 	TRACE ("SQLSetDescRec");
 	GUARD_HDESC( hDesc );
 
-	return ((OdbcDesc*) hDesc)->sqlSetDescRec( recNumber, type, subType,
-												length, precision, scale,
-												data, stringLength, indicator );
+	return reportErrors( hDesc, [&]
+	{
+		return ((OdbcDesc*) hDesc)->sqlSetDescRec( recNumber, type, subType,
+													length, precision, scale,
+													data, stringLength, indicator );
+	} );
 }
 
 ///// SQLSetEnvAttr /////
@@ -1441,7 +1564,10 @@ SQLRETURN SQL_API SQLSetEnvAttr( SQLHENV hEnv,
 	TRACE ("SQLSetEnvAttr");
 	GUARD_ENV( hEnv );
 
-	return ((OdbcEnv*) hEnv)->sqlSetEnvAttr( attribute, value, stringLength );
+	return reportErrors( hEnv, [&]
+	{
+		return ((OdbcEnv*) hEnv)->sqlSetEnvAttr( attribute, value, stringLength );
+	} );
 }
 
 ///// SQLSetStmtAttr /////
@@ -1452,7 +1578,10 @@ SQLRETURN SQL_API SQLSetStmtAttr( SQLHSTMT hStmt, SQLINTEGER attribute,
 	TRACE ("SQLSetStmtAttr");
 	GUARD_HSTMT( hStmt );
 
-	return ((OdbcStatement*) hStmt)->sqlSetStmtAttr( attribute, value, stringLength );
+	return reportErrors( hStmt, [&]
+	{
+		return ((OdbcStatement*) hStmt)->sqlSetStmtAttr( attribute, value, stringLength );
+	} );
 }
 
 

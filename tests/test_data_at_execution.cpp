@@ -671,3 +671,44 @@ TEST_P(PutDataPiecesTest, EverySizeInBytes) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Types, PutDataPiecesTest, ::testing::Values("VARCHAR(20) CHARACTER SET UTF8", "BLOB SUB_TYPE TEXT CHARACTER SET UTF8"));
+
+// ===== SQLPutData refuses lengths and pointers that can't be right =====
+
+class DataAtExecInvalidTest : public OdbcConnectedTest {};
+
+TEST_F(DataAtExecInvalidTest, RefusesInvalidArguments) {
+    TempTable table(this, "ODBC_TEST_PUT", "TXT BLOB SUB_TYPE TEXT, NAME VARCHAR(20)");
+    char text[] = "abcdefghijklmnopqrst";
+    const struct { SQLPOINTER data; SQLLEN length; const char* state; } calls[] = {
+        {text, -5, "HY090"}, {text, -10, "HY090"}, {text, -100000, "HY090"}, {nullptr, 4, "HY009"}};
+    for (const char* column : {"TXT", "NAME"})
+        for (SQLSMALLINT type : {SQL_C_CHAR, SQL_C_WCHAR, SQL_C_BINARY})
+            for (const auto& call : calls) {
+                SCOPED_TRACE(std::string(column) + " type " + std::to_string(type) + " length " + std::to_string(call.length));
+                ReallocStmt();
+                SQLLEN length = SQL_DATA_AT_EXEC;
+                ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)("INSERT INTO ODBC_TEST_PUT (" + std::string(column) + ") VALUES (?)").c_str(), SQL_NTS), SQL_SUCCESS);
+                ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, type, column[0] == 'T' ? SQL_LONGVARCHAR : SQL_VARCHAR,
+                                           20, 0, (SQLPOINTER)1, 0, &length), SQL_SUCCESS);
+                SQLPOINTER token = nullptr;
+                ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+                ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+                EXPECT_EQ(SQLPutData(hStmt, call.data, call.length), SQL_ERROR);
+                EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), call.state);
+
+                // The statement can be executed again
+                SQLCancel(hStmt);
+                ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+                SQLWCHAR wide[] = {'a', 'b'};
+                const bool isWide = type == SQL_C_WCHAR;
+                EXPECT_EQ(SQLPutData(hStmt, isWide ? (SQLPOINTER)wide : text, isWide ? sizeof(wide) : 4), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                EXPECT_EQ(SQLParamData(hStmt, &token), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            }
+    ReallocStmt();
+    ExecDirect("SELECT COUNT(*) FROM ODBC_TEST_PUT");
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    SQLINTEGER rows = 0;
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &rows, 0, nullptr);
+    EXPECT_EQ(rows, 24);
+}
