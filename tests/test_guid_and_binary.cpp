@@ -410,7 +410,6 @@ TEST_F(Fb4PlusTest, TypeInfoIncludesTimestampWithTZ) {
 
 // Test: BINARY type is reported on Firebird 4+
 TEST_F(Fb4PlusTest, TypeInfoIncludesBinary) {
-    GTEST_SKIP() << "Requires Phase 8: SQL_GUID type mapping and FB4+ types (not yet merged)";
     REQUIRE_FIREBIRD_CONNECTION();
     RequireFb4Plus();
     if (IsSkipped()) return;

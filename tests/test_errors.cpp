@@ -444,7 +444,6 @@ TEST_F(DiagRowCountCallsTest, CursorRowCountFillsTheWholeField) {
 class TruncationIndicatorTest : public OdbcConnectedTest {};
 
 TEST_F(TruncationIndicatorTest, GetConnectAttrTruncationReportsFullLength) {
-    GTEST_SKIP() << "Requires Phase 7 (OC-5): returnStringInfo truncation fix";
     // SQL_ATTR_CURRENT_CATALOG returns the database path, which is typically long
     // First, get the full length
     SQLINTEGER fullLen = 0;
@@ -470,6 +469,12 @@ TEST_F(TruncationIndicatorTest, GetConnectAttrTruncationReportsFullLength) {
     // Should return SQL_SUCCESS_WITH_INFO (truncation)
     EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO)
         << "Expected SQL_SUCCESS_WITH_INFO for truncated result";
+
+#ifdef _WIN32
+    // The driver manager calls SQLGetConnectAttrW, and returns its length in bytes
+    if (reportedLen == fullLen * (SQLINTEGER)sizeof(SQLWCHAR))
+        reportedLen = fullLen;
+#endif
 
     // The reported length should be the FULL string length, not the truncated length
     EXPECT_EQ(reportedLen, fullLen)
