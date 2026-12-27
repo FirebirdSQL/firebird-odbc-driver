@@ -470,6 +470,12 @@ TEST_F(TruncationIndicatorTest, GetConnectAttrTruncationReportsFullLength) {
     EXPECT_EQ(ret, SQL_SUCCESS_WITH_INFO)
         << "Expected SQL_SUCCESS_WITH_INFO for truncated result";
 
+#ifdef _WIN32
+    // The driver manager calls SQLGetConnectAttrW, and returns its length in bytes
+    if (reportedLen == fullLen * (SQLINTEGER)sizeof(SQLWCHAR))
+        reportedLen = fullLen;
+#endif
+
     // The reported length should be the FULL string length, not the truncated length
     EXPECT_EQ(reportedLen, fullLen)
         << "Truncated call should report full length (" << fullLen
