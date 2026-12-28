@@ -192,3 +192,13 @@ TEST_F(ServerVersionTest, NumbersIgnoreTheBufferLength) {
     EXPECT_EQ(SQLGetInfo(hDbc, SQL_CURSOR_COMMIT_BEHAVIOR, nullptr, 0, &length), SQL_SUCCESS);
     EXPECT_EQ(length, 2);
 }
+
+// The driver has no schemas, so they can't be used anywhere either
+TEST_F(ServerVersionTest, ReportsNoSchemas) {
+    char term[20] = "x";
+    ASSERT_EQ(SQLGetInfo(hDbc, SQL_SCHEMA_TERM, term, sizeof(term), nullptr), SQL_SUCCESS);
+    EXPECT_STREQ(term, "");
+    SQLUINTEGER usage = 0xFFFFFFFF;
+    ASSERT_EQ(SQLGetInfo(hDbc, SQL_SCHEMA_USAGE, &usage, sizeof(usage), nullptr), SQL_SUCCESS);
+    EXPECT_EQ(usage, 0u);
+}

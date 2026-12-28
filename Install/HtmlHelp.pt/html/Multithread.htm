@@ -35,13 +35,6 @@
 de threads. Atrav&eacute;s do compartilhamento ou dos &ldquo;hanldes&rdquo; de 
 ambiente ou dos &ldquo;handles&rdquo; de conex&atilde;o.</P>
 
-<P>Se o driver for compilado com o seguinte define:</P>
-        <UL><B>#define DRIVER_LOCKED_LEVEL &nbsp;&nbsp;&nbsp; DRIVER_LOCKED_LEVEL_NONE</B></UL>
-
-<P>ent&atilde;o o driver ser&aacute; compilado sem suporte a multi-threading. Isto 
-permite a melhor performance, entretanto a responsabilidade do controle dos threads 
-&eacute; transferido a biblioteca cliente do Firebird.</P>
-
 <P><B>Padr&atilde;o</B> : O driver &eacute; compilado usando o seguinte define:
         <UL><B>#define DRIVER_LOCKED_LEVEL &nbsp;&nbsp;&nbsp; DRIVER_LOCKED_LEVEL_CONNECT</B></UL>
 

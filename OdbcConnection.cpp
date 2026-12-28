@@ -1545,7 +1545,7 @@ SQLRETURN OdbcConnection::sqlGetInfo( SQLUSMALLINT type, SQLPOINTER ptr, SQLSMAL
 			value |= SQL_SU_PROCEDURE_INVOCATION;
 		if (metaData->supportsSchemasInTableDefinitions())
 			value |= SQL_SU_TABLE_DEFINITION;
-		if (metaData->supportsCatalogsInIndexDefinitions())
+		if (metaData->supportsSchemasInIndexDefinitions())
 			value |= SQL_SU_INDEX_DEFINITION;
 		if (metaData->supportsSchemasInPrivilegeDefinitions())
 			value |= SQL_SU_PRIVILEGE_DEFINITION;

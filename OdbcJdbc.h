@@ -136,12 +136,16 @@
 // ext env attribute
 #define SQL_ATTR_HANDLE_DBC_SHARE		4000
 
-#define DRIVER_LOCKED_LEVEL_NONE   		0
+// What a lock covers: all environments, or one connection
 #define DRIVER_LOCKED_LEVEL_ENV         1
 #define DRIVER_LOCKED_LEVEL_CONNECT     2
 
 #ifndef DRIVER_LOCKED_LEVEL
 #define DRIVER_LOCKED_LEVEL		DRIVER_LOCKED_LEVEL_CONNECT
+#endif
+
+#if DRIVER_LOCKED_LEVEL != DRIVER_LOCKED_LEVEL_ENV && DRIVER_LOCKED_LEVEL != DRIVER_LOCKED_LEVEL_CONNECT
+#error "DRIVER_LOCKED_LEVEL must be DRIVER_LOCKED_LEVEL_ENV or DRIVER_LOCKED_LEVEL_CONNECT: ODBC requires a driver to be thread safe"
 #endif
 
 #define FB_COMPILER_MESSAGE_STR(x) #x

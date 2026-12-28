@@ -1,8 +1,6 @@
 #if !defined(_SafeEnvThread__INCLUDED_)
 #define _SafeEnvThread__INCLUDED_
 
-#if(DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_ENV || DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_CONNECT)
-
 #ifdef _PTHREADS
 #include <pthread.h>
 #endif
@@ -66,7 +64,5 @@ public:
 };
 
 }; // end namespace OdbcJdbcLibrary
-
-#endif // #if(DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_ENV || DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_CONNECT)
 
 #endif // !defined(_SafeEnvThread__INCLUDED_)
