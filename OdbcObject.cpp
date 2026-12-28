@@ -191,9 +191,12 @@ SQLRETURN OdbcObject::sqlError(UCHAR * stateBuffer, SQLINTEGER * nativeCode, UCH
 		return ret;
 		}
 
-	strcpy ((char*) stateBuffer, "00000");
-	msgBuffer [0] = 0;
-	*msgLength = 0;
+	if ( stateBuffer )
+		strcpy ((char*) stateBuffer, "00000");
+	if ( msgBuffer && msgBufferLength > 0 )
+		msgBuffer [0] = 0;
+	if ( msgLength )
+		*msgLength = 0;
 
 	return SQL_NO_DATA_FOUND;
 }

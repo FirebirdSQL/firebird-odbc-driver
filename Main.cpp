@@ -562,6 +562,17 @@ SQLRETURN SQL_API SQLSetParam( SQLHSTMT hStmt,
 	} );
 }
 
+// SQLTransact can't call SQLEndTran, because outside Windows the name can mean the function of
+// the driver manager, which doesn't know the handles of the driver
+static SQLRETURN endTransaction( SQLHDBC hDbc, SQLSMALLINT completionType )
+{
+	return runConnection( hDbc, SQL_API_SQLENDTRAN, true, [=]()
+	{
+		LOCK_HDBC( hDbc );
+		return ((OdbcConnection*) hDbc)->sqlEndTran( completionType );
+	} );
+}
+
 ///// SQLTransact /////
 
 SQLRETURN SQL_API SQLTransact( SQLHENV hEnv, SQLHDBC hDbc,
@@ -569,9 +580,10 @@ SQLRETURN SQL_API SQLTransact( SQLHENV hEnv, SQLHDBC hDbc,
 {
 	TRACE ("SQLTransact");
 
-	if ( hEnv == SQL_NULL_HENV )
+	// With both handles only the connection is meant
+	if ( hDbc != SQL_NULL_HDBC )
 	{
-		return SQLEndTran( SQL_HANDLE_DBC, hDbc, completionType );
+		return endTransaction( hDbc, completionType );
 	}
 
 	GUARD_ENV( hEnv );
@@ -1306,11 +1318,7 @@ SQLRETURN SQL_API SQLEndTran( SQLSMALLINT handleType, SQLHANDLE handle,
 	switch ( handleType )
 	{
 	case SQL_HANDLE_DBC:
-		return runConnection( handle, SQL_API_SQLENDTRAN, true, [=]()
-		{
-			LOCK_HDBC( handle );
-			return ((OdbcConnection*) handle)->sqlEndTran( completionType );
-		} );
+		return endTransaction( handle, completionType );
 
 	case SQL_HANDLE_ENV:
 		{

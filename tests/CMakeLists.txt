@@ -108,6 +108,7 @@ add_executable(firebird_odbc_tests
     test_scrollable_cursor.cpp
     test_wide_errors.cpp
     test_wide_functions.cpp
+    test_old_functions.cpp
     test_wide_characters.cpp
     test_default_charset.cpp
 
