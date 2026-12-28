@@ -23,6 +23,7 @@
 
 #include "SQLException.h"
 #include "JString.h"
+#include "SqlState.h"
 
 namespace IscDbcLibrary {
 
@@ -34,7 +35,7 @@ public:
 	virtual int release();
 	virtual void addRef();
 	virtual const char* getTrace() const;
-	SQLError (int sqlcode, __int64 fbcode, const char *text);
+	SQLError (int sqlcode, __int64 fbcode, const char *text, const SqlState& state = SqlState());
 	SQLError (SqlCode sqlcode, const char *text);
 	SQLError (Stream *trace, SqlCode code, const char *txt);
 	enum FormatTag { Format };
@@ -43,6 +44,7 @@ public:
 
 	virtual int			getFbcode () const;
 	virtual int			getSqlcode () const;
+	virtual const char	*getSqlState() const;
 	virtual const char	*getText() const;
 
 	//void		Delete();
@@ -50,6 +52,7 @@ public:
 
 	int		fbcode;
 	int		sqlcode;
+	SqlState	sqlState;
 	JString	text;
 	JString	stackTrace;
 	int		useCount;

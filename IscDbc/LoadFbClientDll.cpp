@@ -257,12 +257,41 @@ bool CFbDll::LoadDll (const char * client, const char * clientDef)
 	__ENTRYPOINT_OOAPI(get_master_interface);
 	__ENTRYPOINT_OOAPI(get_transaction_handle);
 	__ENTRYPOINT_OOAPI(get_database_handle);
+	__ENTRYPOINT_OOAPI(sqlstate);
 
 	_master = _get_master_interface();
 	_prov   = _master->getDispatcher();
 	_status = _master->getStatus();
 
 	return true;
+}
+
+// Firebird knows the SQLSTATE of each of its errors. Two are less exact than ODBC wants
+SqlState CFbDll::getSqlState( const ISC_STATUS* statusVector )
+{
+	const ISC_STATUS dynIndexNotFound = 336068656;	// DYN 48, not in iberror.h
+
+	SqlState state;
+	if ( !_sqlstate )
+		return state;
+	_sqlstate( state.text, statusVector );
+
+	if ( statusVector[1] != isc_no_meta_update )
+		return state;
+
+	ISC_STATUS code = 0;
+	for ( const ISC_STATUS* p = statusVector; *p != isc_arg_end; p += *p == isc_arg_cstring ? 3 : 2 )
+		if ( *p == isc_arg_gds )
+		{
+			code = p[1];
+			if ( code == dynIndexNotFound )
+				strcpy( state.text, "42S12" );
+		}
+		// ALTER TABLE ... ADD finds an existing column by the key of the system table
+		else if ( *p == isc_arg_string && code == isc_unique_key_violation && !strcmp( (const char*)p[1], "RDB$RELATION_FIELDS" ) )
+			strcpy( state.text, "42S21" );
+
+	return state;
 }
 
 void CFbDll::Release(void)

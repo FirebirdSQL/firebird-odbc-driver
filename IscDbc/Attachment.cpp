@@ -292,7 +292,7 @@ void Attachment::createDatabase(const char *dbName, Properties *properties)
 	catch( const FbException& error )
 	{
 		const ISC_STATUS * statusVector = error.getStatus()->getErrors();
-		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ) );
+		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ), GDS->getSqlState( statusVector ) );
 	}
 }
 
@@ -420,7 +420,7 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 	{
 		if( dpb ) dpb->dispose();
 		const ISC_STATUS * statusVector = error.getStatus()->getErrors();
-		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ) );
+		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ), GDS->getSqlState( statusVector ) );
 	}
 
 	CheckStatusWrapper check_status( GDS->_status );
@@ -458,11 +458,11 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 					break;
 				}
 
-				throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], text );
+				throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], text, GDS->getSqlState( statusVector ) );
 			}
 		}
 		else
-			throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( &check_status ) );
+			throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( &check_status ), GDS->getSqlState( statusVector ) );
 	}
 	else if ( databaseAccess == DROP_DB )
 	{
@@ -474,7 +474,7 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 		catch( const FbException& error )
 		{
 			const ISC_STATUS * statusVector = error.getStatus()->getErrors();
-			throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ) );
+			throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ), GDS->getSqlState( statusVector ) );
 		}
 		return;
 	}

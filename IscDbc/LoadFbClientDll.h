@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <algorithm>
+#include "SqlState.h"
 
 namespace IscDbcLibrary {
 
@@ -313,6 +314,8 @@ typedef void        ISC_EXPORT print_blr(char ISC_FAR*,
 
 typedef Firebird::IMaster* ISC_EXPORT get_master_interface();
 typedef ISC_STATUS ISC_EXPORT get_transaction_handle(ISC_STATUS* userStatus, isc_tr_handle* handle, void* obj);
+typedef void ISC_EXPORT sqlstate(char*, const ISC_STATUS*);
+
 typedef ISC_STATUS ISC_EXPORT get_database_handle(ISC_STATUS* userStatus, isc_db_handle* handle, void* obj);
 
 class CFbDll
@@ -438,6 +441,7 @@ public:
 	get_master_interface*		_get_master_interface;
 	get_transaction_handle*		_get_transaction_handle;
 	get_database_handle*		_get_database_handle;
+	sqlstate*					_sqlstate;
 
 public:
     Firebird::IMaster*		_master;
@@ -452,6 +456,8 @@ public:
 	}
 
 	inline ISC_LONG getSqlCode( const ISC_STATUS* ev ) { return this->_sqlcode( const_cast<ISC_STATUS*>( ev ) ); }
+
+	SqlState getSqlState( const ISC_STATUS* statusVector );
 
 	inline bool isMsAccess() { return _isMsAccess; }
 };

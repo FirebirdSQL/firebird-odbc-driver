@@ -145,9 +145,14 @@ SQLError::operator const char* () const
 return getText();
 }
 
-SQLError::SQLError(int code, __int64 codefb, const char *txt)
-    : fbcode((int)codefb), sqlcode(code), text(txt), useCount(0)
+SQLError::SQLError(int code, __int64 codefb, const char *txt, const SqlState& state)
+    : fbcode((int)codefb), sqlcode(code), sqlState(state), text(txt), useCount(0)
 {
+}
+
+const char* SQLError::getSqlState() const
+{
+	return sqlState.text;
 }
 
 const char* SQLError::getTrace() const
