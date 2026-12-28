@@ -287,8 +287,9 @@ SqlState CFbDll::getSqlState( const ISC_STATUS* statusVector )
 			if ( code == dynIndexNotFound )
 				strcpy( state.text, "42S12" );
 		}
-		// ALTER TABLE ... ADD finds an existing column by the key of the system table
-		else if ( *p == isc_arg_string && code == isc_unique_key_violation && !strcmp( (const char*)p[1], "RDB$RELATION_FIELDS" ) )
+		// ALTER TABLE ... ADD finds an existing column by the key of the system table. Firebird 6
+		// names it with its schema: "SYSTEM"."RDB$RELATION_FIELDS"
+		else if ( *p == isc_arg_string && code == isc_unique_key_violation && strstr( (const char*)p[1], "RDB$RELATION_FIELDS" ) )
 			strcpy( state.text, "42S21" );
 
 	return state;
