@@ -2081,8 +2081,7 @@ SQLRETURN OdbcStatement::sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN 
 
 	if ( crowKeyset > 0 )
 		sqlSetStmtAttr(SQL_ATTR_KEYSET_SIZE, (SQLPOINTER)crowKeyset, 0);
-	else
-		sqlSetStmtAttr(SQL_ROWSET_SIZE, (SQLPOINTER)crowRowset, 0);
+	sqlSetStmtAttr(SQL_ROWSET_SIZE, (SQLPOINTER)(SQLULEN)crowRowset, 0);
 
 	if ( crowKeyset > crowRowset || crowKeyset == SQL_SCROLL_KEYSET_DRIVEN || crowKeyset == SQL_SCROLL_DYNAMIC )
 		postError( "01S02", "Option value changed: a static cursor is used" );

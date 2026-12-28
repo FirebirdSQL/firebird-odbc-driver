@@ -118,6 +118,9 @@ SQLRETURN OdbcEnv::allocHandle(int handleType, SQLHANDLE * outputHandle)
 SQLRETURN OdbcEnv::sqlEndTran(int operation)
 {
 	clearErrors();
+	if ( operation != SQL_COMMIT && operation != SQL_ROLLBACK )
+		return sqlReturn( SQL_ERROR, "HY012", "Invalid transaction operation code" );
+
 	SQLRETURN ret = SQL_SUCCESS;
 
 	for (OdbcConnection *connection = connections; connection; connection = (OdbcConnection*) connection->next)
@@ -333,9 +336,11 @@ SQLRETURN OdbcEnv::sqlDrivers(SQLUSMALLINT direction,
 			postError ("01004", "String data, right truncated");
 	}
 
-#endif
-
 	return sqlSuccess();
+#else
+	// Only a driver manager has the list
+	return SQL_NO_DATA;
+#endif
 }
 
 SQLRETURN OdbcEnv::sqlDataSources(SQLUSMALLINT direction,
@@ -424,9 +429,11 @@ SQLRETURN OdbcEnv::sqlDataSources(SQLUSMALLINT direction,
 			postError ("01004", "String data, right truncated");
 	}
 
-#endif
-
 	return sqlSuccess();
+#else
+	// Only a driver manager has the list
+	return SQL_NO_DATA;
+#endif
 }
 
 #ifdef _WINDOWS

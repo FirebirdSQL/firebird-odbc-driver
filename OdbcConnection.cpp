@@ -2025,6 +2025,9 @@ SQLRETURN OdbcConnection::sqlEndTran(int operation)
 {
 	clearErrors();
 
+	if ( operation != SQL_COMMIT && operation != SQL_ROLLBACK )
+		return sqlReturn( SQL_ERROR, "HY012", "Invalid transaction operation code" );
+
 	if (connection)
 		try
 		{
