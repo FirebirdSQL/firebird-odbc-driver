@@ -65,7 +65,7 @@ class OdbcStatement : public OdbcObject
 {
 public:
 	SQLRETURN sqlMoreResults();
-	inline SQLRETURN fetchData();
+	inline SQLRETURN fetchData( int nCountRow );
 	inline SQLRETURN returnData();
 	inline SQLRETURN returnDataFromExtendedFetch( int row, SQLLEN bindOffset );
 #if defined(_WIN64) || !defined(_WIN32)
@@ -75,7 +75,7 @@ public:
 #endif
 	SQLRETURN sqlFetchScroll (int orientation, int offset);
 	SQLRETURN refreshRows( int row, int lockType );
-	SQLRETURN sqlFetchScrollCursorStatic(int orientation, int offset);
+	SQLRETURN sqlFetchScrollCursorStatic(int orientation, int offset, int rowsetSize);
 	SQLRETURN sqlSetPos (SQLUSMALLINT rowNumber, SQLUSMALLINT operation, SQLUSMALLINT lockType);
 	SQLRETURN sqlBulkOperations( int operation );
 	SQLRETURN sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN crowKeyset, SQLUSMALLINT crowRowset);
@@ -249,6 +249,7 @@ public:
 	bool				needDataParamArray;	// an array waits for the data of row rowNumberParamArray
 	SQLLEN				updateCountParamArray;
 	SQLULEN				keysetSize;
+	SQLULEN				extendedRowsetSize;	// SQL_ROWSET_SIZE, only for SQLExtendedFetch
 	int					lastRowsetSize;
 	int					rowsInRowset;		// how many rows the last fetch has returned
 	int					rowInRowset;		// where SQLSetPos has put the cursor, from 1; 0 is nowhere

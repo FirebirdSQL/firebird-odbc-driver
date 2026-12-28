@@ -205,10 +205,13 @@ TEST_F(ScrollableCursorTest, KeysetSizeDoesNotChangeRowArraySize) {
     ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
     EXPECT_EQ(v, 7u);
 
-    // The ODBC 2 name of the rowset size still sets it, and leaves the keyset size alone
+    // The rowset size of SQLExtendedFetch is another one, and leaves the keyset size alone
     ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ROWSET_SIZE, (SQLPOINTER)3, 0)));
     v = 0;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, &v, 0, NULL)));
+    EXPECT_EQ(v, 1u);
+    v = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetStmtAttr(hStmt, SQL_ROWSET_SIZE, &v, 0, NULL)));
     EXPECT_EQ(v, 3u);
     v = 0;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetStmtAttr(hStmt, SQL_ATTR_KEYSET_SIZE, &v, 0, NULL)));
