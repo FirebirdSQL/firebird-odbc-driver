@@ -115,6 +115,12 @@
 #define SQL_ASYNC_DBC_NOT_CAPABLE			0x00000000L
 #define SQL_ASYNC_DBC_CAPABLE				0x00000001L
 #endif
+// The snapshot transactions of SQL Server
+#ifndef SQL_COPT_SS_TXN_ISOLATION
+#define SQL_COPT_SS_TXN_ISOLATION			1227
+#define SQL_TXN_SS_SNAPSHOT					0x00000020L
+#endif
+
 #ifndef SQL_GD_OUTPUT_PARAMS
 #define SQL_GD_OUTPUT_PARAMS				0x00000010L
 #endif
@@ -636,6 +642,16 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 		transactionIsolation = (intptr_t)value;
 		if ( connection )
 			connection->setTransactionIsolation( (intptr_t) value );
+		break;
+
+	case SQL_COPT_SS_TXN_ISOLATION:
+		// .NET uses it for IsolationLevel.Snapshot with every driver. A snapshot is what
+		// Firebird gives for SQL_TXN_REPEATABLE_READ.
+		if ( (intptr_t) value != SQL_TXN_SS_SNAPSHOT )
+			return sqlReturn( SQL_ERROR, "HY024", "Invalid attribute value" );
+		transactionIsolation = SQL_TXN_REPEATABLE_READ;
+		if ( connection )
+			connection->setTransactionIsolation( transactionIsolation );
 		break;
 
 		//Added by CA

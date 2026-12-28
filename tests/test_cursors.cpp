@@ -487,8 +487,8 @@ TEST_F(SetPositionTest, RefusesRowsOutsideTheRowset) {
     EXPECT_EQ(Position(1), SQL_ERROR);
 }
 
-// A forward-only cursor keeps only the row that was fetched last
-TEST_F(SetPositionTest, ForwardOnlyCursorStaysWhereItIs) {
+// The rows of a block can be read in any order, though the cursor is forward-only
+TEST_F(SetPositionTest, ForwardOnlyCursorKeepsTheRowset) {
     ASSERT_NO_FATAL_FAILURE(Open(false, 1));
     for (int id : {1, 2}) {
         ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
@@ -500,12 +500,137 @@ TEST_F(SetPositionTest, ForwardOnlyCursorStaysWhereItIs) {
     ExecDirect("DELETE FROM ODBC_TEST_SETPOS WHERE ID > 3");
     Commit();
     ASSERT_NO_FATAL_FAILURE(Open(false, 3));
-    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
-    ExpectRefused(1, "HY109");
-    ASSERT_EQ(Position(3), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
-    ExpectRow(3);
-    ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
-    EXPECT_EQ(ids[0], 4);
+    for (int first : {1, 4, 7}) {
+        SCOPED_TRACE(first);
+        ASSERT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+        EXPECT_EQ(ids[0], first);
+        const int rows = first == 7 ? 1 : 3;
+        ExpectRow(first + rows - 1);    // without SQLSetPos it is the last one, as before
+        for (int row : {1, 3, 2, 2, 1})
+            if (row <= rows) {
+                ASSERT_EQ(Position(row), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                ExpectRow(first + row - 1);
+            }
+        ExpectRefused(rows + 1, "HY107");
+        ExpectRefused(0, "HY109");
+    }
+    EXPECT_EQ(SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    EXPECT_EQ(Position(1), SQL_ERROR);
+}
+
+// The rows are not kept if every column is bound. That must never give the wrong row
+TEST_F(SetPositionTest, ForwardOnlyCursorWithEveryColumnBound) {
+    ASSERT_NO_FATAL_FAILURE(Open(false, 3));
+    char texts[3][20] = {};
+    ASSERT_EQ(SQLBindCol(hStmt, 2, SQL_C_CHAR, texts, sizeof(texts[0]), NULL), SQL_SUCCESS);
+    for (int first : {1, 4}) {
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        for (int row : {1, 2, 3}) {
+            ASSERT_EQ(Position(row), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            EXPECT_EQ(ids[row - 1], first + row - 1);
+            EXPECT_EQ(std::string(texts[row - 1]), "val" + std::to_string(first + row - 1));
+            if (row == 3) {
+                ExpectRow(first + 2);
+                continue;
+            }
+            char text[20] = {};
+            EXPECT_EQ(SQLGetData(hStmt, 2, SQL_C_CHAR, text, sizeof(text), NULL), SQL_ERROR);
+            EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "HY109");
+            EXPECT_STREQ(text, "");
+        }
+    }
+}
+
+// The server can only change the row that it has sent last. After SQLSetPos to another one,
+// UPDATE ... WHERE CURRENT OF would have changed the wrong row
+TEST_F(SetPositionTest, PositionedUpdateNeedsTheLastRow) {
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
+    ReallocStmt();
+    ASSERT_EQ(SQLSetCursorName(hStmt, (SQLCHAR*)"POS_CUR", SQL_NTS), SQL_SUCCESS);
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)2, 0), SQL_SUCCESS);
+    ExecDirect("SELECT ID, VAL FROM ODBC_TEST_SETPOS FOR UPDATE");
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    SQLHSTMT update = AllocExtraStmt();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLPrepare(update, (SQLCHAR*)"UPDATE ODBC_TEST_SETPOS SET VAL = 'new' WHERE Current  OF pos_cur", SQL_NTS)))
+        << GetOdbcError(SQL_HANDLE_STMT, update);
+    ASSERT_EQ(Position(1), SQL_SUCCESS);
+    EXPECT_EQ(SQLExecute(update), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, update), "HY109");
+    SQLHSTMT other = AllocExtraStmt();  // statements without it work
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(other, (SQLCHAR*)"UPDATE ODBC_TEST_SETPOS SET VAL = 'three' WHERE ID = 3", SQL_NTS)));
+    SQLFreeHandle(SQL_HANDLE_STMT, other);
+
+    ASSERT_EQ(Position(2), SQL_SUCCESS);
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLExecute(update))) << GetOdbcError(SQL_HANDLE_STMT, update);
+    SQLFreeHandle(SQL_HANDLE_STMT, update);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    Commit();
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0), SQL_SUCCESS);
+    EXPECT_EQ(ValForId(1), "val1");
+    EXPECT_EQ(ValForId(2), "new");
+    EXPECT_EQ(ValForId(3), "three");
+}
+
+// What the package "odbc" of Node.js does with fetchSize: the numbers are bound, the blobs
+// come from SQLGetData. Every row had the blob of the last one, and later an error.
+TEST_F(SetPositionTest, BlobsOfAForwardOnlyBlock) {
+    struct Query { const char* sql; std::vector<std::string> expected; } queries[] = {
+        {"SELECT ID, CASE WHEN ID <> 4 THEN CAST('blob' || ID AS BLOB SUB_TYPE TEXT) END, 'x' || ID FROM ODBC_TEST_SETPOS ORDER BY ID",
+            {"blob1", "blob2", "blob3", "", "blob5", "blob6", "blob7"}},
+        // This blob ends with the transaction, which autocommit ends with the cursor
+        {"SELECT 1, LIST(ID, ''), 'x1' FROM ODBC_TEST_SETPOS", {"1234567"}}};
+    for (int size : {2, 3, 10})
+        for (const Query& query : queries)
+            for (bool byRow : {false, true}) {
+                SCOPED_TRACE(std::to_string(size) + (byRow ? " by row: " : ": ") + query.sql);
+                if (size == 2 && !byRow && &query == queries)
+                    ASSERT_NO_FATAL_FAILURE(Open(false, 1));    // fills the table
+                ReallocStmt();
+                struct { SQLINTEGER id; SQLLEN length; } rows[10] = {};
+                if (byRow)
+                    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_BIND_TYPE, (SQLPOINTER)sizeof(rows[0]), 0), SQL_SUCCESS);
+                ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)(intptr_t)size, 0), SQL_SUCCESS);
+                SQLULEN fetched = 0;
+                ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROWS_FETCHED_PTR, &fetched, 0), SQL_SUCCESS);
+                ExecDirect(query.sql);
+                SQLINTEGER numbers[10] = {};
+                ASSERT_EQ(SQLBindCol(hStmt, 1, SQL_C_SLONG, byRow ? &rows[0].id : numbers, 0, byRow ? &rows[0].length : NULL), SQL_SUCCESS);
+                std::vector<std::string> seen;
+                SQLRETURN rc;
+                while (SQL_SUCCEEDED(rc = SQLFetch(hStmt)))
+                    for (SQLULEN row = 1; row <= fetched; ++row) {
+                        ASSERT_EQ(Position((int)row), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                        std::string blob;
+                        char part[4];
+                        SQLLEN length = 0;
+                        while (SQL_SUCCEEDED(rc = SQLGetData(hStmt, 2, SQL_C_CHAR, part, sizeof(part), &length)) && length != SQL_NULL_DATA)
+                            blob += part;
+                        ASSERT_NE(rc, SQL_ERROR) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                        seen.push_back(blob);
+                        char text[8] = {};
+                        ASSERT_EQ(SQLGetData(hStmt, 3, SQL_C_CHAR, text, sizeof(text), NULL), SQL_SUCCESS);
+                        EXPECT_EQ(std::string(text), "x" + std::to_string(byRow ? rows[row - 1].id : numbers[row - 1]));
+                    }
+                EXPECT_EQ(rc, SQL_NO_DATA) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                EXPECT_EQ(seen, query.expected);
+            }
+}
+
+// SQL_ATTR_MAX_ROWS can end the result inside of a block
+TEST_F(SetPositionTest, ForwardOnlyBlockWithMaxRows) {
+    ASSERT_NO_FATAL_FAILURE(Open(false, 3));
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_MAX_ROWS, (SQLPOINTER)5, 0), SQL_SUCCESS);
+    ExecDirect("SELECT ID, VAL FROM ODBC_TEST_SETPOS ORDER BY ID");
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    ASSERT_EQ(Position(1), SQL_SUCCESS);
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    ExpectRefused(3, "HY107");
+    ASSERT_EQ(Position(1), SQL_SUCCESS);
+    ExpectRow(4);
+    ASSERT_EQ(Position(2), SQL_SUCCESS);
+    ExpectRow(5);
+    EXPECT_EQ(SQLFetch(hStmt), SQL_NO_DATA);
 }
 
 TEST_F(SetPosTest, PositionStillSucceeds) {

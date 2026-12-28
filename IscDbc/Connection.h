@@ -691,6 +691,10 @@ public:
 	virtual size_t*		getSqlDataOffsetPtr() = 0;
 	virtual bool		readStaticCursor() = 0;
 	virtual bool		nextFetch() = 0;
+	virtual void		setCloseAtEnd( bool close ) = 0;	// whether nextFetch closes the cursor after the last row
+	virtual size_t		getRowLength() = 0;
+	virtual void		saveRow( char *to ) = 0;
+	virtual void		restoreRow( const char *from ) = 0;
 	virtual bool		setCurrentRowInBufferStaticCursor(int nRow) = 0;
 	virtual void		copyNextSqldaInBufferStaticCursor() = 0;
 	virtual void		copyNextSqldaFromBufferStaticCursor() = 0;
