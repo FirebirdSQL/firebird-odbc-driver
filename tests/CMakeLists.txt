@@ -109,6 +109,7 @@ add_executable(firebird_odbc_tests
     test_wide_errors.cpp
     test_wide_functions.cpp
     test_wide_characters.cpp
+    test_default_charset.cpp
 
     # Category C
     test_null_handles.cpp

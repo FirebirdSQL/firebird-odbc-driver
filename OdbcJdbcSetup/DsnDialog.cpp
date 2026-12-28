@@ -235,7 +235,7 @@ void CDsnDialog::UpdateData(HWND hDlg, BOOL bSaveAndValidate)
 		hWnd = GetDlgItem(hDlg, IDC_CHARSET);
 
 		if ( m_charset.IsEmpty() )
-			SetWindowText( hWnd, (const char *)*charsets);
+			SetWindowText( hWnd, "UTF8" );		// the default of the driver
 		else if ( SendMessage( hWnd, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)(const char *)m_charset) == CB_ERR )
 			SetWindowText( hWnd, (const char *)m_charset);
 

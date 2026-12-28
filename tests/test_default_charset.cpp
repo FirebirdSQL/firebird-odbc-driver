@@ -1,0 +1,318 @@
+// tests/test_default_charset.cpp - the character set of a connection without CHARSET
+
+#include "test_helpers.h"
+#include <algorithm>
+#include <cctype>
+#include <memory>
+#include <vector>
+
+class DefaultCharsetTest : public OdbcConnectedTest {
+protected:
+    void SetUp() override {
+        OdbcConnectedTest::SetUp();
+        if (!IsSkipped()) Reconnect("");
+    }
+
+    // charset is what to add to the connection string without CHARSET
+    void Reconnect(const std::string& charset) {
+        if (hStmt) SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+        hStmt = SQL_NULL_HSTMT;
+        SQLDisconnect(hDbc);
+        // The same handle: the settings of the last connection string must be gone
+        std::string connection = GetConnectionString(), upper = connection;
+        std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return (char)toupper(c); });
+        const size_t start = upper.find("CHARSET=");
+        if (start != std::string::npos) {
+            const size_t end = connection.find(';', start);
+            connection.erase(start, end == std::string::npos ? std::string::npos : end - start + 1);
+        }
+        connection += ";" + charset;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(hDbc, nullptr, (SQLCHAR*)connection.c_str(), SQL_NTS, nullptr, 0, nullptr,
+                                                   SQL_DRIVER_NOPROMPT))) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+        ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt), SQL_SUCCESS);
+    }
+
+    std::string Query(const std::string& sql) {
+        ReallocStmt();
+        ExecDirect(sql.c_str());
+        EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        char text[200] = "";
+        SQLLEN ind = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind)));
+        return text;
+    }
+
+    std::string ConnectionCharset() {
+        return Query("SELECT TRIM(C.RDB$CHARACTER_SET_NAME) FROM MON$ATTACHMENTS A JOIN RDB$CHARACTER_SETS C "
+                     "ON C.RDB$CHARACTER_SET_ID = A.MON$CHARACTER_SET_ID WHERE A.MON$ATTACHMENT_ID = CURRENT_CONNECTION");
+    }
+};
+
+TEST_F(DefaultCharsetTest, IsUtf8) { EXPECT_EQ(ConnectionCharset(), "UTF8"); }
+
+TEST_F(DefaultCharsetTest, EmptyMeansDefault) {
+    Reconnect("CHARSET=;");
+    EXPECT_EQ(ConnectionCharset(), "UTF8");
+}
+
+TEST_F(DefaultCharsetTest, OthersCanBeChosen) {
+    for (const char* charset : {"NONE", "WIN1252", "ISO8859_1", "UTF8"}) {
+        Reconnect(std::string("CHARSET=") + charset + ";");
+        EXPECT_EQ(ConnectionCharset(), charset);
+    }
+}
+
+TEST_F(DefaultCharsetTest, TextIsConverted) {
+    TempTable table(this, "ODBC_TEST_CHARSET", "W VARCHAR(10) CHARACTER SET WIN1252, U VARCHAR(10) CHARACTER SET UTF8, N VARCHAR(10) CHARACTER SET NONE");
+    ReallocStmt();
+    char text[] = "\xC3\xA9\xE2\x82\xAC";       // e with acute accent, euro sign
+    SQLLEN ind = SQL_NTS;
+    for (SQLUSMALLINT i = 1; i <= 3; ++i)
+        ASSERT_EQ(SQLBindParameter(hStmt, i, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 10, 0, text, 0, &ind), SQL_SUCCESS);
+    ExecDirect("INSERT INTO ODBC_TEST_CHARSET VALUES (?, ?, ?)");
+    Commit();
+    for (const char* column : {"W", "U", "N"}) EXPECT_EQ(Query(std::string("SELECT ") + column + " FROM ODBC_TEST_CHARSET"), text) << column;
+    EXPECT_EQ(Query("SELECT OCTET_LENGTH(W) || ' ' || OCTET_LENGTH(U) || ' ' || OCTET_LENGTH(N) FROM ODBC_TEST_CHARSET"), "2 5 5");
+
+    // With NONE, the text comes as it is stored
+    Reconnect("CHARSET=NONE;");
+    EXPECT_EQ(Query("SELECT W FROM ODBC_TEST_CHARSET"), "\xE9\x80");
+    EXPECT_EQ(Query("SELECT U FROM ODBC_TEST_CHARSET"), text);
+    ReallocStmt();
+}
+
+// What changes for programs and databases that used NONE, the old default. The tests
+// show how each case behaves, and that CHARSET=NONE still gives the old behaviour.
+class CharsetChangeTest : public DefaultCharsetTest {
+protected:
+    void SetUp() override {
+        DefaultCharsetTest::SetUp();
+        if (IsSkipped()) return;
+        Reconnect("CHARSET=NONE;");
+        table.reset(new TempTable(this, "ODBC_TEST_CHARSET",
+            "ID INTEGER, W VARCHAR(10) CHARACTER SET WIN1252, U VARCHAR(10) CHARACTER SET UTF8, N VARCHAR(10) CHARACTER SET NONE, "
+            "O VARCHAR(10) CHARACTER SET OCTETS, L VARCHAR(20000) CHARACTER SET WIN1252, "
+            "BW BLOB SUB_TYPE TEXT CHARACTER SET WIN1252, BN BLOB SUB_TYPE TEXT CHARACTER SET NONE"));
+    }
+    void TearDown() override {
+        if (table) ReallocStmt();
+        table.reset();
+        DefaultCharsetTest::TearDown();
+    }
+
+    // Returns the SQLSTATE, or nothing
+    std::string Try(const std::string& sql, std::string text = "", SQLSMALLINT type = SQL_VARCHAR) {
+        ReallocStmt();
+        SQLLEN ind = (SQLLEN)text.size();
+        if (sql.find('?') != std::string::npos)
+            EXPECT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, type, 10, 0, &text[0], 0, &ind), SQL_SUCCESS);
+        SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)sql.c_str(), SQL_NTS);
+        SQLSMALLINT columns = 0;
+        if (SQL_SUCCEEDED(rc)) SQLNumResultCols(hStmt, &columns);
+        if (columns) rc = SQLFetch(hStmt);      // some errors only come with the row
+        const std::string state = rc == SQL_ERROR ? GetSqlState(SQL_HANDLE_STMT, hStmt) : "";
+        ReallocStmt();
+        if (state.empty()) Commit(); else SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK);
+        return state;
+    }
+
+    std::string Get(const std::string& what) { return Query("SELECT " + what + " FROM ODBC_TEST_CHARSET"); }
+
+    // The bytes in the database
+    std::string Stored(const std::string& column, const char* charset) {
+        return Get("HEX_ENCODE(CAST(CAST(" + column + " AS VARCHAR(20) CHARACTER SET " + charset + ") AS VARCHAR(20) CHARACTER SET OCTETS))");
+    }
+
+    std::unique_ptr<TempTable> table;
+    const std::string E_UTF8 = "\xC3\xA9", E_1252 = "\xE9", EMOJI = "\xF0\x9F\x98\x80";
+};
+
+// A program that sends UTF-8 without saying so stored it in a WIN1252 column as it was. It
+// got it back unchanged, but it was never right for others. Now the server converts it.
+TEST_F(CharsetChangeTest, Utf8StoredUnconvertedIsReadDifferently) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (W) VALUES (?)", E_UTF8), "");
+    EXPECT_EQ(Get("W"), E_UTF8);
+    EXPECT_EQ(Stored("W", "WIN1252"), "C3A9");
+    Reconnect("");
+    EXPECT_EQ(Get("W"), "\xC3\x83\xC2\xA9");
+    // The way to repair such rows
+    ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET W = CAST(CAST(W AS VARCHAR(10) CHARACTER SET OCTETS) AS VARCHAR(10) CHARACTER SET UTF8)"), "");
+    EXPECT_EQ(Stored("W", "WIN1252"), "E9");
+    EXPECT_EQ(Get("W"), E_UTF8);
+}
+
+// Text that was stored right is read as UTF-8 now, no longer as it is stored
+TEST_F(CharsetChangeTest, CodePageTextIsReadAsUtf8) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (W, BW, U) VALUES (_WIN1252 x'E9', _WIN1252 x'E9', _UTF8 x'C3A9')"), "");
+    for (const char* column : {"W", "BW"}) EXPECT_EQ(Get(column), E_1252) << column;
+    EXPECT_EQ(Get("U"), E_UTF8);
+    Reconnect("");
+    for (const char* column : {"W", "BW", "U"}) EXPECT_EQ(Get(column), E_UTF8) << column;
+    Reconnect("CHARSET=WIN1252;");
+    for (const char* column : {"W", "BW", "U"}) EXPECT_EQ(Get(column), E_1252) << column;
+}
+
+// Text that can't be right is refused, and never changes what is stored
+TEST_F(CharsetChangeTest, WrongTextIsRefused) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (ID, W, U, BW) VALUES (1, 'old', 'old', 'old')"), "");
+    Reconnect("");
+    for (const char* column : {"W", "U", "BW"}) {
+        SCOPED_TRACE(column);
+        const std::string update = std::string("UPDATE ODBC_TEST_CHARSET SET ") + column + " = ?";
+        const SQLSMALLINT type = *column == 'B' ? SQL_LONGVARCHAR : SQL_VARCHAR;
+        EXPECT_NE(Try(update, E_1252, type), "");                               // not UTF-8
+        if (*column != 'U') EXPECT_NE(Try(update, EMOJI, type), "");            // not in WIN1252
+        EXPECT_EQ(Get(column), "old");
+        EXPECT_EQ(Try(update, E_UTF8, type), "");
+        EXPECT_EQ(Get(column), E_UTF8);
+    }
+    EXPECT_EQ(Get("ID"), "1");
+    EXPECT_NE(Try("SELECT ID FROM ODBC_TEST_CHARSET WHERE W = ?", E_1252), "");
+}
+
+// Nobody knows the character set of these, so the bytes stay as they are
+TEST_F(CharsetChangeTest, ColumnsWithoutCharacterSetKeepTheirBytes) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (N, O, BN) VALUES (x'E980', x'E98000FF', x'E980')"), "");
+    for (const char* charset : {"CHARSET=NONE;", ""}) {
+        SCOPED_TRACE(charset);
+        Reconnect(charset);
+        for (const char* column : {"N", "BN"}) EXPECT_EQ(Get(column), "\xE9\x80") << column;
+        EXPECT_EQ(Get("HEX_ENCODE(O)"), "E98000FF");
+        for (const std::string& text : {E_1252, E_UTF8, EMOJI})
+            for (const char* column : {"N", "O", "BN"}) {
+                ASSERT_EQ(Try(std::string("UPDATE ODBC_TEST_CHARSET SET ") + column + " = ?", text, *column == 'B' ? SQL_LONGVARCHAR : SQL_VARCHAR), "") << column;
+                EXPECT_EQ(Get(column), text) << column;
+            }
+        ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET N = x'E980', O = x'E98000FF', BN = x'E980'"), "");
+    }
+}
+
+// Expressions that mix them with other text work with NONE, and need a cast now
+TEST_F(CharsetChangeTest, ExpressionsWithColumnsWithoutCharacterSet) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (N) VALUES (x'E9')"), "");
+    const char* expressions[] = {"N || 'x'", "COALESCE(N, 'x')", "CAST(N AS VARCHAR(10))"};
+    for (const char* expression : expressions) EXPECT_EQ(Get(expression).substr(0, 1), E_1252) << expression;
+    Reconnect("");
+    for (const char* expression : expressions) EXPECT_NE(Try(std::string("SELECT ") + expression + " FROM ODBC_TEST_CHARSET"), "") << expression;
+    for (const char* expression : {"N", "TRIM(N)", "UPPER(N)"}) EXPECT_EQ(Get(expression), E_1252) << expression;
+    EXPECT_EQ(Get("CAST(N AS VARCHAR(10) CHARACTER SET WIN1252) || 'x'"), E_UTF8 + "x");
+    // ASCII is no problem
+    ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET N = 'abc'"), "");
+    for (const char* expression : expressions) EXPECT_EQ(Get(expression).substr(0, 3), "abc") << expression;
+}
+
+// A literal takes the character set of the connection with it into such a column. Programs
+// that use wide text get UTF-8 there now, next to older rows in another encoding.
+TEST_F(CharsetChangeTest, LiteralsInColumnsWithoutCharacterSet) {
+    Reconnect("");
+    std::vector<SQLWCHAR> sql;
+    for (const char c : std::string("INSERT INTO ODBC_TEST_CHARSET (N, W) VALUES ('@', '@')")) sql.push_back(c == '@' ? 0xe9 : (SQLWCHAR)c);
+    ReallocStmt();
+    ASSERT_EQ(SQLExecDirectW(hStmt, sql.data(), (SQLINTEGER)sql.size()), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    Commit();
+    EXPECT_EQ(Stored("N", "NONE"), "C3A9");
+    EXPECT_EQ(Stored("W", "WIN1252"), "E9");
+}
+
+// The server has 32765 bytes for a value, which are 8191 characters in UTF8
+TEST_F(CharsetChangeTest, LongTextOfOtherCharacterSets) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (L) VALUES (RPAD('a', 8191, 'b'))"), "");
+    auto length = [&](const std::string& what) {
+        ReallocStmt();
+        ExecDirect(("SELECT " + what + " FROM ODBC_TEST_CHARSET").c_str());
+        EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        std::vector<char> text(40000);
+        SQLLEN ind = -1;
+        EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text.data(), (SQLLEN)text.size(), &ind), SQL_SUCCESS);
+        ReallocStmt();
+        return ind;
+    };
+    Reconnect("");
+    EXPECT_EQ(length("L"), 8191);
+    ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET L = L || 'c'"), "");
+    EXPECT_NE(Try("SELECT L FROM ODBC_TEST_CHARSET"), "");      // an error, not text that was cut
+    EXPECT_EQ(length("CAST(L AS BLOB SUB_TYPE TEXT)"), 8192);
+    for (const char* charset : {"CHARSET=WIN1252;", "CHARSET=NONE;"}) {
+        Reconnect(charset);
+        EXPECT_EQ(length("L"), 8192) << charset;
+    }
+}
+
+// The same limit for a type without its own character set, which has that of the connection
+TEST_F(CharsetChangeTest, LongCasts) {
+    EXPECT_EQ(Try("SELECT CAST('a' AS VARCHAR(8192)) FROM RDB$DATABASE"), "");
+    Reconnect("");
+    EXPECT_EQ(Try("SELECT CAST('a' AS VARCHAR(8191)) FROM RDB$DATABASE"), "");
+    EXPECT_NE(Try("SELECT CAST('a' AS VARCHAR(8192)) FROM RDB$DATABASE"), "");
+    EXPECT_EQ(Try("SELECT CAST('a' AS VARCHAR(32765) CHARACTER SET WIN1252) FROM RDB$DATABASE"), "");
+}
+
+// Buffers for the described number of characters are too small now: a warning, and nothing is lost
+TEST_F(CharsetChangeTest, BuffersForCharacters) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (W) VALUES (_WIN1252 x'E9E9E9E9E9E9E9E9E9E9')"), "");
+    std::string expected;
+    for (int i = 0; i < 10; ++i) expected += E_UTF8;
+    for (const char* charset : {"CHARSET=NONE;", ""}) {
+        SCOPED_TRACE(charset);
+        Reconnect(charset);
+        ReallocStmt();
+        ExecDirect("SELECT W FROM ODBC_TEST_CHARSET");
+        ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        SQLULEN size = 0;
+        SQLSMALLINT nameLength, type, digits, nullable;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLDescribeCol(hStmt, 1, nullptr, 0, &nameLength, &type, &size, &digits, &nullable)));
+        ASSERT_EQ(size, 10u);
+        char text[11];
+        SQLLEN ind = 0;
+        if (*charset) {
+            EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+            continue;
+        }
+        EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind), SQL_SUCCESS_WITH_INFO);
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "01004");
+        EXPECT_EQ(ind, 20);
+        std::string all = text;
+        EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+        EXPECT_EQ(all + text, expected);
+        SQLLEN octets = 0;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLColAttribute(hStmt, 1, SQL_DESC_OCTET_LENGTH, nullptr, 0, nullptr, &octets)));
+        EXPECT_GE(octets, 20);
+    }
+    ReallocStmt();
+}
+
+TEST_F(CharsetChangeTest, SearchFindsText) {
+    ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (ID, W, U) VALUES (7, _WIN1252 x'E9', _UTF8 x'C3A9')"), "");
+    Reconnect("");
+    for (const char* column : {"W", "U"}) {
+        EXPECT_EQ(Get("COUNT(NULLIF(" + std::string(column) + ", _UTF8 x'C3A9'))"), "0") << column;
+        ReallocStmt();
+        std::string text = E_UTF8;
+        SQLLEN ind = SQL_NTS;
+        ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 10, 0, &text[0], 0, &ind), SQL_SUCCESS);
+        ExecDirect((std::string("SELECT ID FROM ODBC_TEST_CHARSET WHERE ") + column + " = ?").c_str());
+        EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS) << column;
+    }
+    ReallocStmt();
+}
+
+#ifndef _WIN32
+// The driver manager of Windows converts the names from its code page
+TEST_F(CharsetChangeTest, NamesInTheCatalog) {
+    Reconnect("");
+    const std::string name = "ODBC_TEST_\xC3\x89";
+    TempTable other(this, ("\"" + name + "\"").c_str(), ("\"" + E_UTF8 + "\" INTEGER").c_str());
+    char text[100] = "";
+    SQLLEN ind = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLTables(hStmt, nullptr, 0, nullptr, 0, (SQLCHAR*)name.c_str(), SQL_NTS, nullptr, 0)));
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 3, SQL_C_CHAR, text, sizeof(text), &ind)));
+    EXPECT_EQ(std::string(text), name);
+    ReallocStmt();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLColumns(hStmt, nullptr, 0, nullptr, 0, (SQLCHAR*)name.c_str(), SQL_NTS, nullptr, 0)));
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    EXPECT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 4, SQL_C_CHAR, text, sizeof(text), &ind)));
+    EXPECT_EQ(std::string(text), E_UTF8);
+    ReallocStmt();
+}
+#endif
