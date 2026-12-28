@@ -261,7 +261,7 @@ TEST_F(BlockCursorTest, FetchScrollNextRowsets) {
 
 // SQLExtendedFetch receives the counter and the status array as arguments.
 TEST_F(BlockCursorTest, ExtendedFetchRowsets) {
-    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE,
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ROWSET_SIZE,
                                              (SQLPOINTER)kArraySize, 0)));
     ExecDirect(SixRowsSql());
     BindColumn();
@@ -290,6 +290,78 @@ TEST_F(BlockCursorTest, ExtendedFetchRowsets) {
     ret = SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &rowsFetched_, rowStatus_);
     EXPECT_EQ(ret, SQL_NO_DATA);
     EXPECT_EQ(rowsFetched_, 0u) << "SQL_NO_DATA must report zero rows fetched";
+}
+
+// SQL_ROWSET_SIZE is only for SQLExtendedFetch. SQLFetch read as many rows too, and a program
+// that reads one row at a time lost the others.
+TEST_F(BlockCursorTest, EachFetchHasItsOwnRowsetSize) {
+    for (SQLULEN cursor : {SQL_CURSOR_FORWARD_ONLY, SQL_CURSOR_STATIC})
+        for (const char* function : {"SQLFetch", "SQLFetchScroll", "SQLExtendedFetch"}) {
+            SCOPED_TRACE(std::string(function) + (cursor == SQL_CURSOR_STATIC ? ", static" : ", forward-only"));
+            const bool extended = !strcmp(function, "SQLExtendedFetch");
+            for (SQLULEN size : {1, 4}) {
+                ReallocStmt();
+                ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)cursor, 0)));
+                // The other size must not matter
+                ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, extended ? SQL_ROWSET_SIZE : SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)size, 0)));
+                ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, extended ? SQL_ATTR_ROW_ARRAY_SIZE : SQL_ROWSET_SIZE, (SQLPOINTER)3, 0)));
+                if (!extended) SQLSetStmtAttr(hStmt, SQL_ATTR_ROWS_FETCHED_PTR, &rowsFetched_, 0);
+                ExecDirect(SixRowsSql());
+                BindColumn();
+                std::vector<SQLINTEGER> seen;
+                for (;;) {
+                    ResetOutputs();
+                    const SQLRETURN ret = extended ? SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &rowsFetched_, rowStatus_)
+                        : !strcmp(function, "SQLFetch") ? SQLFetch(hStmt) : SQLFetchScroll(hStmt, SQL_FETCH_NEXT, 0);
+                    if (ret == SQL_NO_DATA) break;
+                    ASSERT_TRUE(SQL_SUCCEEDED(ret)) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+                    ASSERT_EQ(rowsFetched_, size == 1 ? 1u : seen.empty() ? 4u : 2u);
+                    seen.insert(seen.end(), values_, values_ + rowsFetched_);
+                }
+                EXPECT_EQ(seen, (std::vector<SQLINTEGER>{1, 2, 3, 4, 5, 6}));
+            }
+        }
+}
+
+// What uses the rowset of SQLExtendedFetch
+TEST_F(BlockCursorTest, AfterExtendedFetch) {
+    TempTable table(this, "ODBC_TEST_EXTENDED", "ID INTEGER NOT NULL PRIMARY KEY");
+    ReallocStmt();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_STATIC, 0)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetStmtAttr(hStmt, SQL_ROWSET_SIZE, (SQLPOINTER)4, 0)));
+    ExecDirect(SixRowsSql());
+    BindColumn();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &rowsFetched_, rowStatus_)));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLSetPos(hStmt, 3, SQL_POSITION, SQL_LOCK_NO_CHANGE))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    SQLINTEGER value = 0;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetData(hStmt, 1, SQL_C_SLONG, &value, 0, NULL))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    EXPECT_EQ(value, 3);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExtendedFetch(hStmt, SQL_FETCH_LAST, 0, &rowsFetched_, rowStatus_)));
+    EXPECT_EQ(rowsFetched_, 4u);
+    EXPECT_EQ(values_[0], 3);
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExtendedFetch(hStmt, SQL_FETCH_PRIOR, 0, &rowsFetched_, rowStatus_)));
+    EXPECT_EQ(values_[0], 1);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+
+    // SQLBulkOperations adds a whole rowset, also the second time. A driver manager doesn't
+    // allow it after SQLExtendedFetch, so the driver is called directly.
+    void* driver = hStmt;
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLGetInfo(hDbc, SQL_DRIVER_HSTMT, &driver, sizeof(driver), NULL)));
+    const auto bulkOperations = DriverFunction<decltype(&SQLBulkOperations)>(driver, "SQLBulkOperations");
+    ASSERT_NE(bulkOperations, nullptr);
+    ExecDirect("SELECT ID FROM ODBC_TEST_EXTENDED");
+    ASSERT_EQ(SQLExtendedFetch(hStmt, SQL_FETCH_NEXT, 0, &rowsFetched_, rowStatus_), SQL_NO_DATA);
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < 4; ++i) { values_[i] = round * 4 + i; indicators_[i] = 0; }
+        ASSERT_TRUE(SQL_SUCCEEDED(bulkOperations(driver, SQL_ADD)));
+    }
+    ReallocStmt();
+    Commit();
+    ExecDirect("SELECT COUNT(*) FROM ODBC_TEST_EXTENDED");
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLFetch(hStmt)));
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &value, 0, NULL);
+    EXPECT_EQ(value, 8);
+    ReallocStmt();
 }
 
 // A rowset larger than the whole result set: one partial fetch, then

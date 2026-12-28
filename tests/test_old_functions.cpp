@@ -287,11 +287,10 @@ TEST_F(OldFunctionsTest, StatementOptions) {
     SQLULEN value = 0;
     EXPECT_EQ(SQLGetStmtOption(stmt, 31999, &value), SQL_ERROR);
 
-    ASSERT_EQ(SQLSetStmtOption(stmt, SQL_ROWSET_SIZE, 1), SQL_SUCCESS);
     ASSERT_EQ(SQLExecDirect(stmt, (SQLCHAR*)"SELECT RDB$FIELD_NAME FROM RDB$FIELDS", SQL_NTS), SQL_SUCCESS) << Error(NULL, stmt);
     int rows = 0;
     while (SQL_SUCCEEDED(SQLFetch(stmt))) ++rows;
-    EXPECT_EQ(rows, 3) << "SQL_MAX_ROWS";
+    EXPECT_EQ(rows, 3) << "SQL_MAX_ROWS, and SQL_ROWSET_SIZE isn't for SQLFetch";
 }
 
 TEST_F(OldFunctionsTest, ScrollOptions) {
