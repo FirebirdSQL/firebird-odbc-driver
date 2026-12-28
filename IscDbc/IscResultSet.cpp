@@ -107,7 +107,8 @@ bool IscResultSet::nextFetch()
 		auto fetch_stat = statement->fbResultSet->fetchNext( &status, sqlda->buffer.data() );
 
 		if( fetch_stat == IStatus::RESULT_NO_DATA ) {
-			close();
+			if ( closeAtEnd )
+				close();
 			return false;
 		}
 	}

@@ -176,6 +176,10 @@ public:
 	virtual bool		readStaticCursor();
 	virtual bool		readFromSystemCatalog();
 	virtual bool		nextFetch();
+	virtual void		setCloseAtEnd( bool close )		{ closeAtEnd = close; }
+	virtual size_t		getRowLength()					{ return sqlda->buffer.size(); }
+	virtual void		saveRow( char *to )				{ memcpy( to, sqlda->buffer.data(), sqlda->buffer.size() ); }
+	virtual void		restoreRow( const char *from )	{ memcpy( sqlda->buffer.data(), from, sqlda->buffer.size() ); }
 	virtual bool		setCurrentRowInBufferStaticCursor(int nRow);
 	virtual void		copyNextSqldaInBufferStaticCursor();
 	virtual void		copyNextSqldaFromBufferStaticCursor();
@@ -194,6 +198,7 @@ public:
 	char			**columnNames;
 	bool			valueWasNull;
 	bool			nextSimulateForProcedure;
+	bool			closeAtEnd = true;
 	LinkedList		blobs;
 	LinkedList		clobs;
 	int				activePosRowInSet;

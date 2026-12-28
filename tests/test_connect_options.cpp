@@ -69,8 +69,8 @@ TEST_F(ConnectOptionsTest, UnknownAttributeIsRefused) {
     AllocEnvAndDbc();
     Connect();
 
-    // The second one belongs to SQL Server: SQL_COPT_SS_TXN_ISOLATION
-    for (SQLINTEGER attribute : {99999, 1227, 180, 5000}) {
+    // The second one belongs to SQL Server: SQL_COPT_SS_PRESERVE_CURSORS
+    for (SQLINTEGER attribute : {99999, 1204, 180, 5000}) {
         EXPECT_EQ(SQLSetConnectAttr(hDbc, attribute, (SQLPOINTER)1, 0), SQL_ERROR) << attribute;
         EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "HY092") << attribute;
 
@@ -82,6 +82,42 @@ TEST_F(ConnectOptionsTest, UnknownAttributeIsRefused) {
     SQLUINTEGER autocommit = 0;
     ASSERT_EQ(SQLGetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, &autocommit, 0, nullptr), SQL_SUCCESS);
     EXPECT_EQ(autocommit, (SQLUINTEGER)SQL_AUTOCOMMIT_ON);
+}
+
+// .NET sets this attribute of SQL Server for IsolationLevel.Snapshot, whatever the driver is
+TEST_F(ConnectOptionsTest, SnapshotOfDotNet) {
+    const SQLINTEGER SS_TXN_ISOLATION = 1227;
+    const SQLPOINTER SS_SNAPSHOT = (SQLPOINTER)0x20;
+    AllocEnvAndDbc();
+    Connect();
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt), SQL_SUCCESS);
+
+    // 1 is a snapshot, 2 to 4 are read committed
+    auto isSnapshot = [&]() {
+        SQLINTEGER mode = -1;
+        EXPECT_TRUE(SQL_SUCCEEDED(SQLExecDirect(hStmt, (SQLCHAR*)"SELECT MON$ISOLATION_MODE FROM MON$TRANSACTIONS "
+            "WHERE MON$TRANSACTION_ID = CURRENT_TRANSACTION", SQL_NTS))) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_SLONG, &mode, 0, NULL), SQL_SUCCESS);
+        SQLFreeStmt(hStmt, SQL_CLOSE);
+        EXPECT_EQ(SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK), SQL_SUCCESS);
+        return mode == 1;
+    };
+    EXPECT_FALSE(isSnapshot());
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SS_TXN_ISOLATION, SS_SNAPSHOT, 0), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+    EXPECT_TRUE(isSnapshot());
+    SQLUINTEGER level = 0;
+    ASSERT_EQ(SQLGetConnectAttr(hDbc, SQL_ATTR_TXN_ISOLATION, &level, 0, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(level, (SQLUINTEGER)SQL_TXN_REPEATABLE_READ);
+
+    for (intptr_t other : {0, 1, 2, 0x40}) {
+        EXPECT_EQ(SQLSetConnectAttr(hDbc, SS_TXN_ISOLATION, (SQLPOINTER)other, 0), SQL_ERROR) << other;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_DBC, hDbc), "HY024") << other;
+    }
+    EXPECT_TRUE(isSnapshot());
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_TXN_ISOLATION, (SQLPOINTER)SQL_TXN_READ_COMMITTED, 0), SQL_SUCCESS);
+    EXPECT_FALSE(isSnapshot());
 }
 
 // Programs set these for every driver, and must still work

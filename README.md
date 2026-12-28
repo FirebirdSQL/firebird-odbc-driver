@@ -83,6 +83,34 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | **CONNSETTINGS** | - | SQL statements to execute after connecting, see [below](#connsettings) | SQL in braces | (none) |
 | **ENABLEWIRECOMPRESSION** | - | Enable wire protocol compression | `Y` or `N` | `N` |
 
+### Data Sources
+
+The setup dialog on Windows writes the names that a data source needs. **In `odbc.ini`, some parameters have another name than in a connection string**, and the driver ignores those it doesn't know, without an error:
+
+| Connection string | `odbc.ini` |
+|---|---|
+| `DBNAME` or `DATABASE` | `Dbname` |
+| `UID` | `User` |
+| `PWD` | `Password` |
+| `CHARSET` | `CharacterSet` |
+| `QUOTED` | `QuotedIdentifier` |
+| `SENSITIVE` | `SensitiveIdentifier` |
+| `AUTOQUOTED` | `AutoQuotedIdentifier` |
+| `USESCHEMA` | `UseSchemaIdentifier` |
+| `LOCKTIMEOUT` | `LockTimeoutWaitTransactions` |
+
+The other parameters have the same name in both, but `TIMEOUT` and `PAGESIZE` are only read from a connection string. For example:
+
+```ini
+[mydb]
+Driver = Firebird ODBC Driver
+Dbname = localhost:/data/mydb.fdb
+User = SYSDBA
+CharacterSet = UTF8
+```
+
+A connection string can use a data source and add to it, with the names of the table above: `DSN=mydb;CHARSET=UTF8;PWD=...`. If both set a parameter, the connection string wins.
+
 ### Parameter Details
 
 #### DBNAME / DATABASE
@@ -120,6 +148,8 @@ Sets the character encoding for the connection. Common values:
 - `WIN1251` - Cyrillic
 - `ISO8859_1` - Latin-1
 - `NONE` - No character set translation (default)
+
+In `odbc.ini` this setting is called `CharacterSet`; `CHARSET` is ignored there, see [Data Sources](#data-sources).
 
 Without `CHARSET`, the server passes text on as it is stored in each column. Programs that use the functions without `W` or `SQL_C_CHAR` get and send exactly these bytes. For `SQL_C_WCHAR`, the driver uses the character set of each `CHAR` or `VARCHAR` column, which the server reports. On Windows it only does so for `UTF8` and `UNICODE_FSS`, and takes the code page of the system for the others.
 
