@@ -425,8 +425,12 @@ task test build, build-test-databases, install, {
 	# slower, there the other character sets only run the suites that depend on them.
 	$otherFilter = if ($Sanitizer -eq 'Valgrind') { $charsetFilter } else { '*' }
 
+	# CTest starts a process for each test. With Firebird 3 on Windows, starting one sometimes
+	# takes 5 seconds longer, and the 970 tests don't end in time. There all run in one process.
+	$mainFilter = if ($IsWindowsOS -and $FirebirdVersion -like '3.*') { '*' } else { $null }
+
 	$testConfigs = @(
-		@{ Database = "$TestRoot/TEST.FB50.FDB";     Charset = 'UTF8';      Label = 'UTF8 database, UTF8 charset';          Filter = $null }
+		@{ Database = "$TestRoot/TEST.FB50.FDB";     Charset = 'UTF8';      Label = 'UTF8 database, UTF8 charset';          Filter = $mainFilter }
 		@{ Database = "$TestRoot/TEST-ISO.FB50.FDB"; Charset = 'ISO8859_1'; Label = 'ISO8859_1 database, ISO8859_1 charset'; Filter = $otherFilter }
 		@{ Database = "$TestRoot/TEST-ISO-UTF8.FB50.FDB"; Charset = 'UTF8';      Label = 'ISO8859_1 database, UTF8 charset';      Filter = $charsetFilter }
 		@{ Database = "$TestRoot/TEST-WIN1252.FB50.FDB"; Charset = 'WIN1252'; Label = 'WIN1252 database, WIN1252 charset'; Filter = $otherFilter }
