@@ -8,6 +8,10 @@
 #include <memory>
 #ifdef _WIN32
 #include <odbcinst.h>
+#define PROCESS_ID GetCurrentProcessId()
+#else
+#include <unistd.h>
+#define PROCESS_ID getpid()
 #endif
 
 #define FROM_DRIVER(name) decltype(&::name) name = NULL
@@ -393,7 +397,8 @@ TEST_F(OldFunctionsTest, ColAttributes) {
 // A data source with the settings of the connection string, but without user and password
 class DataSource {
 public:
-    const std::string name = "ODBC_TEST_SOURCE";
+    // Test processes that run at the same time share the registry of Windows
+    const std::string name = "ODBC_TEST_" + std::to_string((long)PROCESS_ID);
     bool created = true;
 
     explicit DataSource(const std::vector<std::pair<std::string, std::string>>& settings, const std::string& driver) {
@@ -409,7 +414,7 @@ public:
         const char* before = getenv("ODBCINI");
         hadFile = before != NULL;
         if (before) fileBefore = before;
-        file = "odbc_test_source_" + std::to_string((long)getpid()) + ".ini";
+        file = "odbc_test_source_" + std::to_string((long)PROCESS_ID) + ".ini";
         char folder[4096];
         if (getcwd(folder, sizeof(folder))) file = std::string(folder) + "/" + file;
         std::ofstream out(file);
@@ -515,13 +520,16 @@ TEST_F(DataSourceTest, DataSourcesAndDrivers) {
     const List sourcesW = list([&](SQLUSMALLINT d, SQLWCHAR* n, SQLSMALLINT* nl, SQLWCHAR* t, SQLSMALLINT* tl) { return SQLDataSourcesW(env, d, n, SIZE, nl, t, SIZE, tl); });
     const List drivers = list([&](SQLUSMALLINT d, SQLWCHAR* n, SQLSMALLINT* nl, SQLWCHAR* t, SQLSMALLINT* tl) { return SQLDrivers(env, d, (SQLCHAR*)n, SIZE, nl, (SQLCHAR*)t, SIZE, tl); });
     const List driversW = list([&](SQLUSMALLINT d, SQLWCHAR* n, SQLSMALLINT* nl, SQLWCHAR* t, SQLSMALLINT* tl) { return SQLDriversW(env, d, n, SIZE, nl, t, SIZE, tl); });
-    EXPECT_EQ(sourcesW, sources);
     EXPECT_EQ(driversW, drivers);
 #ifdef _WIN32
+    // Only this one: other test processes add and remove theirs meanwhile
     EXPECT_EQ(std::count(sources.begin(), sources.end(), source->name), 1);
-    EXPECT_FALSE(drivers.empty());
+    EXPECT_EQ(std::count(sourcesW.begin(), sourcesW.end(), source->name), 1);
+    // The driver lists the drivers that are registered for the files *.fdb
+    EXPECT_EQ(std::count(drivers.begin(), drivers.end(), FromConnectionString("DRIVER")), 1);
 #else
     EXPECT_TRUE(sources.empty());
+    EXPECT_TRUE(sourcesW.empty());
     EXPECT_TRUE(drivers.empty());
 #endif
 }

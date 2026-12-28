@@ -614,6 +614,8 @@ function Install-WindowsDriver {
 	Set-ItemProperty -Path $regPath -Name 'DriverODBCVer' -Value '03.80' -Type String -Force
 	# Seconds in the connection pool. WindowsPoolTest needs a pool.
 	Set-ItemProperty -Path $regPath -Name 'CPTimeout' -Value '60' -Type String -Force
+	# SQLDrivers of the driver lists only drivers with these. The setup of the driver writes them too.
+	Set-ItemProperty -Path $regPath -Name 'FileExtns' -Value '*.fdb,*.gdb' -Type String -Force
 	Set-ItemProperty -Path $regPath -Name 'FileUsage' -Value '0' -Type String -Force
 	Set-ItemProperty -Path $regPath -Name 'SQLLevel' -Value '1' -Type String -Force
 
