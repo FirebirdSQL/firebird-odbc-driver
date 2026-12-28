@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -115,6 +118,7 @@ public:
         if (hDbc) {
             for (const std::string& name : triggers) ExecIgnoreError(("DROP TRIGGER " + name).c_str());
             ExecIgnoreError("DROP TABLE ASYNC_CONNECTION");
+            ExecIgnoreError("DROP TABLE ASYNC_GATE");
         }
         OdbcConnectedTest::TearDown();
         SetTestVariable(false);
@@ -461,8 +465,9 @@ struct Notified {
         return SQL_SUCCESS;
     }
 
-    template <typename F>
-    SQLRETURN Run(F function) {
+    // whileRunning is called after SQL_STILL_EXECUTING
+    template <typename F, typename G>
+    SQLRETURN Run(F function, G whileRunning) {
         const int before = calls;
         SQLRETURN ret = function();
         if (ret != SQL_STILL_EXECUTING) {
@@ -470,6 +475,7 @@ struct Notified {
             return ret;
         }
         ++stillExecuting;
+        whileRunning();
         const auto end = Clock::now() + std::chrono::seconds(60);
         while (calls == before && Clock::now() < end) std::this_thread::sleep_for(std::chrono::microseconds(100));
         EXPECT_EQ(calls, before + 1);
@@ -477,11 +483,70 @@ struct Notified {
         EXPECT_NE(ret, SQL_STILL_EXECUTING) << "it must be done after the notification";
         return ret;
     }
+    template <typename F>
+    SQLRETURN Run(F function) { return Run(function, [] {}); }
 };
 
 class NotificationTest : public AsyncConnectionTest {
 public:
     Notified notified;      // outlives the statement
+
+    // While the gate is closed, a call that passes it can't finish. So it is certain, and no
+    // matter of time, that the driver returns SQL_STILL_EXECUTING. The gate is a row that hDbc
+    // has changed. It opens by itself after 30 seconds, for a driver that waits.
+    std::thread gate;
+    std::mutex gateMutex;
+    std::condition_variable gateSignal;
+    bool gateOpen = false;
+    const std::string PASS_GATE = "UPDATE ASYNC_GATE SET N = N + 1; ";
+
+    void CreateGate() {
+        ExecIgnoreError("DROP TABLE ASYNC_GATE");
+        ReallocStmt();
+        ExecDirect("CREATE TABLE ASYNC_GATE (N INTEGER)");
+        ReallocStmt();
+        ExecDirect("INSERT INTO ASYNC_GATE VALUES (0)");
+        ReallocStmt();
+    }
+    void CloseGate() {
+        ASSERT_FALSE(gate.joinable());
+        ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
+        ReallocStmt();
+        ExecDirect("UPDATE ASYNC_GATE SET N = N + 1");
+        ReallocStmt();
+        gateOpen = false;
+        gate = std::thread([this] {
+            std::unique_lock<std::mutex> lock(gateMutex);
+            EXPECT_TRUE(gateSignal.wait_for(lock, std::chrono::seconds(30), [this] { return gateOpen; }))
+                << "the driver waited instead of returning SQL_STILL_EXECUTING";
+            EXPECT_EQ(SQLEndTran(SQL_HANDLE_DBC, hDbc, SQL_ROLLBACK), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_DBC, hDbc);
+        });
+    }
+    void OpenGate() {
+        if (!gate.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            gateOpen = true;
+        }
+        gateSignal.notify_one();
+        gate.join();
+        EXPECT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0), SQL_SUCCESS);
+    }
+    void GateTrigger(const std::string& event) {
+        const std::string name = "ASYNC_G" + std::to_string(triggers.size());
+        ReallocStmt();
+        ExecDirect(("CREATE TRIGGER " + name + " ON " + event + " AS BEGIN " + PASS_GATE + "END").c_str());
+        ReallocStmt();
+        triggers.push_back(name);
+    }
+    // Runs a call that has to pass the gate
+    template <typename F>
+    SQLRETURN RunGated(Notified& target, F function) {
+        CloseGate();
+        const SQLRETURN ret = target.Run(function, [this] { OpenGate(); });
+        OpenGate();
+        return ret;
+    }
 
     void SetUp() override {
         AsyncConnectionTest::SetUp();
@@ -490,6 +555,7 @@ public:
         ASSERT_EQ(driver.SQLSetConnectAttr(dbc, 121, &notified, SQL_IS_POINTER), SQL_SUCCESS) << Error(dbc);
     }
     void TearDown() override {
+        OpenGate();
         if (dbc) driver.SQLSetConnectAttr(dbc, 120, NULL, SQL_IS_POINTER);
         AsyncConnectionTest::TearDown();
     }
@@ -503,10 +569,6 @@ public:
         EXPECT_EQ(driver.SQLSetStmtAttr(stmt, 30, (SQLPOINTER)&Notified::Callback, SQL_IS_POINTER), SQL_SUCCESS);
         EXPECT_EQ(driver.SQLSetStmtAttr(stmt, 31, &target, SQL_IS_POINTER), SQL_SUCCESS);
         return stmt;
-    }
-    static std::string Slow(const std::string& returns, const std::string& end) {
-        return "EXECUTE BLOCK " + returns + " AS DECLARE T TIMESTAMP = 'NOW'; BEGIN "
-               "WHILE (DATEDIFF(MILLISECOND FROM T TO CAST('NOW' AS TIMESTAMP)) < 100) DO BEGIN END " + end + " END";
     }
 };
 
@@ -531,42 +593,45 @@ TEST_F(NotificationTest, RefusedWithUnixOdbc) {
 #endif
 
 TEST_F(NotificationTest, Connection) {
-    ASSERT_NO_FATAL_FAILURE(SlowTrigger("CONNECT"));
-    ASSERT_NO_FATAL_FAILURE(SlowTrigger("DISCONNECT"));
-    ASSERT_NO_FATAL_FAILURE(SlowTrigger("TRANSACTION COMMIT"));
-    ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
+    ASSERT_NO_FATAL_FAILURE(CreateGate());
+    for (const char* event : {"CONNECT", "DISCONNECT", "TRANSACTION COMMIT"}) ASSERT_NO_FATAL_FAILURE(GateTrigger(event));
+    ASSERT_TRUE(SQL_SUCCEEDED(RunGated(notified, [&] { return StartConnect(dbc); }))) << Error(dbc);
     EXPECT_EQ(notified.stillExecuting, 1);
     EXPECT_NE(notified.thread, std::this_thread::get_id());
     ASSERT_EQ(ManualCommit(dbc), SQL_SUCCESS);
     EXPECT_EQ(Run(dbc, "SELECT 1 FROM RDB$DATABASE"), "1");
-    EXPECT_EQ(notified.Run([&] { return driver.SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT); }), SQL_SUCCESS) << Error(dbc);
-    EXPECT_EQ(notified.Run([&] { return driver.SQLDisconnect(dbc); }), SQL_SUCCESS) << Error(dbc);
+    EXPECT_EQ(RunGated(notified, [&] { return driver.SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT); }), SQL_SUCCESS) << Error(dbc);
+    EXPECT_EQ(RunGated(notified, [&] { return driver.SQLDisconnect(dbc); }), SQL_SUCCESS) << Error(dbc);
     EXPECT_EQ(notified.stillExecuting, 3);
     EXPECT_EQ(notified.calls, 3);
     EXPECT_EQ(notified.notLast, 0);
 }
 
 TEST_F(NotificationTest, StatementFunctions) {
+    ASSERT_NO_FATAL_FAILURE(CreateGate());
     ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
     Notified target;
     SQLHSTMT stmt = NewStatement(target);
     auto error = [&] { return Error(stmt, SQL_HANDLE_STMT); };
 
-    std::string sql = Slow("", "");
-    EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS) << error();
+    std::string sql = "EXECUTE BLOCK AS BEGIN " + PASS_GATE + "END";
+    EXPECT_EQ(RunGated(target, [&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS) << error();
     EXPECT_EQ(target.stillExecuting, 1);
 
-    // The row takes time, in SQLExecute or in SQLFetch
-    sql = Slow("RETURNS (N INTEGER)", "N = 5; SUSPEND;");
+    // The row has to pass the gate, in SQLExecute or in SQLFetch
+    sql = "EXECUTE BLOCK RETURNS (R INTEGER) AS BEGIN " + PASS_GATE + "R = 5; SUSPEND; END";
     ASSERT_EQ(target.Run([&] { return driver.SQLPrepare(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }), SQL_SUCCESS) << error();
-    ASSERT_EQ(target.Run([&] { return driver.SQLExecute(stmt); }), SQL_SUCCESS) << error();
-    ASSERT_EQ(target.Run([&] { return driver.SQLFetch(stmt); }), SQL_SUCCESS) << error();
+    const int before = target.stillExecuting;
+    CloseGate();
+    ASSERT_EQ(target.Run([&] { return driver.SQLExecute(stmt); }, [this] { OpenGate(); }), SQL_SUCCESS) << error();
+    ASSERT_EQ(target.Run([&] { return driver.SQLFetch(stmt); }, [this] { OpenGate(); }), SQL_SUCCESS) << error();
+    EXPECT_GT(target.stillExecuting, before);
+    OpenGate();
     SQLINTEGER value = 0;
     ASSERT_EQ(target.Run([&] { return driver.SQLGetData(stmt, 1, SQL_C_SLONG, &value, 0, nullptr); }), SQL_SUCCESS) << error();
     EXPECT_EQ(value, 5);
     EXPECT_EQ(target.Run([&] { return driver.SQLFetch(stmt); }), SQL_NO_DATA) << error();
     EXPECT_EQ(driver.SQLFreeStmt(stmt, SQL_CLOSE), SQL_SUCCESS);
-    EXPECT_GE(target.stillExecuting, 2);
 
     // Errors and catalogs
     EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)"NONSENSE", SQL_NTS); }), SQL_ERROR);
@@ -583,11 +648,14 @@ TEST_F(NotificationTest, CancelNotifiesToo) {
     Notified target;
     SQLHSTMT stmt = NewStatement(target);
     const char* endless = "EXECUTE BLOCK AS DECLARE I BIGINT = 0; BEGIN WHILE (1 = 1) DO I = I + 1; END";
+    std::promise<void> running;
     std::thread canceller([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        EXPECT_EQ(running.get_future().wait_for(std::chrono::seconds(30)), std::future_status::ready)
+            << "the driver waited instead of returning SQL_STILL_EXECUTING";
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));    // until the server executes it
         driver.SQLCancelHandle(SQL_HANDLE_STMT, stmt);
     });
-    EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)endless, SQL_NTS); }), SQL_ERROR);
+    EXPECT_EQ(target.Run([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)endless, SQL_NTS); }, [&] { running.set_value(); }), SQL_ERROR);
     canceller.join();
     EXPECT_EQ(State(stmt, SQL_HANDLE_STMT), "HY008");
     EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -595,13 +663,20 @@ TEST_F(NotificationTest, CancelNotifiesToo) {
 }
 
 TEST_F(NotificationTest, WithoutACallbackNobodyIsNotified) {
+    ASSERT_NO_FATAL_FAILURE(CreateGate());
     ASSERT_TRUE(SQL_SUCCEEDED(ConnectNotified())) << Error(dbc);
     Notified target;
     SQLHSTMT stmt = NewStatement(target);
     ASSERT_EQ(driver.SQLSetStmtAttr(stmt, 30, NULL, SQL_IS_POINTER), SQL_SUCCESS);
-    const std::string sql = Slow("", "");
+    const std::string sql = "EXECUTE BLOCK AS BEGIN " + PASS_GATE + "END";
     int polls = 0;
-    EXPECT_EQ(Poll([&] { return driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS); }, &polls), SQL_SUCCESS);
+    CloseGate();
+    EXPECT_EQ(Poll([&] {
+        const SQLRETURN ret = driver.SQLExecDirect(stmt, (SQLCHAR*)sql.c_str(), SQL_NTS);
+        if (ret == SQL_STILL_EXECUTING) OpenGate();
+        return ret;
+    }, &polls), SQL_SUCCESS) << Error(stmt, SQL_HANDLE_STMT);
+    OpenGate();
     EXPECT_GT(polls, 0);
     EXPECT_EQ(target.calls, 0);
     EXPECT_EQ(driver.SQLFreeHandle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
