@@ -763,7 +763,7 @@ void IscConnection::parseReservingTable( char *& string, char *& tpbBuffer, cons
 	char *beg = tpbBuffer + 2;
 	char *end;
 	char quote;
-	char delimiter = *metaData->getIdentifierQuoteString();
+	char delimiter = *getMetaData()->getIdentifierQuoteString();
 	delimiter = delimiter == ' ' || attachment->databaseDialect < 3 ? 0 : delimiter;
 	bool autoQuoted = delimiter && attachment->autoQuotedIdentifier;
 
@@ -1526,7 +1526,7 @@ int IscConnection::translateNativeSql( std::string& text, char * outStatementTex
 	int statusQuote = 0;
 	int statusBracket = 0;
 	char quote;
-	char delimiter = *metaData->getIdentifierQuoteString();
+	char delimiter = *getMetaData()->getIdentifierQuoteString();
 	delimiter = delimiter == ' ' || attachment->databaseDialect < 3 ? 0 : delimiter;
 
 	bool autoRemoveSchemaFromIdentifier = attachment->useSchemaIdentifier == 1;

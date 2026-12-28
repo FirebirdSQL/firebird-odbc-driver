@@ -26,13 +26,13 @@ protected:
         for (auto& thread : threads) thread.join();
     }
 
-    static bool Connect(SQLHENV env, SQLHDBC& dbc) {
+    static bool Connect(SQLHENV env, SQLHDBC& dbc, const std::string& options = "") {
         dbc = SQL_NULL_HDBC;
         if (!SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, env, &dbc))) {
             ADD_FAILURE() << GetOdbcError(SQL_HANDLE_ENV, env);
             return false;
         }
-        const std::string conn = GetConnectionString();
+        const std::string conn = GetConnectionString() + options;
         if (!SQL_SUCCEEDED(SQLDriverConnect(dbc, NULL, (SQLCHAR*)conn.c_str(), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT))) {
             ADD_FAILURE() << GetOdbcError(SQL_HANDLE_DBC, dbc);
             SQLFreeHandle(SQL_HANDLE_DBC, dbc);
@@ -105,6 +105,48 @@ TEST_F(ThreadTest, ConnectAndDisconnectInOneEnvironment) {
             Disconnect(dbc);
         }
     });
+}
+
+// With SAFETHREAD=N the driver doesn't lock a connection, so each needs a thread of its own.
+// The first statement of such a connection followed a null pointer (#364).
+TEST_F(ThreadTest, EachValueOfSafeThread) {
+    for (const char* option : {";SAFETHREAD=N", ";SAFETHREAD=Y"}) {
+        SCOPED_TRACE(option);
+        InThreads([&](int t) {
+            for (int i = 0; i < 4 && !HasFailure(); ++i) {
+                SQLHDBC dbc;
+                if (!Connect(hEnv, dbc, option)) return;
+                Query(dbc, t, 3);
+                Disconnect(dbc);
+            }
+        });
+    }
+}
+
+// Also when the first call isn't a query
+TEST_F(ThreadTest, FirstCallsWithoutSafeThread) {
+    const std::function<SQLRETURN(SQLHDBC, SQLHSTMT)> calls[] = {
+        [](SQLHDBC dbc, SQLHSTMT) {
+            SQLCHAR text[50];
+            SQLINTEGER length = 0;
+            return SQLNativeSql(dbc, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS, text, sizeof(text), &length);
+        },
+        [](SQLHDBC, SQLHSTMT stmt) { return SQLExecDirect(stmt, (SQLCHAR*)"SET TRANSACTION READ WRITE RESERVING RDB$DATABASE FOR SHARED READ", SQL_NTS); },
+        [](SQLHDBC, SQLHSTMT stmt) { return SQLTables(stmt, NULL, 0, NULL, 0, (SQLCHAR*)"RDB$DATABASE", SQL_NTS, NULL, 0); },
+        [](SQLHDBC, SQLHSTMT stmt) { return SQLGetTypeInfo(stmt, SQL_INTEGER); },
+        [](SQLHDBC dbc, SQLHSTMT) { return SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT); },
+    };
+    int number = 0;
+    for (const auto& call : calls) {
+        SCOPED_TRACE(number++);
+        SQLHDBC dbc;
+        ASSERT_TRUE(Connect(hEnv, dbc, ";SAFETHREAD=N"));
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        ASSERT_TRUE(SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt)));
+        EXPECT_TRUE(SQL_SUCCEEDED(call(dbc, stmt))) << GetOdbcError(SQL_HANDLE_STMT, stmt) << GetOdbcError(SQL_HANDLE_DBC, dbc);
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        Disconnect(dbc);
+    }
 }
 
 // The first connection loads the client library and the last one frees it
