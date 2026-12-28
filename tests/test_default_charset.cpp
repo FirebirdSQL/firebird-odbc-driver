@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <utility>
 #include <vector>
 
 class DefaultCharsetTest : public OdbcConnectedTest {
@@ -118,9 +119,9 @@ protected:
 
     std::string Get(const std::string& what) { return Query("SELECT " + what + " FROM ODBC_TEST_CHARSET"); }
 
-    // The bytes in the database
+    // The bytes in the database. The driver gives binary values as hexadecimal text (HEX_ENCODE needs Firebird 4)
     std::string Stored(const std::string& column, const char* charset) {
-        return Get("HEX_ENCODE(CAST(CAST(" + column + " AS VARCHAR(20) CHARACTER SET " + charset + ") AS VARCHAR(20) CHARACTER SET OCTETS))");
+        return Get("CAST(CAST(" + column + " AS VARCHAR(20) CHARACTER SET " + charset + ") AS VARCHAR(20) CHARACTER SET OCTETS)");
     }
 
     std::unique_ptr<TempTable> table;
@@ -177,11 +178,12 @@ TEST_F(CharsetChangeTest, ColumnsWithoutCharacterSetKeepTheirBytes) {
         SCOPED_TRACE(charset);
         Reconnect(charset);
         for (const char* column : {"N", "BN"}) EXPECT_EQ(Get(column), "\xE9\x80") << column;
-        EXPECT_EQ(Get("HEX_ENCODE(O)"), "E98000FF");
-        for (const std::string& text : {E_1252, E_UTF8, EMOJI})
+        EXPECT_EQ(Get("O"), "E98000FF");      // binary, so it is read as hexadecimal text
+        const std::pair<std::string, std::string> texts[] = {{E_1252, "E9"}, {E_UTF8, "C3A9"}, {EMOJI, "F09F9880"}};
+        for (const auto& [text, hex] : texts)
             for (const char* column : {"N", "O", "BN"}) {
                 ASSERT_EQ(Try(std::string("UPDATE ODBC_TEST_CHARSET SET ") + column + " = ?", text, *column == 'B' ? SQL_LONGVARCHAR : SQL_VARCHAR), "") << column;
-                EXPECT_EQ(Get(column), text) << column;
+                EXPECT_EQ(Get(column), *column == 'O' ? hex : text) << column;
             }
         ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET N = x'E980', O = x'E98000FF', BN = x'E980'"), "");
     }
