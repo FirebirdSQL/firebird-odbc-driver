@@ -81,6 +81,7 @@ public:
 	SQLRETURN sqlSetScrollOptions (SQLUSMALLINT fConcurrency, SQLLEN crowKeyset, SQLUSMALLINT crowRowset);
 	SQLRETURN sqlExtendedFetch (int orientation, int offset, SQLULEN *rowCountPointer, SQLUSMALLINT *rowStatusArray);
 	SQLRETURN sqlRowCount (SQLLEN *rowCount);
+	SQLRETURN checkCursorCanChange();
 	SQLRETURN sqlSetStmtAttr (int attribute, SQLPOINTER ptr, int length);
 	SQLRETURN sqlParamData(SQLPOINTER *ptr);	// Carlos Guzmán Álvarez
 	SQLRETURN abandonNeedData( DescRecord * binding, SQLRETURN ret );
@@ -226,6 +227,7 @@ public:
 	JString				cursorName;
 	JString				sqlPrepareString;
 	bool				setPreCursorName;
+	bool				preparedByProgram = false;	// with SQLPrepare, not by SQLExecDirect
 	bool				isResultSetFromSystemCatalog;
 	bool				isFetchStaticCursor;
 	bool				schemaFetchData;
