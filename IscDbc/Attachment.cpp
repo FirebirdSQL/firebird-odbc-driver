@@ -380,13 +380,14 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 		if ( !charset )
 			charset = properties->findValue ("characterset", NULL);
 
-		// With NONE, the server passes text on as it is stored, and nobody knows its
-		// character set. That has to be asked for.
-		if (!charset || !*charset)
-			charset = "UTF8";
-
-		dpb->insertString(&throw_status, isc_dpb_lc_ctype, charset);
-		charsetCode = findCharsetsCode( charset );
+		// Without it, the server uses NONE and passes text on as it is stored. Programs
+		// depend on that, so another default would change what they read and write. The
+		// character set of each column still comes with its metadata, for wide text.
+		if (charset && *charset)
+		{
+			dpb->insertString(&throw_status, isc_dpb_lc_ctype, charset);
+			charsetCode = findCharsetsCode( charset );
+		}
 
 		const char *property = properties->findValue ("databaseAccess", NULL);
 

@@ -49,11 +49,12 @@ protected:
     }
 };
 
-TEST_F(DefaultCharsetTest, IsUtf8) { EXPECT_EQ(ConnectionCharset(), "UTF8"); }
+TEST_F(DefaultCharsetTest, IsNone) { EXPECT_EQ(ConnectionCharset(), "NONE"); }
 
 TEST_F(DefaultCharsetTest, EmptyMeansDefault) {
+    Reconnect("CHARSET=UTF8;");
     Reconnect("CHARSET=;");
-    EXPECT_EQ(ConnectionCharset(), "UTF8");
+    EXPECT_EQ(ConnectionCharset(), "NONE");
 }
 
 TEST_F(DefaultCharsetTest, OthersCanBeChosen) {
@@ -64,6 +65,7 @@ TEST_F(DefaultCharsetTest, OthersCanBeChosen) {
 }
 
 TEST_F(DefaultCharsetTest, TextIsConverted) {
+    Reconnect("CHARSET=UTF8;");
     TempTable table(this, "ODBC_TEST_CHARSET", "W VARCHAR(10) CHARACTER SET WIN1252, U VARCHAR(10) CHARACTER SET UTF8, N VARCHAR(10) CHARACTER SET NONE");
     ReallocStmt();
     char text[] = "\xC3\xA9\xE2\x82\xAC";       // e with acute accent, euro sign
@@ -75,21 +77,52 @@ TEST_F(DefaultCharsetTest, TextIsConverted) {
     for (const char* column : {"W", "U", "N"}) EXPECT_EQ(Query(std::string("SELECT ") + column + " FROM ODBC_TEST_CHARSET"), text) << column;
     EXPECT_EQ(Query("SELECT OCTET_LENGTH(W) || ' ' || OCTET_LENGTH(U) || ' ' || OCTET_LENGTH(N) FROM ODBC_TEST_CHARSET"), "2 5 5");
 
-    // With NONE, the text comes as it is stored
-    Reconnect("CHARSET=NONE;");
-    EXPECT_EQ(Query("SELECT W FROM ODBC_TEST_CHARSET"), "\xE9\x80");
-    EXPECT_EQ(Query("SELECT U FROM ODBC_TEST_CHARSET"), text);
+    // With NONE, which is the default, the text comes as it is stored
+    for (const char* charset : {"CHARSET=NONE;", ""}) {
+        Reconnect(charset);
+        EXPECT_EQ(Query("SELECT W FROM ODBC_TEST_CHARSET"), "\xE9\x80") << charset;
+        EXPECT_EQ(Query("SELECT U FROM ODBC_TEST_CHARSET"), text) << charset;
+    }
     ReallocStmt();
 }
 
-// What changes for programs and databases that used NONE, the old default. The tests
-// show how each case behaves, and that CHARSET=NONE still gives the old behaviour.
+#ifndef _WIN32
+// Without CHARSET, the server still says which character set each column has, and wide
+// text is converted from and to that. On Windows, that is only done for UTF8.
+TEST_F(DefaultCharsetTest, WideTextUsesTheCharacterSetOfTheColumn) {
+    TempTable table(this, "ODBC_TEST_CHARSET", "W VARCHAR(10) CHARACTER SET WIN1252, C VARCHAR(10) CHARACTER SET WIN1251, U VARCHAR(10) CHARACTER SET UTF8");
+    ReallocStmt();
+    SQLWCHAR latin[] = {0xe9, 0x20ac}, cyrillic[] = {0x416, 0x44f};
+    SQLWCHAR* texts[] = {latin, cyrillic, cyrillic};
+    SQLLEN ind = sizeof(latin);
+    for (SQLUSMALLINT i = 1; i <= 3; ++i)
+        ASSERT_EQ(SQLBindParameter(hStmt, i, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR, 10, 0, texts[i - 1], sizeof(latin), &ind), SQL_SUCCESS);
+    ExecDirect("INSERT INTO ODBC_TEST_CHARSET VALUES (?, ?, ?)");
+    Commit();
+    EXPECT_EQ(Query("SELECT W FROM ODBC_TEST_CHARSET"), "\xE9\x80");
+    EXPECT_EQ(Query("SELECT C FROM ODBC_TEST_CHARSET"), "\xC6\xFF");
+    EXPECT_EQ(Query("SELECT U FROM ODBC_TEST_CHARSET"), "\xD0\x96\xD1\x8F");
+    ReallocStmt();
+    ExecDirect("SELECT W, C, U FROM ODBC_TEST_CHARSET");
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    for (SQLUSMALLINT i = 1; i <= 3; ++i) {
+        SQLWCHAR text[11] = {};
+        EXPECT_EQ(SQLGetData(hStmt, i, SQL_C_WCHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+        EXPECT_EQ(ind, (SQLLEN)sizeof(latin)) << i;
+        EXPECT_TRUE(std::equal(texts[i - 1], texts[i - 1] + 2, text)) << i;
+    }
+    ReallocStmt();
+}
+#endif
+
+// What changes when a program that used NONE, the default, sets CHARSET=UTF8. These are
+// the reasons why UTF8 is not the default.
 class CharsetChangeTest : public DefaultCharsetTest {
 protected:
     void SetUp() override {
         DefaultCharsetTest::SetUp();
         if (IsSkipped()) return;
-        Reconnect("CHARSET=NONE;");
+        Reconnect("");
         table.reset(new TempTable(this, "ODBC_TEST_CHARSET",
             "ID INTEGER, W VARCHAR(10) CHARACTER SET WIN1252, U VARCHAR(10) CHARACTER SET UTF8, N VARCHAR(10) CHARACTER SET NONE, "
             "O VARCHAR(10) CHARACTER SET OCTETS, L VARCHAR(20000) CHARACTER SET WIN1252, "
@@ -129,12 +162,12 @@ protected:
 };
 
 // A program that sends UTF-8 without saying so stored it in a WIN1252 column as it was. It
-// got it back unchanged, but it was never right for others. Now the server converts it.
+// gets it back unchanged, but it is not right for others. With UTF8 the server converts it.
 TEST_F(CharsetChangeTest, Utf8StoredUnconvertedIsReadDifferently) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (W) VALUES (?)", E_UTF8), "");
     EXPECT_EQ(Get("W"), E_UTF8);
     EXPECT_EQ(Stored("W", "WIN1252"), "C3A9");
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     EXPECT_EQ(Get("W"), "\xC3\x83\xC2\xA9");
     // The way to repair such rows
     ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET W = CAST(CAST(W AS VARCHAR(10) CHARACTER SET OCTETS) AS VARCHAR(10) CHARACTER SET UTF8)"), "");
@@ -142,12 +175,12 @@ TEST_F(CharsetChangeTest, Utf8StoredUnconvertedIsReadDifferently) {
     EXPECT_EQ(Get("W"), E_UTF8);
 }
 
-// Text that was stored right is read as UTF-8 now, no longer as it is stored
+// Text that was stored right is read as UTF-8 then, not as it is stored
 TEST_F(CharsetChangeTest, CodePageTextIsReadAsUtf8) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (W, BW, U) VALUES (_WIN1252 x'E9', _WIN1252 x'E9', _UTF8 x'C3A9')"), "");
     for (const char* column : {"W", "BW"}) EXPECT_EQ(Get(column), E_1252) << column;
     EXPECT_EQ(Get("U"), E_UTF8);
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     for (const char* column : {"W", "BW", "U"}) EXPECT_EQ(Get(column), E_UTF8) << column;
     Reconnect("CHARSET=WIN1252;");
     for (const char* column : {"W", "BW", "U"}) EXPECT_EQ(Get(column), E_1252) << column;
@@ -156,7 +189,7 @@ TEST_F(CharsetChangeTest, CodePageTextIsReadAsUtf8) {
 // Text that can't be right is refused, and never changes what is stored
 TEST_F(CharsetChangeTest, WrongTextIsRefused) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (ID, W, U, BW) VALUES (1, 'old', 'old', 'old')"), "");
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     for (const char* column : {"W", "U", "BW"}) {
         SCOPED_TRACE(column);
         const std::string update = std::string("UPDATE ODBC_TEST_CHARSET SET ") + column + " = ?";
@@ -174,7 +207,7 @@ TEST_F(CharsetChangeTest, WrongTextIsRefused) {
 // Nobody knows the character set of these, so the bytes stay as they are
 TEST_F(CharsetChangeTest, ColumnsWithoutCharacterSetKeepTheirBytes) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (N, O, BN) VALUES (x'E980', x'E98000FF', x'E980')"), "");
-    for (const char* charset : {"CHARSET=NONE;", ""}) {
+    for (const char* charset : {"", "CHARSET=UTF8;"}) {
         SCOPED_TRACE(charset);
         Reconnect(charset);
         for (const char* column : {"N", "BN"}) EXPECT_EQ(Get(column), "\xE9\x80") << column;
@@ -189,12 +222,12 @@ TEST_F(CharsetChangeTest, ColumnsWithoutCharacterSetKeepTheirBytes) {
     }
 }
 
-// Expressions that mix them with other text work with NONE, and need a cast now
+// Expressions that mix them with other text work with NONE, and need a cast with UTF8
 TEST_F(CharsetChangeTest, ExpressionsWithColumnsWithoutCharacterSet) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (N) VALUES (x'E9')"), "");
     const char* expressions[] = {"N || 'x'", "COALESCE(N, 'x')", "CAST(N AS VARCHAR(10))"};
     for (const char* expression : expressions) EXPECT_EQ(Get(expression).substr(0, 1), E_1252) << expression;
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     for (const char* expression : expressions) EXPECT_NE(Try(std::string("SELECT ") + expression + " FROM ODBC_TEST_CHARSET"), "") << expression;
     for (const char* expression : {"N", "TRIM(N)", "UPPER(N)"}) EXPECT_EQ(Get(expression), E_1252) << expression;
     EXPECT_EQ(Get("CAST(N AS VARCHAR(10) CHARACTER SET WIN1252) || 'x'"), E_UTF8 + "x");
@@ -204,9 +237,9 @@ TEST_F(CharsetChangeTest, ExpressionsWithColumnsWithoutCharacterSet) {
 }
 
 // A literal takes the character set of the connection with it into such a column. Programs
-// that use wide text get UTF-8 there now, next to older rows in another encoding.
+// that use wide text store UTF-8 there then, next to older rows in another encoding.
 TEST_F(CharsetChangeTest, LiteralsInColumnsWithoutCharacterSet) {
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     std::vector<SQLWCHAR> sql;
     for (const char c : std::string("INSERT INTO ODBC_TEST_CHARSET (N, W) VALUES ('@', '@')")) sql.push_back(c == '@' ? 0xe9 : (SQLWCHAR)c);
     ReallocStmt();
@@ -229,12 +262,12 @@ TEST_F(CharsetChangeTest, LongTextOfOtherCharacterSets) {
         ReallocStmt();
         return ind;
     };
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     EXPECT_EQ(length("L"), 8191);
     ASSERT_EQ(Try("UPDATE ODBC_TEST_CHARSET SET L = L || 'c'"), "");
     EXPECT_NE(Try("SELECT L FROM ODBC_TEST_CHARSET"), "");      // an error, not text that was cut
     EXPECT_EQ(length("CAST(L AS BLOB SUB_TYPE TEXT)"), 8192);
-    for (const char* charset : {"CHARSET=WIN1252;", "CHARSET=NONE;"}) {
+    for (const char* charset : {"CHARSET=WIN1252;", ""}) {
         Reconnect(charset);
         EXPECT_EQ(length("L"), 8192) << charset;
     }
@@ -243,18 +276,18 @@ TEST_F(CharsetChangeTest, LongTextOfOtherCharacterSets) {
 // The same limit for a type without its own character set, which has that of the connection
 TEST_F(CharsetChangeTest, LongCasts) {
     EXPECT_EQ(Try("SELECT CAST('a' AS VARCHAR(8192)) FROM RDB$DATABASE"), "");
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     EXPECT_EQ(Try("SELECT CAST('a' AS VARCHAR(8191)) FROM RDB$DATABASE"), "");
     EXPECT_NE(Try("SELECT CAST('a' AS VARCHAR(8192)) FROM RDB$DATABASE"), "");
     EXPECT_EQ(Try("SELECT CAST('a' AS VARCHAR(32765) CHARACTER SET WIN1252) FROM RDB$DATABASE"), "");
 }
 
-// Buffers for the described number of characters are too small now: a warning, and nothing is lost
+// Buffers for the described number of characters are too small then: a warning, and nothing is lost
 TEST_F(CharsetChangeTest, BuffersForCharacters) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (W) VALUES (_WIN1252 x'E9E9E9E9E9E9E9E9E9E9')"), "");
     std::string expected;
     for (int i = 0; i < 10; ++i) expected += E_UTF8;
-    for (const char* charset : {"CHARSET=NONE;", ""}) {
+    for (const char* charset : {"", "CHARSET=UTF8;"}) {
         SCOPED_TRACE(charset);
         Reconnect(charset);
         ReallocStmt();
@@ -266,7 +299,7 @@ TEST_F(CharsetChangeTest, BuffersForCharacters) {
         ASSERT_EQ(size, 10u);
         char text[11];
         SQLLEN ind = 0;
-        if (*charset) {
+        if (!*charset) {
             EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_CHAR, text, sizeof(text), &ind), SQL_SUCCESS);
             continue;
         }
@@ -285,7 +318,7 @@ TEST_F(CharsetChangeTest, BuffersForCharacters) {
 
 TEST_F(CharsetChangeTest, SearchFindsText) {
     ASSERT_EQ(Try("INSERT INTO ODBC_TEST_CHARSET (ID, W, U) VALUES (7, _WIN1252 x'E9', _UTF8 x'C3A9')"), "");
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     for (const char* column : {"W", "U"}) {
         EXPECT_EQ(Get("COUNT(NULLIF(" + std::string(column) + ", _UTF8 x'C3A9'))"), "0") << column;
         ReallocStmt();
@@ -301,7 +334,7 @@ TEST_F(CharsetChangeTest, SearchFindsText) {
 #ifndef _WIN32
 // The driver manager of Windows converts the names from its code page
 TEST_F(CharsetChangeTest, NamesInTheCatalog) {
-    Reconnect("");
+    Reconnect("CHARSET=UTF8;");
     const std::string name = "ODBC_TEST_\xC3\x89";
     TempTable other(this, ("\"" + name + "\"").c_str(), ("\"" + E_UTF8 + "\" INTEGER").c_str());
     char text[100] = "";
