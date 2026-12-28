@@ -44,6 +44,7 @@ public:
 	//virtual int		release() = 0;
 	virtual int			getFbcode () const = 0;
 	virtual int			getSqlcode () const = 0;
+	virtual const char	*getSqlState() const = 0;	// from the server, or ""
 	virtual const char	*getText() const = 0;
 	virtual const char	*getTrace() const = 0;
 };

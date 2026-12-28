@@ -249,7 +249,7 @@ void OdbcObject::clearErrors()
 
 OdbcError* OdbcObject::postError(const char * sqlState, const SQLException &exception)
 {
-	return postError( new OdbcError( exception.getSqlcode(), exception.getFbcode(), sqlState, exception.getText() ) );
+	return postError( new OdbcError( exception.getSqlcode(), exception.getFbcode(), sqlState, exception.getText(), exception.getSqlState() ) );
 }
 
 // Companion overload for std::exception. C++ catch ordering means a call

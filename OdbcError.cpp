@@ -23,6 +23,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include <string.h>
+#include <string>
 #include "OdbcJdbc.h"
 #include "OdbcEnv.h"
 #include "OdbcConnection.h"
@@ -507,7 +508,32 @@ OdbcError::OdbcError(int code, const char *state, JString errorMsg)
 	connection = NULL;
 }
 
-OdbcError::OdbcError(int code, int fbcode, const char *state, JString errorMsg)
+// The SQLSTATE of ODBC for the one of Firebird, or NULL if that says nothing useful. Firebird
+// uses the whole SQL standard and codes of its own, ODBC a part of the standard.
+static const char* stateOfServer( const char *server, int fbcode )
+{
+	const std::string state( server ), group( state, 0, 2 );
+	short link;
+
+	if ( fbcode == 335544332 )		// isc_bad_trans_handle has 08003, but the connection isn't lost
+		return NULL;
+	if ( state == "08003" || state == "08006" )		// shut down, killed, or the network failed
+		return "08S01";
+	if ( group == "0A" )			// feature not supported
+		return "HYC00";
+	if ( group == "28" || group == "39" )	// no privilege for something, and unknown or wrong functions
+		return "42000";
+	if ( group == "21" || group == "22" || group == "3B" )	// standard, also those that ODBC doesn't list
+		return server;
+	if ( group == "42" || group == "25" )
+		return listODBCError.findError( server, link ) ? server : group == "42" ? "42000" : "25000";
+	if ( group == "00" || group == "01" || group == "02" || group == "08" || state == "HY000" )
+		return NULL;				// no error, or only right when connecting
+
+	return listODBCError.findError( server, link ) ? server : NULL;
+}
+
+OdbcError::OdbcError(int code, int fbcode, const char *state, JString errorMsg, const char *serverState)
 {
 	short link;
 	bool changedState = false;
@@ -525,6 +551,17 @@ OdbcError::OdbcError(int code, int fbcode, const char *state, JString errorMsg)
 			memcpy( sqlState, code.string, 6 );
 			changedState = true;
 		}
+	}
+
+	// A state other than the general one is known better by the caller, as when connecting
+	if ( !changedState && *serverState && ( !strcmp( state, "HY000" ) || !strcmp( state, "S1000" ) ) )
+	{
+		if ( const char *known = stateOfServer( serverState, fbcode ) )
+			state = known;
+		else if ( code == -1 || code == -104 || code == -204 || code == -206 )
+			state = "42000";		// these SQLCODEs cover all kinds of wrong statements
+		memcpy( sqlState, state, 6 );
+		changedState = true;
 	}
 
 	if ( !changedState )

@@ -41,7 +41,8 @@ public:
 	SQLRETURN sqlGetDiagField (int diagId, SQLPOINTER ptr, int bufferLength, SQLSMALLINT *stringLength);
 	SQLRETURN sqlGetDiagRec (UCHAR *stateBuffer, SQLINTEGER *nativeCode, UCHAR *msgBuffer, int msgBufferLength, SWORD *msgLength);
 	OdbcError(int code, const char *state, JString errorMsg);
-	OdbcError(int code, int fbcode, const char *state, JString errorMsg);
+	// serverState is the SQLSTATE that Firebird gives the error, or ""
+	OdbcError(int code, int fbcode, const char *state, JString errorMsg, const char *serverState = "");
 	~OdbcError();
 
 	OdbcConnection	*connection;

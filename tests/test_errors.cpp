@@ -221,8 +221,7 @@ TEST_F(ErrorsTest, DivisionByZero) {
     // Either execute or fetch should have failed
     if (!SQL_SUCCEEDED(ret)) {
         std::string sqlState = GetSqlState(SQL_HANDLE_STMT, hStmt);
-        EXPECT_TRUE(sqlState == "22012" || sqlState == "22000" || sqlState == "HY000")
-            << "Expected division by zero error, got: " << sqlState;
+        EXPECT_EQ(sqlState, "22012");
     }
 }
 
@@ -556,6 +555,106 @@ TEST_F(ConformanceTest, StateOfSyntaxErrors) {
     EXPECT_EQ(StateOf("SELECT NO_SUCH_COLUMN FROM RDB$DATABASE"), "42S22");
     EXPECT_EQ(StateOf("UPDATE RDB$DATABASE SET NO_SUCH_COLUMN = 1"), "42S22");
     EXPECT_EQ(StateOf("SELECT 1 FROM NO_SUCH_TABLE"), "42S02");
+}
+
+// The server knows the SQLSTATE of its errors
+TEST_F(ConformanceTest, StateOfServerErrors) {
+    for (const char* sql : {"DROP VIEW ODBC_STATE_V", "DROP TABLE ODBC_STATE_C", "DROP TABLE ODBC_STATE", "DROP EXCEPTION ODBC_STATE_E"}) ExecIgnoreError(sql);
+    for (const char* sql : {"CREATE TABLE ODBC_STATE (ID INTEGER NOT NULL PRIMARY KEY, S VARCHAR(3), K INTEGER CHECK (K > 0))",
+                            "CREATE TABLE ODBC_STATE_C (ID INTEGER REFERENCES ODBC_STATE (ID))",
+                            "CREATE VIEW ODBC_STATE_V AS SELECT 1 X FROM RDB$DATABASE", "CREATE INDEX ODBC_STATE_I ON ODBC_STATE (K)",
+                            "INSERT INTO ODBC_STATE VALUES (1, 'a', 1)", "CREATE EXCEPTION ODBC_STATE_E 'Mine'"}) {
+        ReallocStmt();
+        ExecDirect(sql);
+    }
+    const struct { const char *state, *sql; } errors[] = {
+        // Data
+        {"22012", "SELECT 1 / 0 FROM RDB$DATABASE"},
+        {"22018", "SELECT CAST('2020-13-45' AS DATE) FROM RDB$DATABASE"},
+        {"22018", "SELECT CAST('abc' AS INTEGER) FROM RDB$DATABASE"},
+        {"22003", "SELECT CAST(99999999999 AS INTEGER) FROM RDB$DATABASE"},
+        {"22008", "SELECT DATEADD(10000 YEAR TO CURRENT_DATE) FROM RDB$DATABASE"},
+        {"22001", "INSERT INTO ODBC_STATE (ID, S) VALUES (2, 'abcdef')"},
+        {"22011", "SELECT SUBSTRING('abc' FROM 1 FOR -1) FROM RDB$DATABASE"},
+        {"22025", "SELECT 1 FROM RDB$DATABASE WHERE 'a' LIKE 'a!' ESCAPE '!'"},
+        {"21000", "SELECT (SELECT RDB$RELATION_ID FROM RDB$RELATIONS) FROM RDB$DATABASE"},
+        {"21S01", "INSERT INTO ODBC_STATE (ID, S) VALUES (1)"},
+        // Constraints
+        {"23000", "INSERT INTO ODBC_STATE (ID) VALUES (1)"},
+        {"23000", "INSERT INTO ODBC_STATE_C VALUES (77)"},
+        {"23000", "INSERT INTO ODBC_STATE (ID, K) VALUES (3, -1)"},
+        {"23000", "INSERT INTO ODBC_STATE (ID) VALUES (NULL)"},
+        // Tables, columns and indexes
+        {"42S01", "CREATE TABLE ODBC_STATE (ID INTEGER)"},
+        {"42S01", "CREATE VIEW ODBC_STATE_V AS SELECT 1 X FROM RDB$DATABASE"},
+        {"42S02", "INSERT INTO NO_SUCH_TABLE VALUES (1)"},
+        {"42S02", "DROP TABLE NO_SUCH_TABLE"},
+        {"42S11", "CREATE INDEX ODBC_STATE_I ON ODBC_STATE (K)"},
+        {"42S12", "DROP INDEX NO_SUCH_INDEX"},
+        {"42S21", "ALTER TABLE ODBC_STATE ADD S INTEGER"},
+        {"42S22", "ALTER TABLE ODBC_STATE DROP NO_SUCH_COLUMN"},
+        // Others that are wrong in a statement. The second and third were "table not found"
+        {"42000", "SELECT NO_SUCH_FUNCTION(1) FROM RDB$DATABASE"},
+        {"42000", "EXECUTE PROCEDURE NO_SUCH_PROCEDURE"},
+        {"42000", "SELECT ID FROM ODBC_STATE, ODBC_STATE_C"},
+        {"42000", "SELECT S, COUNT(*) FROM ODBC_STATE"},
+        // An exception of the program
+        {"HY000", "EXECUTE BLOCK AS BEGIN EXCEPTION ODBC_STATE_E; END"},
+    };
+    for (const auto& error : errors) {
+        ReallocStmt();
+        SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)error.sql, SQL_NTS);
+        SQLSMALLINT columns = 0;
+        if (SQL_SUCCEEDED(ret)) SQLNumResultCols(hStmt, &columns);
+        while (columns && SQL_SUCCEEDED(ret)) ret = SQLFetch(hStmt);    // some errors come with the row
+        EXPECT_EQ(ret, SQL_ERROR) << error.sql;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), error.state) << error.sql << "\n" << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    ReallocStmt();
+    for (const char* sql : {"DROP VIEW ODBC_STATE_V", "DROP TABLE ODBC_STATE_C", "DROP TABLE ODBC_STATE", "DROP EXCEPTION ODBC_STATE_E"}) ExecIgnoreError(sql);
+}
+
+// Firebird gives it 28000, which in ODBC is a wrong name or password
+TEST_F(ConformanceTest, StateWithoutPrivilege) {
+    TempTable table(this, "ODBC_TEST_PRIVILEGE", "ID INTEGER");
+    ReallocStmt();
+    if (IsOverNetwork(hDbc)) GTEST_SKIP() << "needs a user without rights, which the embedded engine accepts";
+    const std::string connection = GetConnectionString() + ";UID=ODBC_NOBODY;";
+    SQLHDBC other = SQL_NULL_HDBC;
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &other), SQL_SUCCESS);
+    if (SQL_SUCCEEDED(SQLDriverConnect(other, NULL, (SQLCHAR*)connection.c_str(), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT))) {
+        SQLHSTMT stmt = SQL_NULL_HSTMT;
+        SQLAllocHandle(SQL_HANDLE_STMT, other, &stmt);
+        EXPECT_EQ(SQLExecDirect(stmt, (SQLCHAR*)"SELECT ID FROM ODBC_TEST_PRIVILEGE", SQL_NTS), SQL_ERROR);
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, stmt), "42000") << GetOdbcError(SQL_HANDLE_STMT, stmt);
+        SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+        SQLDisconnect(other);
+    } else ADD_FAILURE() << GetOdbcError(SQL_HANDLE_DBC, other);
+    SQLFreeHandle(SQL_HANDLE_DBC, other);
+}
+
+// Programs and pools throw a connection with 08S01 away
+TEST_F(ConformanceTest, StateOfAKilledConnection) {
+    SQLHDBC other = SQL_NULL_HDBC;
+    SQLHSTMT stmt = SQL_NULL_HSTMT;
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &other), SQL_SUCCESS);
+    const std::string connection = GetConnectionString();
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLDriverConnect(other, NULL, (SQLCHAR*)connection.c_str(), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT)))
+        << GetOdbcError(SQL_HANDLE_DBC, other);
+    ASSERT_EQ(SQLAllocHandle(SQL_HANDLE_STMT, other, &stmt), SQL_SUCCESS);
+    ASSERT_EQ(SQLExecDirect(stmt, (SQLCHAR*)"SELECT CURRENT_CONNECTION FROM RDB$DATABASE", SQL_NTS), SQL_SUCCESS);
+    ASSERT_EQ(SQLFetch(stmt), SQL_SUCCESS);
+    char id[20] = "";
+    ASSERT_EQ(SQLGetData(stmt, 1, SQL_C_CHAR, id, sizeof(id), NULL), SQL_SUCCESS);
+    SQLFreeStmt(stmt, SQL_CLOSE);
+
+    ExecDirect((std::string("DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = ") + id).c_str());
+    Commit();
+    EXPECT_EQ(SQLExecDirect(stmt, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, stmt), "08S01") << GetOdbcError(SQL_HANDLE_STMT, stmt);
+    SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+    SQLDisconnect(other);
+    SQLFreeHandle(SQL_HANDLE_DBC, other);
 }
 
 TEST_F(ConformanceTest, CloseCursorNeedsACursor) {

@@ -2114,7 +2114,7 @@ void IscConnection::sqlExecuteCreateDatabase(const char * sqlString)
 	{
 		if( newdb ) newdb->release();
 		const ISC_STATUS * statusVector = error.getStatus()->getErrors();
-		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ) );
+		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ), GDS->getSqlState( statusVector ) );
 	}
 }
 
@@ -2494,7 +2494,7 @@ void IscConnection::executeSettings( const char * sql )
 			JString text;
 			text.Format( "ConnSettings: %s", (const char*)getIscStatusText( error.getStatus() ) );
 			const ISC_STATUS * vector = error.getStatus()->getErrors();
-			throw SQLEXCEPTION( GDS->getSqlCode( vector ), vector[1], text );
+			throw SQLEXCEPTION( GDS->getSqlCode( vector ), vector[1], text, GDS->getSqlState( vector ) );
 		}
 	}
 }
