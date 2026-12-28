@@ -603,13 +603,14 @@ TEST_F(WideStringHelpersTest, ColAttributeNegativeSizeRejected) {
 // The length is counted in bytes, also when it is only asked for
 TEST_F(WideStringHelpersTest, ColAttributeWithoutRoomReportsLengthInBytes) {
     for (const char* function : {"SQLColAttributeW", "SQLColAttributesW"}) {
-        for (int size = 0; size < (int)sizeof(SQLWCHAR); ++size) {
-            SCOPED_TRACE(std::string(function) + " " + std::to_string(size));
-            length = -1;
-            EXPECT_EQ(Attribute(function, buffer, size), SQL_SUCCESS_WITH_INFO);
-            ExpectState("01004");
-            EXPECT_EQ(length, kColumnLength * 2);
-        }
+        SCOPED_TRACE(function);
+        length = -1;
+        EXPECT_EQ(Attribute(function, buffer, 0), SQL_SUCCESS_WITH_INFO);
+        ExpectState("01004");
+        EXPECT_EQ(length, kColumnLength * 2);
+        // Half of a character is not a valid size
+        EXPECT_EQ(Attribute(function, buffer, 1), SQL_ERROR);
+        ExpectState("HY090");
         length = -1;
         EXPECT_EQ(Attribute(function, nullptr, 0), SQL_SUCCESS);
         EXPECT_EQ(length, kColumnLength * 2);

@@ -184,6 +184,19 @@ static SQLRETURN refuseText( OdbcObject *object )
 	return object->sqlReturn( SQL_ERROR, "22018", "The text has characters that do not exist in the character set of the connection" );
 }
 
+// ODBC wants an even length where a buffer for text is measured in bytes. The functions for
+// diagnostics round it down instead, or a program would not get to see the error it asks for.
+static bool isOddLength( SQLPOINTER buffer, SQLINTEGER length )
+{
+	return buffer && length > 0 && length % sizeof( SQLWCHAR );
+}
+
+static SQLRETURN refuseOddLength( OdbcObject *object )
+{
+	object->clearErrors();
+	return object->sqlReturn( SQL_ERROR, "HY090", "Invalid string or buffer length: a buffer for Unicode text needs an even number of bytes" );
+}
+
 // Shared by SQLColAttributesW and SQLColAttributeW
 
 static SQLRETURN colAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
@@ -207,6 +220,8 @@ static SQLRETURN colAttributeW( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 	case SQL_DESC_SCHEMA_NAME:
 	case SQL_DESC_CATALOG_NAME:
 
+		if ( isOddLength( characterAttribute, bufferLength ) )
+			return refuseOddLength( (OdbcStatement*) hStmt );
 		if ( bufferLength >= (int)sizeof(SQLWCHAR) )
 		{
 			WideOutput<> CharacterAttribute( GETCONNECT_STMT( hStmt ), bufferLength, characterAttribute, stringLength );
@@ -573,6 +588,8 @@ SQLRETURN SQL_API SQLGetInfoW( SQLHDBC hDbc, SQLUSMALLINT infoType, SQLPOINTER i
 	case SQL_USER_NAME:
 	case SQL_XOPEN_CLI_YEAR:
 
+		if ( isOddLength( infoValue, bufferLength ) )
+			return refuseOddLength( (OdbcConnection*) hDbc );
 		if ( bufferLength > 0 )
 		{
 			WideOutput<> InfoValue( (OdbcConnection*)hDbc, bufferLength, infoValue, stringLength );
@@ -1023,6 +1040,9 @@ SQLRETURN SQL_API SQLGetConnectAttrW( SQLHDBC hDbc,
 	case SQL_ATTR_TRANSLATE_LIB:
 		if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
+			if ( isOddLength( value, bufferLength ) )
+				return refuseOddLength( (OdbcConnection*) hDbc );
+
 			WideOutput<SQLINTEGER> Value( (OdbcConnection*)hDbc, bufferLength, value, stringLength );
 
 			return reportErrors( hDbc, [&]
@@ -1065,6 +1085,9 @@ SQLRETURN SQL_API SQLGetDescFieldW( SQLHDESC hDesc, SQLSMALLINT recNumber,
 
 		if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
+			if ( isOddLength( value, bufferLength ) )
+				return refuseOddLength( (OdbcDesc*) hDesc );
+
 			WideOutput<SQLINTEGER> Value( GETCONNECT_DESC( hDesc ), bufferLength, value, stringLength );
 
 			return reportErrors( hDesc, [&]
@@ -1191,6 +1214,9 @@ SQLRETURN SQL_API SQLGetStmtAttrW( SQLHSTMT hStmt,
 			bufferLength = -bufferLength + SQL_LEN_BINARY_ATTR_OFFSET;
 		else if ( bufferLength > 0 || bufferLength == SQL_NTS )
 		{
+			if ( isOddLength( value, bufferLength ) )
+				return refuseOddLength( (OdbcStatement*) hStmt );
+
 			WideOutput<SQLINTEGER> Value( GETCONNECT_STMT( hStmt ), bufferLength, value, stringLength );
 
 			return reportErrors( hStmt, [&]
