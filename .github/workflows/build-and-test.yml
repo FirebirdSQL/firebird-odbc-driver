@@ -37,12 +37,14 @@ jobs:
         include:
           # ── Windows x64 native ──────────────────────────────────────────────
           # python: also run the tests with pyodbc
+          # dotnet: also run the tests with System.Data.Odbc of .NET
           # crusher: also check the driver with odbc-crusher. Its binary for Linux
           # doesn't run on ubuntu-22.04.
           - os: windows-2022
             artifact-name: windows-x64-binaries
             firebird-version: '5.0.4'
             python: true
+            dotnet: true
             crusher: true
           - os: windows-2022
             firebird-branch: master
@@ -74,6 +76,7 @@ jobs:
           - os: ubuntu-26.04
             firebird-version: '5.0.4'
             python: true
+            dotnet: true
             crusher: true
           - os: ubuntu-26.04
             firebird-branch: master
@@ -87,6 +90,7 @@ jobs:
           - os: ubuntu-22.04
             firebird-version: '3.0.14'
             python: true
+            dotnet: true
           - os: windows-2022
             firebird-version: '4.0.7'
             crusher: true
@@ -143,6 +147,12 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: '3.14'
+
+      - name: Install .NET
+        if: matrix.dotnet
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Install unixODBC (Linux)
         if: runner.os == 'Linux'
@@ -203,10 +213,12 @@ jobs:
           if ('${{ matrix.server }}') { $serverArgs['Server'] = $true }
           $pythonArgs = @{}
           if ('${{ matrix.python }}') { $pythonArgs['Python'] = $true }
+          $dotnetArgs = @{}
+          if ('${{ matrix.dotnet }}') { $dotnetArgs['DotNet'] = $true }
           $crusherArgs = @{}
           if ('${{ matrix.crusher }}') { $crusherArgs['Crusher'] = $true }
           $task = if ('${{ steps.snapshot.outputs.missing }}') { 'build' } else { 'test' }
-          Invoke-Build $task -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs @crusherArgs -File ./firebird-odbc-driver.build.ps1
+          Invoke-Build $task -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs @dotnetArgs @crusherArgs -File ./firebird-odbc-driver.build.ps1
 
       - name: Upload artifacts (Windows)
         if: runner.os == 'Windows' && matrix.artifact-name

@@ -77,6 +77,16 @@ python tests/python/test_pyodbc.py
 
 `Invoke-Build test -Python` runs it after the other tests.
 
+### .NET
+
+`tests/dotnet` uses the driver as .NET programs do, through `System.Data.Odbc`. It needs the .NET SDK 10, and `CHARSET=UTF8` in `FIREBIRD_ODBC_CONNECTION`:
+
+```bash
+dotnet run --project tests/dotnet
+```
+
+An argument such as `-- Isolation` runs only the tests with that in their name. For another SDK add `-p:TestFramework=net8.0`. `Invoke-Build test -DotNet` runs them after the other tests.
+
 ### Several threads
 
 `test_threads.cpp` uses the driver in several threads at once. `Invoke-Build test -Configuration Debug -Sanitizer Tsan` runs it with ThreadSanitizer, which also finds accesses without a lock that did no harm this time (Linux only).

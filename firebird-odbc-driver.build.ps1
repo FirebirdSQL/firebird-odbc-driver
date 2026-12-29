@@ -21,6 +21,10 @@
 	Also run the tests in tests/python. They need Python 3 and install pyodbc from
 	PyPI into an environment of their own in the build directory.
 
+.Parameter DotNet
+	Also run the tests in tests/dotnet. They need the .NET SDK 10 and get
+	System.Data.Odbc from NuGet.
+
 .Parameter Crusher
 	Also check the driver with odbc-crusher, https://github.com/fdcastel/odbc-crusher,
 	which is downloaded into the build directory. For x64 Windows and Linux.
@@ -39,6 +43,8 @@ param(
 	[switch]$Server,
 
 	[switch]$Python,
+
+	[switch]$DotNet,
 
 	[switch]$Crusher
 )
@@ -543,6 +549,14 @@ task test build, build-test-databases, install, {
 		$venvPython = if ($IsWindowsOS) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
 		exec { & $venvPython -m pip install --quiet --disable-pip-version-check --only-binary ':all:' -r (Join-Path $BuildRoot 'tests/python/requirements.txt') }
 		exec { & $venvPython (Join-Path $BuildRoot 'tests/python/test_pyodbc.py') }
+	}
+
+	if ($DotNet) {
+		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$TestRoot/TEST.FB50.FDB;UID=SYSDBA;PWD=masterkey;CHARSET=UTF8;CLIENT=$script:ClientPath"
+		print Cyan '--- Test run: .NET ---'
+		$output = Join-Path $BuildDir 'dotnet'
+		exec { dotnet build (Join-Path $BuildRoot 'tests/dotnet') --configuration Release --artifacts-path $output --nologo }
+		exec { dotnet (Join-Path $output 'bin/dotnet-tests/release/dotnet-tests.dll') }
 	}
 
 	if ($Crusher) {

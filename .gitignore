@@ -41,3 +41,6 @@ tests/Testing/
 .idea/
 .vscode/
 CMakeUserPresets.json
+
+tests/dotnet/bin/
+tests/dotnet/obj/
