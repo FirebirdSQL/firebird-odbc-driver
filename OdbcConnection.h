@@ -58,6 +58,7 @@ class OdbcConnection : public OdbcObject
 		DEF_SAFETHREAD = 64,
 		DEF_COMPATMODE = 128,
 		DEF_WIRECOMPRESSION = 256,
+		DEF_COLUMNCHARSET = 512,
 	};
 
 public:
@@ -155,6 +156,7 @@ public:
 	JString		connSettings;		// SQL to execute after connecting
 	bool		enableCompatBind;
 	bool		enableWireCompression;
+	bool		columnCharset;		// only matters on Windows, see WideCodec.h
 	int			optTpb;
 	int			defOptions;
 	JString		useSchemaIdentifier;

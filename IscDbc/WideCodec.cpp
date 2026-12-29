@@ -126,18 +126,53 @@ static size_t wideToUtf8( const WideChar *from, size_t length, char *to, size_t 
 
 #ifdef _WINDOWS
 
-static size_t systemToWide( int, const char *from, size_t length, WideChar *to )
+enum { CODE_PAGE_GB18030 = 54936 };
+
+// 0 for NONE and the like, and if Windows doesn't have it
+static UINT codePageOf( int charset )
 {
-	return MultiByteToWideChar( codePage, 0, from, (int)length, to, (int)length );
+	static const struct { int charset; UINT codePage; } pages[] = {
+		{ 5, 932 }, { 6, 20932 }, { 9, 737 }, { 10, 437 }, { 11, 850 }, { 12, 865 }, { 13, 860 },
+		{ 14, 863 }, { 15, 775 }, { 16, 858 }, { 17, 862 }, { 18, 864 }, { 21, 28591 }, { 22, 28592 },
+		{ 23, 28593 }, { 34, 28594 }, { 35, 28595 }, { 36, 28596 }, { 37, 28597 }, { 38, 28598 },
+		{ 39, 28599 }, { 40, 28603 }, { 44, 949 }, { 45, 852 }, { 46, 857 }, { 47, 861 }, { 48, 866 },
+		{ 49, 869 }, { 51, 1250 }, { 52, 1251 }, { 53, 1252 }, { 54, 1253 }, { 55, 1254 }, { 56, 950 },
+		{ 57, 936 }, { 58, 1255 }, { 59, 1256 }, { 60, 1257 }, { 63, 20866 }, { 64, 21866 },
+		{ 65, 1258 }, { 66, 874 }, { 67, 936 }, { 68, 932 }, { 69, CODE_PAGE_GB18030 }
+	};
+
+	for ( size_t i = 0; i < sizeof( pages ) / sizeof( *pages ); ++i )
+		if ( pages[i].charset == charset )
+			return IsValidCodePage( pages[i].codePage ) ? pages[i].codePage : 0;
+	return 0;
 }
 
-static size_t wideToSystem( int, const WideChar *from, size_t length, char *to, size_t size, bool * )
+static size_t systemToWide( int charset, bool own, const char *from, size_t length, WideChar *to )
 {
+	const UINT ownPage = own ? codePageOf( charset ) : 0;
+	return MultiByteToWideChar( ownPage ? ownPage : codePage, 0, from, (int)length, to, (int)length );
+}
+
+static size_t wideToSystem( int charset, bool own, const WideChar *from, size_t length, char *to, size_t size, bool *lossy )
+{
+	const UINT ownPage = own ? codePageOf( charset ) : 0;
+	const UINT page = ownPage ? ownPage : codePage;
+	// GB18030 has every character, and Windows refuses these parameters for it
+	const bool detect = ownPage && ownPage != CODE_PAGE_GB18030;
+	const DWORD flags = detect ? WC_NO_BEST_FIT_CHARS : 0;
+	const char *replacement = detect ? "?" : NULL;
+	BOOL replaced = FALSE;
+
 	while ( length )
 	{
-		const size_t needed = WideCharToMultiByte( codePage, 0, from, (int)length, NULL, 0, NULL, NULL );
+		const size_t needed = WideCharToMultiByte( page, flags, from, (int)length, NULL, 0, replacement, detect ? &replaced : NULL );
 		if ( needed <= size )
-			return needed ? WideCharToMultiByte( codePage, 0, from, (int)length, to, (int)size, NULL, NULL ) : 0;
+		{
+			const size_t written = needed ? WideCharToMultiByte( page, flags, from, (int)length, to, (int)size, replacement, detect ? &replaced : NULL ) : 0;
+			if ( replaced && lossy )
+				*lossy = true;
+			return written;
+		}
 
 		// Leave out as many characters as cannot fit in any case, and look again
 		length -= ( needed - size + WideCodec::MAX_BYTES_PER_UNIT - 1 ) / WideCodec::MAX_BYTES_PER_UNIT;
@@ -248,7 +283,7 @@ static bool isUtf8( const char *name )
 	return !strcasecmp( name, "UTF-8" ) || !strcasecmp( name, "UTF8" );
 }
 
-static size_t systemToWide( int charset, const char *from, size_t length, WideChar *to )
+static size_t systemToWide( int charset, bool, const char *from, size_t length, WideChar *to )
 {
 	const char *name = iconvName( charset );
 	if ( isUtf8( name ) )
@@ -276,7 +311,7 @@ static size_t systemToWide( int charset, const char *from, size_t length, WideCh
 	return (WideChar*)out - to;
 }
 
-static size_t wideToSystem( int charset, const WideChar *from, size_t length, char *to, size_t size, bool *lossy )
+static size_t wideToSystem( int charset, bool, const WideChar *from, size_t length, char *to, size_t size, bool *lossy )
 {
 	const char *name = iconvName( charset );
 	if ( isUtf8( name ) )
@@ -367,7 +402,7 @@ size_t WideCodec::toWide( const char *from, size_t length, WideChar *to ) const
 
 	if ( charsetCode == CHARSET_UTF8 || charsetCode == CHARSET_UNICODE_FSS )
 		return ascii + utf8ToWide( (const unsigned char*)from, length, to, charsetCode == CHARSET_UNICODE_FSS );
-	return ascii + systemToWide( charsetCode, from, length, to );
+	return ascii + systemToWide( charsetCode, own, from, length, to );
 }
 
 size_t WideCodec::countCharacters( const char *text, size_t length ) const
@@ -442,7 +477,7 @@ size_t WideCodec::fromWide( const WideChar *from, size_t length, char *to, size_
 
 	if ( charsetCode == CHARSET_UTF8 || charsetCode == CHARSET_UNICODE_FSS )
 		return ascii + wideToUtf8( from, length, to, size, charsetCode == CHARSET_UNICODE_FSS, lossy );
-	return ascii + wideToSystem( charsetCode, from, length, to, size, lossy );
+	return ascii + wideToSystem( charsetCode, own, from, length, to, size, lossy );
 }
 
 }; // end namespace IscDbcLibrary

@@ -415,6 +415,7 @@ void OdbcConnection::resetConnectParameters()
 	autoQuotedIdentifier	= false;
 	enableCompatBind		= true;
 	enableWireCompression	= false;
+	columnCharset			= false;
 }
 
 OdbcConnection::~OdbcConnection()
@@ -897,6 +898,11 @@ SQLRETURN OdbcConnection::sqlDriverConnect(SQLHWND hWnd, const SQLCHAR * connect
 			enableWireCompression = *value == 'Y';
 
 			defOptions |= DEF_WIRECOMPRESSION;
+		}
+		else if ( IS_KEYWORD( SETUP_COLUMN_CHARSET ) )
+		{
+			columnCharset = *value == 'Y';
+			defOptions |= DEF_COLUMNCHARSET;
 		}
 		else if ( IS_KEYWORD( "ODBC" ) )
 			;
@@ -1999,6 +2005,7 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 			properties->putValue("SetCompatBind", setCompatBindStr);
 
 		properties->putValue("EnableWireCompression", enableWireCompression ? "Y" : "N");
+		properties->putValue("ColumnCharset", columnCharset ? "Y" : "N");
 
 		connection->openDatabase (databaseName, properties);
 		properties->release();
@@ -2015,7 +2022,7 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 		connection->setExtInitTransaction( optTpb );
 		connection->setUseAppOdbcVersion( env->useAppOdbcVersion );
 		charsetCode = connection->getConnectionCharsetCode();
-		codec = WideCodec( charsetCode );
+		codec = WideCodec( charsetCode, columnCharset );
 
 		if ( databaseAccess != DROP_DB )
 			connection->executeSettings( connSettings );
@@ -2132,6 +2139,12 @@ void OdbcConnection::expandConnectParameters()
 
 			if (*(const char*)options == 'Y')
 				enableWireCompression = true;
+		}
+
+		if ( !(defOptions & DEF_COLUMNCHARSET) )
+		{
+			options = readAttribute( SETUP_COLUMN_CHARSET );
+			columnCharset = *(const char*)options == 'Y';
 		}
 
 		if (databaseName.IsEmpty())
@@ -2258,6 +2271,12 @@ void OdbcConnection::expandConnectParameters()
 
 			if (*(const char*)options == 'Y')
 				enableWireCompression = true;
+		}
+
+		if ( !(defOptions & DEF_COLUMNCHARSET) )
+		{
+			options = readAttributeFileDSN( SETUP_COLUMN_CHARSET );
+			columnCharset = *(const char*)options == 'Y';
 		}
 
 		if (databaseName.IsEmpty())
@@ -2392,6 +2411,7 @@ void OdbcConnection::saveConnectParameters()
 	writeAttributeFileDSN (SETUP_SET_COMPAT_BIND, setCompatBindStr);
 	writeAttributeFileDSN (SETUP_CONN_SETTINGS, connSettings);
 	writeAttributeFileDSN (SETUP_ENABLE_WIRECOMPRESSION, enableWireCompression ? "Y" : "N");
+	writeAttributeFileDSN (SETUP_COLUMN_CHARSET, columnCharset ? "Y" : "N");
 
 	int size = (40 + (int)strlen( password )) * 2 + 1;
 	JString encoded;

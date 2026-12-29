@@ -81,6 +81,7 @@ sudo codesign --force --sign - lib/libfbclient.dylib plugins/*.dylib intl/*.dyli
 | **ENABLECOMPATBIND** | - | Let the server convert the types of Firebird 4 and later that ODBC doesn't have, see [below](#types-of-firebird-4) | `Y` or `N` | `Y` |
 | **SETCOMPATBIND** | - | How the server converts them. Used with `ENABLECOMPATBIND=Y` | Rules of `SET BIND` in braces | `{int128 to varchar;decfloat to legacy;time zone to legacy}` |
 | **CONNSETTINGS** | - | SQL statements to execute after connecting, see [below](#connsettings) | SQL in braces | (none) |
+| **COLUMNCHARSET** | - | Windows only: convert Unicode text by the character set of each column and blob, see [below](#columncharset) | `Y` or `N` | `N` |
 | **ENABLEWIRECOMPRESSION** | - | Enable wire protocol compression | `Y` or `N` | `N` |
 
 ### Data Sources
@@ -151,7 +152,7 @@ Sets the character encoding for the connection. Common values:
 
 In `odbc.ini` this setting is called `CharacterSet`; `CHARSET` is ignored there, see [Data Sources](#data-sources).
 
-Without `CHARSET`, the server passes text on as it is stored in each column. Programs that use the functions without `W` or `SQL_C_CHAR` get and send exactly these bytes. For `SQL_C_WCHAR`, the driver uses the character set of each `CHAR` or `VARCHAR` column and, on Linux and macOS, of each text blob, which the server reports. On Windows it only does so for columns with `UTF8` and `UNICODE_FSS`, and takes the code page of the system for the others and for blobs.
+Without `CHARSET`, the server passes text on as it is stored in each column. Programs that use the functions without `W` or `SQL_C_CHAR` get and send exactly these bytes. For `SQL_C_WCHAR`, the driver uses the character set of each `CHAR` or `VARCHAR` column and, on Linux and macOS, of each text blob, which the server reports. On Windows it only does so for columns with `UTF8` and `UNICODE_FSS`, and takes the code page of the system for the others and for blobs, unless [`COLUMNCHARSET=Y`](#columncharset) is set.
 
 On Linux and macOS, version 3.6.0 and earlier stored and read `SQL_C_WCHAR` text in a text blob as UTF-8, whatever the character set of the blob. Such text in a blob with another character set, such as `WIN1252`, is now read as `Ã©` instead of `é`. Repair these rows once, after a backup, and only the affected ones: `UPDATE t SET b = CAST(CAST(b AS VARCHAR(8191) CHARACTER SET OCTETS) AS VARCHAR(8191) CHARACTER SET UTF8)`. This gives an error for texts of more than 8191 bytes; a program has to convert those.
 
@@ -162,6 +163,22 @@ Things to check before you set `CHARSET=UTF8` for a program that used `NONE`:
 - Text takes up to 4 bytes per character. Size `SQL_C_CHAR` buffers by `SQL_DESC_OCTET_LENGTH`, plus one, not by the number of characters.
 
 `SQL_C_WCHAR` and the `...W` functions use UTF-16 on every platform and convert it to and from this character set. For columns and connections with `NONE`, that is the code page of the system on Windows, and elsewhere the character set of the locale, or UTF-8 if the program has set none. On Linux and macOS, and with `UTF8` also on Windows, text with characters that the character set doesn't have is refused with SQLSTATE `22018`.
+
+#### COLUMNCHARSET
+Only matters on Windows, and only for Unicode text: `SQL_C_WCHAR` and the `...W` functions, which .NET, Python, Excel and most newer programs use.
+
+- `N` - The code page of Windows is used for every character set except `UTF8` and `UNICODE_FSS`, and for all blobs if `CHARSET` isn't set (default)
+- `Y` - The character set of the column or blob is used, and that of the connection if `CHARSET` is set, as on Linux and macOS
+
+| Without `CHARSET`, code page 1252 | `N` | `Y` |
+|---|---|---|
+| `Ж` in a `WIN1251` column or blob | is read as `Æ` | `Ж` |
+| `é` in a `UTF8` blob | is read as `Ã©` | `é` |
+| Writing `Ж` to a `WIN1252` column | stores `?` | error `22018` |
+
+It is off by default because some databases hold text that doesn't match the declared character set, for example Russian text in a `WIN1252` column. On a Russian Windows that is read correctly with `N`, and becomes `Æ` with `Y`. So before you turn it on for an existing database, compare some texts beyond ASCII with both settings.
+
+For new programs `CHARSET=UTF8` is still the better choice. It makes this setting unnecessary, because the server converts the text. Columns and blobs with character set `NONE` always use the code page. In a data source the setting is called `ColumnCharset`. The setup dialog doesn't show it, but keeps it.
 
 #### DIALECT
 SQL dialect controls parsing behavior:

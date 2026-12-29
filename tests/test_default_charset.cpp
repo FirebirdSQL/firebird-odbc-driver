@@ -14,6 +14,13 @@ protected:
         if (!IsSkipped()) Reconnect("");
     }
 
+#ifdef _WIN32
+    // Windows only uses the character set of columns and blobs with this
+    const std::string OWN_CHARSET = "COLUMNCHARSET=Y;";
+#else
+    const std::string OWN_CHARSET = "";
+#endif
+
     // charset is what to add to the connection string without CHARSET
     void Reconnect(const std::string& charset) {
         if (hStmt) SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
@@ -86,10 +93,10 @@ TEST_F(DefaultCharsetTest, TextIsConverted) {
     ReallocStmt();
 }
 
-#ifndef _WIN32
 // Without CHARSET, the server still says which character set each column has, and wide
-// text is converted from and to that. On Windows, that is only done for UTF8.
+// text is converted from and to that
 TEST_F(DefaultCharsetTest, WideTextUsesTheCharacterSetOfTheColumn) {
+    Reconnect(OWN_CHARSET);
     TempTable table(this, "ODBC_TEST_CHARSET", "W VARCHAR(10) CHARACTER SET WIN1252, C VARCHAR(10) CHARACTER SET WIN1251, U VARCHAR(10) CHARACTER SET UTF8");
     ReallocStmt();
     SQLWCHAR latin[] = {0xe9, 0x20ac}, cyrillic[] = {0x416, 0x44f};
@@ -112,6 +119,68 @@ TEST_F(DefaultCharsetTest, WideTextUsesTheCharacterSetOfTheColumn) {
         EXPECT_TRUE(std::equal(texts[i - 1], texts[i - 1] + 2, text)) << i;
     }
     ReallocStmt();
+    // A character that isn't in the character set of the column
+    ind = sizeof(SQLWCHAR);
+    ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR, 10, 0, cyrillic, sizeof(cyrillic), &ind), SQL_SUCCESS);
+    EXPECT_EQ(SQLExecDirect(hStmt, (SQLCHAR*)"UPDATE ODBC_TEST_CHARSET SET W = ?", SQL_NTS), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "22018");
+    ReallocStmt();
+}
+
+// The setting is off on Windows if nothing is said, and always on elsewhere
+TEST_F(DefaultCharsetTest, ColumnCharset) {
+    const auto read = [&](const char* sql) {
+        ReallocStmt();
+        ExecDirect(sql);
+        EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+        SQLWCHAR text[11] = {};
+        SQLLEN ind = 0;
+        EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_WCHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+        const std::vector<unsigned> units(text, text + ind / sizeof(SQLWCHAR));
+        ReallocStmt();
+        return units;
+    };
+    typedef std::vector<unsigned> Units;
+    const char* column = "SELECT CAST(_WIN1251 x'C6' AS VARCHAR(5) CHARACTER SET WIN1251) FROM RDB$DATABASE";
+    const char* blob = "SELECT CAST(_WIN1251 x'C6' AS BLOB SUB_TYPE TEXT CHARACTER SET WIN1251) FROM RDB$DATABASE";
+    const char* utf8Blob = "SELECT CAST(_UTF8 x'C3A9' AS BLOB SUB_TYPE TEXT CHARACTER SET UTF8) FROM RDB$DATABASE";
+#ifdef _WIN32
+    const bool always = false;
+    if (GetACP() != 1252) GTEST_SKIP() << "the code page is " << GetACP();
+#else
+    const bool always = true;
+#endif
+    // The same handle: a setting of the last connection string must be gone
+    for (const char* setting : {"", "COLUMNCHARSET=Y;", "", "ColumnCharset=N;", "CHARSET=NONE;columncharset=Y;"}) {
+        SCOPED_TRACE(setting);
+        Reconnect(setting);
+        const bool own = always || strstr(setting, "=Y");
+        EXPECT_EQ(read(column), own ? Units{0x416} : Units{0xc6});
+        EXPECT_EQ(read(blob), own ? Units{0x416} : Units{0xc6});
+        EXPECT_EQ(read(utf8Blob), own ? Units{0xe9} : (Units{0xc3, 0xa9}));
+    }
+    // It is also for a character set of the connection that differs from the code page,
+    // and nothing changes with UTF8
+    for (const char* setting : {"CHARSET=WIN1251;", "CHARSET=WIN1251;COLUMNCHARSET=Y;", "CHARSET=UTF8;", "CHARSET=UTF8;COLUMNCHARSET=Y;"}) {
+        SCOPED_TRACE(setting);
+        Reconnect(setting);
+        const bool own = always || strstr(setting, "=Y") || strstr(setting, "UTF8");
+        EXPECT_EQ(read(column), own ? Units{0x416} : Units{0xc6});
+        EXPECT_EQ(read(blob), own ? Units{0x416} : Units{0xc6});
+    }
+    // And for the text of statements
+    Reconnect("CHARSET=WIN1251;" + OWN_CHARSET);
+    std::vector<SQLWCHAR> sql;
+    for (const char c : std::string("SELECT CAST('@' AS VARCHAR(5) CHARACTER SET UTF8) FROM RDB$DATABASE")) sql.push_back(c == '@' ? 0x416 : (SQLWCHAR)c);
+    ReallocStmt();
+    ASSERT_EQ(SQLExecDirectW(hStmt, sql.data(), (SQLINTEGER)sql.size()), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    SQLWCHAR text[11] = {};
+    SQLLEN ind = 0;
+    EXPECT_EQ(SQLGetData(hStmt, 1, SQL_C_WCHAR, text, sizeof(text), &ind), SQL_SUCCESS);
+    EXPECT_EQ(ind, (SQLLEN)sizeof(SQLWCHAR));
+    EXPECT_EQ(text[0], 0x416);
+    ReallocStmt();
 }
 
 // Text blobs work the same way: the server reports their character set too
@@ -119,6 +188,11 @@ class WideBlobTest : public DefaultCharsetTest {
 protected:
     using Wide = std::vector<SQLWCHAR>;
     enum Way { AT_ONCE, IN_PIECES, BOUND };
+
+    void SetUp() override {
+        DefaultCharsetTest::SetUp();
+        if (!IsSkipped()) Reconnect(OWN_CHARSET);
+    }
 
     void Create(const std::string& charset) {
         ReallocStmt();
@@ -177,13 +251,18 @@ protected:
         {"SJIS_0208", {0x65e5, 'a', 0x672c}, "\x93\xFA" "a\x96\x7B"},
         {"BIG_5", {0x4e2d, 0x6587}, "\xA4\xA4\xA4\xE5"},
         {"UTF8", {0xe9, 0xd83d, 0xde00}, "\xC3\xA9\xF0\x9F\x98\x80"},
-        // The bytes of whoever wrote them, taken as UTF-8 in a program without a locale
-        {"NONE", {0xe9, 0x20ac}, "\xC3\xA9\xE2\x82\xAC"},
+        // The bytes of whoever wrote them, taken as text of the system
+#ifdef _WIN32
+        {"NONE", {0xe9, 0x20ac}, GetACP() == 1252 ? "\xE9\x80" : NULL},
+#else
+        {"NONE", {0xe9, 0x20ac}, "\xC3\xA9\xE2\x82\xAC"},     // UTF-8 in a program without a locale
+#endif
     };
 };
 
 TEST_F(WideBlobTest, UsesTheCharacterSetOfTheBlob) {
     for (const auto& c : cases) {
+        if (!c.bytes) continue;
         SCOPED_TRACE(c.charset);
         Create(c.charset);
         for (const Way way : {AT_ONCE, IN_PIECES}) {
@@ -209,7 +288,7 @@ TEST_F(WideBlobTest, WithCharset) {
         ASSERT_EQ(Insert(c.text, AT_ONCE), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
         Commit();
         for (const char* charset : {"CHARSET=UTF8;", ""}) {
-            Reconnect(charset);
+            Reconnect(charset + OWN_CHARSET);
             EXPECT_EQ(Read(AT_ONCE), c.text) << charset;
         }
         EXPECT_EQ(Query("SELECT B FROM ODBC_TEST_WIDE_BLOB"), c.bytes);
@@ -244,7 +323,6 @@ TEST_F(WideBlobTest, CharactersThatDoNotExistAreRefused) {
         EXPECT_EQ(Query("SELECT COUNT(*) FROM ODBC_TEST_WIDE_BLOB"), "0") << way;
     }
 }
-#endif
 
 // What changes when a program that used NONE, the default, sets CHARSET=UTF8. These are
 // the reasons why UTF8 is not the default.

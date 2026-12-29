@@ -82,6 +82,7 @@ public:
 	bool		quotedIdentifier;
 	bool		sensitiveIdentifier;
 	bool		autoQuotedIdentifier;
+	bool		columnCharset;	// see WideCodec.h
 	int			databaseAccess;
 	int			transactionIsolation;
 	int			useCount;
