@@ -176,11 +176,14 @@ TEST(WideCodecTest, OtherCharacterSets) {
         {"GB18030", "\x95\x32\x82\x36", {0xd840, 0xdc00}},
         {"KSC_5601", "\xB0\xA1", {0xac00}},
         {"GBK", "\xD6\xD0", {0x4e2d}},
+        {"CP943C", "\x82\xA0", {0x3042}},
         {"TIS620", "\xE0", {0xe40}},
         {"WIN1253", "\xE0", {0x3b0}},
         {"WIN1254", "\xF0", {0x11f}},
+        {"WIN1255", "\xE0", {0x5d0}},
         {"WIN1256", "\xC7", {0x627}},
         {"WIN1257", "\xE0", {0x105}},
+        {"WIN1258", "\xF0", {0x111}},
         {"DOS437", "\xE0", {0x3b1}},
         {"DOS737", "\xE0", {0x3c9}},
         {"DOS775", "\xE0", {0xd3}},
@@ -212,6 +215,25 @@ TEST(WideCodecTest, OtherCharacterSets) {
         EXPECT_EQ(FromWide(charset, c.units, &lossy), c.bytes) << c.name;
         EXPECT_FALSE(lossy) << c.name;
     }
+}
+
+// In these, a letter and an accent after it can be one character
+TEST(WideCodecTest, LettersBeforeAccents) {
+    const struct { const char* name; const char* bytes; Units units; } cases[] = {
+        {"WIN1255", "\xE0", {0x5d0}},
+        {"WIN1255", "\xE0\xE1", {0x5d0, 0x5d1}},
+        {"WIN1255", "\xE0 \xE1", {0x5d0, ' ', 0x5d1}},
+        {"WIN1258", "\xF0" "a", {0x111, 'a'}},
+        {"WIN1258", "\xE9", {0xe9}},
+        {"WIN1258", "\xF0\xFA", {0x111, 0xfa}},
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(ToWide(findCharsetsCode(c.name), c.bytes), c.units) << c.name;
+        EXPECT_EQ(WideCodec(findCharsetsCode(c.name), OWN_CHARSET).countCharacters(c.bytes, strlen(c.bytes)), c.units.size()) << c.name;
+    }
+    // Nothing is left for the next text
+    EXPECT_EQ(ToWide(findCharsetsCode("WIN1255"), "\xE0"), Units{0x5d0});
+    EXPECT_EQ(ToWide(findCharsetsCode("WIN1255"), "\xE1"), Units{0x5d1});
 }
 
 #ifdef _WIN32

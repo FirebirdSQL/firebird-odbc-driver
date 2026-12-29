@@ -196,7 +196,12 @@ static const char * iconvName( int charset )
 		{ 49, "CP869" }, { 51, "CP1250" }, { 52, "CP1251" }, { 53, "CP1252" }, { 54, "CP1253" },
 		{ 55, "CP1254" }, { 56, "BIG5" }, { 57, "EUC-CN" }, { 58, "CP1255" }, { 59, "CP1256" },
 		{ 60, "CP1257" }, { 63, "KOI8-R" }, { 64, "KOI8-U" }, { 65, "CP1258" }, { 66, "TIS-620" },
-		{ 67, "GBK" }, { 68, "CP943" }, { 69, "GB18030" }
+		{ 67, "GBK" }, { 69, "GB18030" },
+#ifdef __GLIBC__
+		{ 68, "IBM943" }
+#else
+		{ 68, "CP932" }		// nearly the same, and known everywhere
+#endif
 	};
 
 	for ( size_t i = 0; i < sizeof( names ) / sizeof( *names ); ++i )
@@ -276,6 +281,8 @@ public:
 		return iconv( converter, in, left, out, room );
 	}
 	void reset() const { iconv( converter, NULL, NULL, NULL, NULL ); }
+	// Writes a character that was held back because an accent could follow, as in WIN1255 and WIN1258
+	void flush( char **out, size_t *room ) const { iconv( converter, NULL, NULL, out, room ); }
 };
 
 static bool isUtf8( const char *name )
@@ -301,6 +308,10 @@ static size_t systemToWide( int charset, bool, const char *from, size_t length, 
 			break;
 
 		// Not valid here. Without a converter only ASCII is known.
+		if ( converter.isOpen() )
+			converter.flush( &out, &room );
+		if ( room < sizeof( WideChar ) )
+			break;
 		*(WideChar*)out = *in & 0x80 ? REPLACEMENT : (WideChar)*in;
 		out += sizeof( WideChar );
 		room -= sizeof( WideChar );
@@ -308,6 +319,8 @@ static size_t systemToWide( int charset, bool, const char *from, size_t length, 
 		--left;
 	}
 
+	if ( converter.isOpen() )
+		converter.flush( &out, &room );
 	return (WideChar*)out - to;
 }
 
