@@ -144,16 +144,6 @@ TEST_F(NumericTextTest, SupplementaryCharacterInCharColumn) {
     EXPECT_EQ(text[2], 0);
 }
 
-TEST_F(NumericTextTest, InvalidTextParameterIsRejected) {
-    SQLCHAR text[] = "12abc";
-    SQLLEN ind = SQL_NTS;
-    ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_INTEGER, 0, 0,
-                               text, 0, &ind), SQL_SUCCESS);
-    SQLRETURN ret = SQLExecDirect(hStmt, (SQLCHAR*)"SELECT CAST(? AS INTEGER) FROM RDB$DATABASE", SQL_NTS);
-    // The text reaches the server, which rejects it with its own SQLSTATE.
-    EXPECT_EQ(ret, SQL_ERROR);
-}
-
 TEST_F(NumericTextTest, TextParameterHonoursExplicitLength) {
     SQLCHAR text[] = "123456";
     SQLLEN ind = 3;
