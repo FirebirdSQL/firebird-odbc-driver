@@ -33,6 +33,49 @@ inline std::string GetConnectionString() {
         }                                                                \
     } while (0)
 
+inline std::string ConnectionValue(const std::string& key) {
+    auto upper = [](std::string s) {
+        for (char& c : s)
+            c = (char)toupper((unsigned char)c);
+        return s;
+    };
+    const std::string all = ";" + GetConnectionString() + ";";
+    const size_t at = upper(all).find(";" + key + "=");
+    if (at == std::string::npos)
+        return "";
+    const size_t begin = at + key.size() + 2;
+    return all.substr(begin, all.find(';', begin) - begin);
+}
+
+// Finds the driver DLL next to the test executable.
+inline std::string FindDriverLibrary() {
+    if (const char* dll = std::getenv("FIREBIRD_ODBC_TEST_DLL"))
+        return dll;
+#ifdef _WIN32
+    char exePath[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    std::string dir(exePath);
+    dir.erase(dir.find_last_of("\\/") + 1);
+    std::string config = dir.substr(0, dir.size() - 1);
+    config = config.substr(config.find_last_of("\\/") + 1);
+    for (const std::string& candidate : {
+             dir + "FirebirdODBC.dll",
+             dir + "..\\FirebirdODBC.dll",
+             dir + "..\\..\\" + config + "\\FirebirdODBC.dll" }) {
+        if (GetFileAttributesA(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return candidate;
+    }
+#else
+    for (const char* candidate : {
+             "./libOdbcFb.so", "../libOdbcFb.so", "../../libOdbcFb.so",
+             "./OdbcFb.so", "../OdbcFb.so" }) {
+        FILE* f = fopen(candidate, "r");
+        if (f) { fclose(f); return candidate; }
+    }
+#endif
+    return std::string();
+}
+
 // Get ODBC error message from a handle
 inline std::string GetOdbcError(SQLSMALLINT handleType, SQLHANDLE handle) {
     SQLCHAR sqlState[6] = {};
