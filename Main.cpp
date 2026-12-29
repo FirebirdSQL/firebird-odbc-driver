@@ -1298,9 +1298,13 @@ SQLRETURN SQL_API SQLColAttribute( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 SQLRETURN SQL_API SQLCopyDesc( SQLHDESC sourceDescHandle, SQLHDESC targetDescHandle )
 {
 	TRACE ("SQLCopyDesc");
-	GUARD_HDESC( sourceDescHandle );
-
+	CHECK_HANDLE( sourceDescHandle );
 	CHECK_HANDLE( targetDescHandle );
+	// Before the lock, which takes the handle for a descriptor
+	if ( ((OdbcObject*)sourceDescHandle)->getType() != odbcTypeDescriptor
+		|| ((OdbcObject*)targetDescHandle)->getType() != odbcTypeDescriptor )
+		return SQL_INVALID_HANDLE;
+	GUARD_HDESC( sourceDescHandle );
 
 	return reportErrors( targetDescHandle, [&]
 	{

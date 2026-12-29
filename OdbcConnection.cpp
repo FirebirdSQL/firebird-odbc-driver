@@ -1349,6 +1349,9 @@ SQLRETURN OdbcConnection::sqlGetFunctions(SQLUSMALLINT functionId, SQLUSMALLINT 
 {
 	clearErrors();
 
+	if ( !supportedPtr )
+		return sqlReturn (SQL_ERROR, "HY009", "Invalid use of null pointer");
+
 	switch (functionId)
 	{
 	case SQL_API_ODBC3_ALL_FUNCTIONS:

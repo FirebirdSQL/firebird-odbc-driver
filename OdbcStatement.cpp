@@ -1126,6 +1126,7 @@ SQLRETURN OdbcStatement::sqlBindCol(int column, int targetType, SQLPOINTER targe
 		record->dataPtr = targetValuePtr;
 		record->indicatorPtr = indPtr;
 		record->length = bufferLength;
+		record->octetLength = bufferLength;
 		record->scale = 0;
 		record->isDefined = true;
 		record->isPrepared = false;
@@ -4637,6 +4638,10 @@ SQLRETURN OdbcStatement::sqlParamData(SQLPOINTER *ptr)
 
 	clearErrors();
 
+	SQLPOINTER unused;
+	if ( !ptr )
+		ptr = &unused;
+
 	if ( outputStreamed )
 	{
 		if ( ++currentStream < (int)streamedParams.size() )
@@ -5217,6 +5222,9 @@ SQLRETURN OdbcStatement::sqlSetStmtAttr(int attribute, SQLPOINTER ptr, int lengt
 SQLRETURN OdbcStatement::sqlRowCount(SQLLEN *rowCount)
 {
 	clearErrors();
+
+	if ( !rowCount )
+		return sqlReturn (SQL_ERROR, "HY009", "Invalid use of null pointer");
 
 	try
 	{
