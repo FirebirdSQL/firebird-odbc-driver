@@ -211,7 +211,17 @@ void IscStatementMetaData::getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar 
 
 WideCodec IscStatementMetaData::getCodec( int index )
 {
-	int charsetCode = isBlobOrArray( index ) ? statement->connection->getConnectionCharsetCode() : sqlda->getSubType( index ) & 0xff;
+	const int type = isBlobOrArray( index );
+	if ( !type )
+		return WideCodec( sqlda->getSubType( index ) & 0xff );
+
+	const int charsetCode = statement->connection->getConnectionCharsetCode();
+#ifndef _WINDOWS
+	// Without a character set of the connection, the server sends and takes the text of a
+	// blob as it is stored. On Windows it is always taken as text of the system (#451).
+	if ( !charsetCode && type == SQL_BLOB )
+		return WideCodec( sqlda->getTextBlobCharset( index ) );
+#endif
 	return WideCodec( charsetCode );
 }
 

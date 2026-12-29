@@ -151,7 +151,9 @@ Sets the character encoding for the connection. Common values:
 
 In `odbc.ini` this setting is called `CharacterSet`; `CHARSET` is ignored there, see [Data Sources](#data-sources).
 
-Without `CHARSET`, the server passes text on as it is stored in each column. Programs that use the functions without `W` or `SQL_C_CHAR` get and send exactly these bytes. For `SQL_C_WCHAR`, the driver uses the character set of each `CHAR` or `VARCHAR` column, which the server reports. On Windows it only does so for `UTF8` and `UNICODE_FSS`, and takes the code page of the system for the others.
+Without `CHARSET`, the server passes text on as it is stored in each column. Programs that use the functions without `W` or `SQL_C_CHAR` get and send exactly these bytes. For `SQL_C_WCHAR`, the driver uses the character set of each `CHAR` or `VARCHAR` column and, on Linux and macOS, of each text blob, which the server reports. On Windows it only does so for columns with `UTF8` and `UNICODE_FSS`, and takes the code page of the system for the others and for blobs.
+
+On Linux and macOS, version 3.6.0 and earlier stored and read `SQL_C_WCHAR` text in a text blob as UTF-8, whatever the character set of the blob. Such text in a blob with another character set, such as `WIN1252`, is now read as `Ã©` instead of `é`. Repair these rows once, after a backup, and only the affected ones: `UPDATE t SET b = CAST(CAST(b AS VARCHAR(8191) CHARACTER SET OCTETS) AS VARCHAR(8191) CHARACTER SET UTF8)`. This gives an error for texts of more than 8191 bytes; a program has to convert those.
 
 Things to check before you set `CHARSET=UTF8` for a program that used `NONE`:
 - A program that stored UTF-8 with `NONE` in a column with another character set, such as `WIN1252`, stored it wrongly without noticing. It now reads `Ã©` instead of `é`. Repair such rows once, after a backup, and only the affected ones: `UPDATE t SET c = CAST(CAST(c AS VARCHAR(10) CHARACTER SET OCTETS) AS VARCHAR(10) CHARACTER SET UTF8)`, with the length of the column. Until then, keep `NONE`.

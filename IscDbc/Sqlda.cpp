@@ -899,6 +899,12 @@ short Sqlda::getSubType(int index)
 	return describedSqlProperties( index )->sqlsubtype;
 }
 
+int Sqlda::getTextBlobCharset(int index)
+{
+	const SqlProperties *var = describedSqlProperties( index );
+	return var->sqltype == SQL_BLOB && var->sqlsubtype == 1 ? var->sqlcharset & 0xff : 0;
+}
+
 int Sqlda::getSqlType(const SqlProperties *var, const CAttrArray *array, int &realSqlType)
 {
 	switch (var->sqltype)
