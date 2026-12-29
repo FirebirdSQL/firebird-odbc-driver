@@ -256,6 +256,7 @@ public:
 	int					rowsInRowset;		// how many rows the last fetch has returned
 	int					rowInRowset;		// where SQLSetPos has put the cursor, from 1; 0 is nowhere
 	int					forwardRow;			// the same for a forward-only cursor; 0 is the row that was fetched last
+	bool				rowChosen;			// SQLSetPos has chosen a row of the block
 	std::vector<char>	keptRows;			// the rowset of a forward-only cursor, if SQLGetData can need it
 	bool				closeCursorAtEnd;	// the last row has blobs to read, so the next fetch closes the cursor
 	SQLLEN				indicatorRowNumber;
