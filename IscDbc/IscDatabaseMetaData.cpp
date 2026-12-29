@@ -97,16 +97,6 @@ IscDatabaseMetaData::~IscDatabaseMetaData()
 {
 }
 
-void IscDatabaseMetaData::LockThread()
-{
-	connection->attachment->mutex.lock();
-}
-
-void IscDatabaseMetaData::UnLockThread()
-{
-	connection->attachment->mutex.release();
-}
-
 short IscDatabaseMetaData::getSqlStrPageSizeBd(const void * info_buffer, int bufferLength,short *lengthPtr)
 {
 	return getPageDatabase(connection, info_buffer,bufferLength,lengthPtr);

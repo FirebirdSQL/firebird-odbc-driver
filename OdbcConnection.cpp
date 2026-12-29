@@ -420,12 +420,57 @@ void OdbcConnection::resetConnectParameters()
 OdbcConnection::~OdbcConnection()
 {
 	asyncCall.stop();
-	releaseObjects();	
+	try
+	{
+		releaseObjects();
+	}
+	catch (...)		// nobody is left to be told
+	{
+	}
+	freeClosedObjects();
+
+	// Unlink from the environment's connection list. The caller of the
+	// destructor (SQLFreeConnect / SQLFreeHandle(DBC)) holds the environment
+	// lock, which protects env->connections. SQLDisconnect calls
+	// releaseObjects() too but must NOT unlink: the handle stays alive and can
+	// be reconnected, so it is only removed from the list here, when freed.
+	if ( env )
+		env->connectionClosed (this);
+}
+
+void OdbcConnection::freeClosedObjects()
+{
+	while ( closedStatements )
+	{
+		OdbcStatement* statement = closedStatements;
+		closedStatements = (OdbcStatement*)statement->next;
+		delete statement;
+	}
+
+	while ( closedDescriptors )
+	{
+		OdbcDesc* descriptor = closedDescriptors;
+		closedDescriptors = (OdbcDesc*)descriptor->next;
+		delete descriptor;
+	}
 }
 
 void OdbcConnection::releaseObjects()
 {
-	// SQLDisconnect and the destructor both come here
+	// When this connection joined the shared transaction, hold the common
+	// EnvShare lock across statement teardown and close() so a concurrent
+	// SQLEndTran or statement on another member cannot observe this connection
+	// mid-teardown (EnvShare::hasActiveCursor iterates every member's
+	// statements). SQLDisconnect already holds it (recursive); SQLFreeConnect
+	// releases the connection lock before delete and needs it here.
+	EnvironmentShare* share = NULL;
+	if ( connection && connection->isSharedTransaction() )
+	{
+		share = connection->getEnvironmentShare();
+		if ( share )
+			share->lockShare();
+	}
+
 	if ( userEvents )
 		userEvents->release();
 	userEvents = NULL;
@@ -434,25 +479,32 @@ void OdbcConnection::releaseObjects()
 		delete userEventsInterfase;
 	userEventsInterfase = NULL;
 
+	freeClosedObjects();
+
 	while ( statements )
 	{
 		OdbcStatement* statement = statements;
 		statements = (OdbcStatement*)statement->next;
-		delete statement;
+		statement->close();
+		statement->next = closedStatements;
+		closedStatements = statement;
 	}
-	
+
 	while ( descriptors )
 	{
 		OdbcDesc* descriptor = descriptors;
 		descriptors = (OdbcDesc*)descriptor->next;
-		delete descriptor;
+		descriptor->removeRecords();
+		descriptor->closed = true;
+		descriptor->next = closedDescriptors;
+		closedDescriptors = descriptor;
 	}
 
 	if ( connection )
 		connection->close();
 
-	if ( env )
-		env->connectionClosed (this);
+	if ( share )
+		share->unlockShare();
 }
 
 // SQLCancelHandle was called. Firebird can't stop an attempt to connect, so the connection is
@@ -1415,8 +1467,10 @@ SQLRETURN OdbcConnection::sqlDisconnect()
 		}
 	};
 
+	// Commit the autocommit transaction, but retain it while a cursor is open: ending it
+	// under the cursor makes closing it fail on Firebird 3. releaseObjects closes the cursor.
 	if ( !lost )
-		attempt( [&] { connection->commit(); } );
+		attempt( [&] { connection->commitAuto(); } );
 	attempt( [&] { releaseObjects(); } );
 	connection = NULL;
 	connected = false;
@@ -1883,12 +1937,12 @@ DatabaseMetaData* OdbcConnection::getMetaData()
 
 void OdbcConnection::Lock()
 {
-	connection->getMetaData()->LockThread();
+	mutex.lock();
 }
 
 void OdbcConnection::UnLock()
 {
-	connection->getMetaData()->UnLockThread();
+	mutex.release();
 }
 
 SQLRETURN OdbcConnection::sqlConnect(const SQLCHAR *dataSetName, int dsnLength, SQLCHAR *uid, int uidLength, SQLCHAR * passwd, int passwdLength)
@@ -1927,7 +1981,10 @@ SQLRETURN OdbcConnection::connect(const char *sharedLibrary, const char * databa
 
 	// Shared rollback for both catch handlers below. `connection` may be
 	// NULL if createConnection() itself threw before assignment, so it has
-	// to be checked before close().
+	// to be checked before close(). env->envShare always points to the global
+	// environmentShare and is cleaned up by connectionClosed() when the last
+	// connection is freed, so it is intentionally left untouched here: another
+	// connection on the same environment may still be using it.
 	auto rollbackPartialConnect = [&]() {
 		if ( properties )
 			properties->release();

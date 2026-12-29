@@ -226,8 +226,6 @@ public:
 	virtual bool insertsAreDetected(int type);
 	virtual bool supportsBatchUpdates();
 
-	void LockThread();
-	void UnLockThread();
 	virtual int objectVersion();
 
 public:
