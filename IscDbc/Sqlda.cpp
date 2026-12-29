@@ -507,12 +507,8 @@ void Sqlda::mapSqlAttributes( IscStatement *stmt )
 	if( !sqlvar.empty() && sqlvar.size() != columnsCount )
 		throw SQLEXCEPTION(RUNTIME_ERROR, "Sqlda::mapSqlAttributes(): incorrect columnsCount");
 
-	if (sqlvar.empty()) {
-		sqlvar.resize(columnsCount);
-	}
-	else {
-		std::fill(sqlvar.begin(), sqlvar.end(), CAttrSqlVar{});
-	}
+	sqlvar.clear();		// frees the array attributes of the previous statement
+	sqlvar.resize(columnsCount);
 
 	ThrowStatusWrapper status( connection->GDS->_status );
 	try
