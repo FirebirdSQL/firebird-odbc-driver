@@ -113,6 +113,137 @@ TEST_F(DefaultCharsetTest, WideTextUsesTheCharacterSetOfTheColumn) {
     }
     ReallocStmt();
 }
+
+// Text blobs work the same way: the server reports their character set too
+class WideBlobTest : public DefaultCharsetTest {
+protected:
+    using Wide = std::vector<SQLWCHAR>;
+    enum Way { AT_ONCE, IN_PIECES, BOUND };
+
+    void Create(const std::string& charset) {
+        ReallocStmt();
+        table.reset();
+        table.reset(new TempTable(this, "ODBC_TEST_WIDE_BLOB", ("ID INTEGER, B BLOB SUB_TYPE TEXT CHARACTER SET " + charset).c_str()));
+        ReallocStmt();
+    }
+    void TearDown() override {
+        if (table) ReallocStmt();
+        table.reset();
+        DefaultCharsetTest::TearDown();
+    }
+
+    SQLRETURN Insert(Wide text, Way way) {
+        ReallocStmt();
+        SQLLEN ind = way == IN_PIECES ? SQL_DATA_AT_EXEC : (SQLLEN)(text.size() * sizeof(SQLWCHAR));
+        EXPECT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WLONGVARCHAR, text.size(), 0, text.data(), 0, &ind), SQL_SUCCESS);
+        SQLRETURN rc = SQLExecDirect(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_WIDE_BLOB (B) VALUES (?)", SQL_NTS);
+        if (way == IN_PIECES) {
+            SQLPOINTER token = nullptr;
+            EXPECT_EQ(rc, SQL_NEED_DATA);
+            EXPECT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+            for (size_t i = 0; i < text.size(); i += 3) {
+                rc = SQLPutData(hStmt, &text[i], (SQLLEN)(std::min<size_t>(3, text.size() - i) * sizeof(SQLWCHAR)));
+                if (rc != SQL_SUCCESS) return rc;
+            }
+            rc = SQLParamData(hStmt, &token);
+        }
+        return rc;
+    }
+
+    Wide Read(Way way, SQLULEN cursor = SQL_CURSOR_FORWARD_ONLY) {
+        ReallocStmt();
+        EXPECT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)cursor, 0), SQL_SUCCESS);
+        ExecDirect("SELECT B FROM ODBC_TEST_WIDE_BLOB");
+        Wide all, piece(way == IN_PIECES ? 8 : 50000);
+        const SQLLEN size = (SQLLEN)(piece.size() * sizeof(SQLWCHAR));
+        SQLLEN ind = 0;
+        if (way == BOUND) EXPECT_EQ(SQLBindCol(hStmt, 1, SQL_C_WCHAR, piece.data(), size, &ind), SQL_SUCCESS);
+        EXPECT_EQ(SQLFetch(hStmt), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        if (way == BOUND) return Wide(piece.begin(), piece.begin() + ind / sizeof(SQLWCHAR));
+        for (SQLRETURN rc = SQL_SUCCESS_WITH_INFO; rc == SQL_SUCCESS_WITH_INFO;) {
+            rc = SQLGetData(hStmt, 1, SQL_C_WCHAR, piece.data(), size, &ind);
+            if (!SQL_SUCCEEDED(rc)) { ADD_FAILURE() << GetOdbcError(SQL_HANDLE_STMT, hStmt); break; }
+            const size_t units = rc == SQL_SUCCESS ? ind / sizeof(SQLWCHAR) : piece.size() - 1;
+            all.insert(all.end(), piece.begin(), piece.begin() + units);
+        }
+        return all;
+    }
+
+    std::unique_ptr<TempTable> table;
+    struct { const char* charset; Wide text; const char* bytes; } const cases[7] = {
+        {"WIN1252", {0xe9, 0x20ac}, "\xE9\x80"},
+        {"WIN1251", {0x416, 0x44f}, "\xC6\xFF"},
+        {"ISO8859_1", {0xe9, 'x'}, "\xE9x"},
+        {"SJIS_0208", {0x65e5, 'a', 0x672c}, "\x93\xFA" "a\x96\x7B"},
+        {"BIG_5", {0x4e2d, 0x6587}, "\xA4\xA4\xA4\xE5"},
+        {"UTF8", {0xe9, 0xd83d, 0xde00}, "\xC3\xA9\xF0\x9F\x98\x80"},
+        // The bytes of whoever wrote them, taken as UTF-8 in a program without a locale
+        {"NONE", {0xe9, 0x20ac}, "\xC3\xA9\xE2\x82\xAC"},
+    };
+};
+
+TEST_F(WideBlobTest, UsesTheCharacterSetOfTheBlob) {
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.charset);
+        Create(c.charset);
+        for (const Way way : {AT_ONCE, IN_PIECES}) {
+            ASSERT_EQ(Insert(c.text, way), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+            Commit();
+            EXPECT_EQ(Query("SELECT B FROM ODBC_TEST_WIDE_BLOB"), c.bytes) << way;
+            for (const Way reading : {AT_ONCE, IN_PIECES, BOUND})
+                for (const SQLULEN cursor : {SQL_CURSOR_FORWARD_ONLY, SQL_CURSOR_STATIC}) EXPECT_EQ(Read(reading, cursor), c.text) << way << reading << cursor;
+            ReallocStmt();
+            ExecDirect("DELETE FROM ODBC_TEST_WIDE_BLOB");
+            Commit();
+        }
+    }
+}
+
+// The server converts what it sends then, whatever the character set of the blob is
+TEST_F(WideBlobTest, WithCharset) {
+    for (const auto& c : cases) {
+        if (!strcmp(c.charset, "NONE")) continue;
+        SCOPED_TRACE(c.charset);
+        Reconnect("CHARSET=UTF8;");
+        Create(c.charset);
+        ASSERT_EQ(Insert(c.text, AT_ONCE), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        Commit();
+        for (const char* charset : {"CHARSET=UTF8;", ""}) {
+            Reconnect(charset);
+            EXPECT_EQ(Read(AT_ONCE), c.text) << charset;
+        }
+        EXPECT_EQ(Query("SELECT B FROM ODBC_TEST_WIDE_BLOB"), c.bytes);
+        ReallocStmt();
+    }
+    table.reset();
+}
+
+// More than a segment, so that characters of two bytes lie across the borders
+TEST_F(WideBlobTest, LongText) {
+    Create("SJIS_0208");
+    Wide text(40001, 0x65e5);
+    text[0] = 'a';
+    for (const Way way : {AT_ONCE, IN_PIECES}) {
+        ASSERT_EQ(Insert(text, way), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        Commit();
+        EXPECT_EQ(Query("SELECT OCTET_LENGTH(B) FROM ODBC_TEST_WIDE_BLOB"), "80001");
+        EXPECT_TRUE(Read(AT_ONCE) == text) << way;
+        EXPECT_TRUE(Read(BOUND, SQL_CURSOR_STATIC) == text) << way;
+        ReallocStmt();
+        ExecDirect("DELETE FROM ODBC_TEST_WIDE_BLOB");
+        Commit();
+    }
+}
+
+// Before, they were stored as UTF-8 in a blob that says it is WIN1252
+TEST_F(WideBlobTest, CharactersThatDoNotExistAreRefused) {
+    Create("WIN1252");
+    for (const Way way : {AT_ONCE, IN_PIECES}) {
+        EXPECT_EQ(Insert({'a', 0x416}, way), SQL_ERROR) << way;
+        EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, hStmt), "22018") << way;
+        EXPECT_EQ(Query("SELECT COUNT(*) FROM ODBC_TEST_WIDE_BLOB"), "0") << way;
+    }
+}
 #endif
 
 // What changes when a program that used NONE, the default, sets CHARSET=UTF8. These are

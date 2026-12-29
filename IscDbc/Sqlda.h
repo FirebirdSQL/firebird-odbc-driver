@@ -189,6 +189,7 @@ public:
 	int getColumnDisplaySize(int index);
 	int getOctetLength(int index);
 	short getSubType(int index);
+	int getTextBlobCharset(int index);
 	int getColumnType(int index, int& realSqlType);
 	const char* getColumnTypeName(int index);
 	void print();
