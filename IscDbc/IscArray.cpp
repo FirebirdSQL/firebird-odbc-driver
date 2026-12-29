@@ -420,7 +420,7 @@ void IscArray::attach(CAttrArray * arr, bool fetchBinary, bool bClear)
 void IscArray::attach(char * pointBlob, bool fetchBinary, bool bClear)
 {
 	clear();
-	CAttrArray * arr = (CAttrArray *)*(intptr_t*)pointBlob;
+	CAttrArray * arr = static_cast<CAttrArray*>(loadCursorPointer(pointBlob));
 	attach(arr, fetchBinary, bClear);
 	fetched = false;
 }

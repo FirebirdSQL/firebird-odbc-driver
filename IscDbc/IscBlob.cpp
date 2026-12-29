@@ -88,7 +88,7 @@ void IscBlob::bind(Statement *stmt, char * sqldata)
 
 void IscBlob::attach(char * pointBlob, bool bFetched, bool clear)
 {
-	IscBlob * ptBlob = (IscBlob *)*(intptr_t*)pointBlob;
+	IscBlob * ptBlob = static_cast<IscBlob*>(loadCursorPointer(pointBlob));
 
 	statement = ptBlob->statement;
 	memcpy(&blobId,&ptBlob->blobId, sizeof(blobId));
