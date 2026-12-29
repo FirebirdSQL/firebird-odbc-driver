@@ -26,6 +26,8 @@
 #if !defined(_IscOdbcStatement_H_)
 #define _IscOdbcStatement_H_
 
+#include <string>
+#include <vector>
 #include "Connection.h"
 #include "IscStatement.h"
 
@@ -105,7 +107,7 @@ public:
 //}}} end class Statement without specification jdbc
 
 protected:
-	int					replacementArrayParamForStmtUpdate( char *& tempSql, int *& labelParamArray );
+	std::vector<int>	replacementArrayParamForStmtUpdate( std::string &newSql );
 
 public:
 	IscOdbcStatement(IscConnection *connect);

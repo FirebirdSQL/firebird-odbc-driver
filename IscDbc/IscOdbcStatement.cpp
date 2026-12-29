@@ -89,28 +89,17 @@ void IscOdbcStatement::prepareStatement(const char * sqlString)
 	IscStatement::prepareStatement (sqlString);
 	getInputParameters();
 
-	char * tempSql = NULL;
-	int * labelParamArray = NULL;
-	int replaceParamArray;
+	std::string newSql;
+	const std::vector<int> arrayParams = replacementArrayParamForStmtUpdate( newSql );
 
-	if ( (replaceParamArray = replacementArrayParamForStmtUpdate( tempSql, labelParamArray )) )
+	if ( !arrayParams.empty() )
 	{
 		freeStatementHandle();
-		IscStatement::prepareStatement ( (const char*)tempSql );
+		IscStatement::prepareStatement ( newSql.c_str() );
 		getInputParameters();
-	}
 
-	if ( replaceParamArray )
-	{
-		int * label = labelParamArray;
-		while ( replaceParamArray-- )
-		{
-			CAttrSqlVar *var = inputSqlda.Var ( *label++ );
-			var->replaceForParamArray = true;
-		}
-
-		free ( tempSql );
-		free ( labelParamArray );
+		for ( int param : arrayParams )
+			inputSqlda.Var ( param )->replaceForParamArray = true;
 	}
 }
 
@@ -159,135 +148,125 @@ StatementMetaData* IscOdbcStatement::getStatementMetaDataIRD()
 	return statementMetaDataIRD;
 }
 
-//  
-//  UPDATE "TESTTBL" SET "KOD"=?,"ARRAYFLD1"=?,"ARRAYFLD2"=? WHERE "KOD" = ? AND "ARRAYFLD1" = ? AND "ARRAYFLD2" = ?
-//  "ARRAYFLD1","ARRAYFLD2" - it's array
-//	Our purpose:
-//		set attributes(relname,sqlname) of param 2 to param 5
-//			and param 3 to param 6
-// 
-int IscOdbcStatement::replacementArrayParamForStmtUpdate( char *& tempSql, int *& labelParamArray )
+// Offsets of the '?' markers, without those inside literals, quoted names and comments.
+static std::vector<size_t> findParameterMarkers( const std::string &text )
 {
-	const char *strSql = sql, *ch;
-	int numberColumns = inputSqlda.columnsCount;
-	int *offsetParam = NULL;
-	int *offsetNameParam = NULL;
-	int countDefined = 0;
+	std::vector<size_t> markers;
 
-	for (int n = 0; n < numberColumns; ++n)
+	for ( size_t n = 0; n < text.size(); ++n )
 	{
-		auto* var = &inputSqlda.sqlvar.at( n );
-		switch ( var->sqltype )
+		const char ch = text[n];
+		size_t end = n;
+
+		if ( ch == '?' )
+			markers.push_back( n );
+		else if ( ch == '\'' || ch == '"' )	// a doubled quote just opens another literal
+			end = text.find( ch, n + 1 );
+		else if ( !text.compare( n, 2, "--" ) )
+			end = text.find( '\n', n );
+		else if ( !text.compare( n, 2, "/*" ) )
 		{
-		case SQL_ARRAY:
-			if ( var->sqlname && *var->sqlname == 0 )
-			{
-				if ( !offsetParam )
-				{
-					offsetParam = new int[numberColumns];
-					offsetNameParam = new int[numberColumns];
-			        memset ( offsetNameParam, 0, sizeof(int) * numberColumns );
+			end = text.find( "*/", n + 2 );
+			if ( end != std::string::npos )
+				++end;
+		}
 
-					int *param = offsetParam;
-
-					ch = strSql;
-
-					while ( *ch )
-					{
-						if ( *ch == '?' )
-							*param++ = ch - strSql;
-						ch++;
-					}
-				}
-
-				const char *end = strSql + offsetParam[n];
-
-				while ( end > strSql && *end != '=' ) --end;
-				--end; // '='
-				while ( end > strSql && *end == ' ' ) --end;
-
-				char delimiter = '"';
-
-				if ( *end != '"' )
-				{
-					delimiter = ' ';
-					end++;
-				}
-
-				const char *start = end;
-
-				while ( start-- > strSql )
-					if ( *start == delimiter )
-					{
-						start++;
-						break;
-					}
-
-				int len = end - start;
-
-				for ( int m = 0; m < n; ++m )
-				{
-					auto * varIn = &inputSqlda.sqlvar.at( m );
-					if ( varIn->sqlname && strlen(varIn->sqlname) == len && !strncasecmp ( varIn->sqlname, start, len ) )
-					{
-						var->sqlname = varIn->sqlname;
-						var->relname = varIn->relname;
-
-						offsetNameParam[n] = end - strSql;
-
-						if ( delimiter == '"' )
-							offsetNameParam[n]++;
-
-						countDefined++;
-						break;
-					}
-				}
-				
-			}
+		if ( end == std::string::npos )
 			break;
-		}
+		n = end;
 	}
 
-	if ( countDefined )
+	return markers;
+}
+
+// Firebird cannot compare whole arrays, so in
+//
+//	UPDATE "TESTTBL" SET "KOD"=?,"ARRAYFLD1"=?,"ARRAYFLD2"=? WHERE "KOD" = ? AND "ARRAYFLD1" = ? AND "ARRAYFLD2" = ?
+//
+// params 5 and 6 become "ARRAYFLD1"[1] = ? and "ARRAYFLD2"[1] = ?.
+// Returns the 1-based numbers of the params that changed and the new text.
+//
+std::vector<int> IscOdbcStatement::replacementArrayParamForStmtUpdate( std::string &newSql )
+{
+	const int numberColumns = inputSqlda.columnsCount;
+	std::vector<int> params;
+	std::vector<size_t> markers;
+	std::string text;
+	size_t copied = 0;
+
+	auto isNameChar = []( char ch )
 	{
-		int lenOldSql = (int)strlen(strSql);
-		tempSql = (char *)malloc ( countDefined * 3 + lenOldSql + 1);
-		labelParamArray = (int *)malloc ( countDefined * sizeof(int) );
-		int n, offset = 0;
-		int * label = labelParamArray;
+		return isalnum( (unsigned char)ch ) || ch == '_' || ch == '$' || (unsigned char)ch >= 0x80;
+	};
 
-		ch = strSql;
-	
-		for ( n = 0; n < numberColumns; ++n )
+	for ( int n = 0; n < numberColumns; ++n )
+	{
+		const auto &var = inputSqlda.sqlvar.at( n );
+
+		if ( var.sqltype != SQL_ARRAY || !var.sqlname || *var.sqlname )
+			continue;
+
+		if ( markers.empty() )
 		{
-			int &offsetEndName = offsetNameParam[n];
+			text = (const char*)sql;
+			markers = findParameterMarkers( text );
+			if ( markers.size() != (size_t)numberColumns )
+				return {};
+		}
 
-			if ( offsetEndName )
+		// Go back over "name = " from the marker.
+		size_t end = markers[n];
+		auto skipSpaces = [&]()
+		{
+			while ( end > 0 && isspace( (unsigned char)text[end - 1] ) )
+				--end;
+		};
+
+		skipSpaces();
+		if ( !end || text[end - 1] != '=' )
+			continue;
+		--end;
+		skipSpaces();
+		if ( !end )
+			continue;
+
+		size_t start = end;
+		std::string name;
+		if ( text[end - 1] == '"' )
+		{
+			start = end > 1 ? text.rfind( '"', end - 2 ) : std::string::npos;
+			if ( start == std::string::npos )
+				continue;
+			name = text.substr( start + 1, end - start - 2 );
+		}
+		else
+		{
+			while ( start > 0 && isNameChar( text[start - 1] ) )
+				--start;
+			name = text.substr( start, end - start );
+		}
+
+		if ( name.empty() || end < copied )
+			continue;
+
+		for ( int m = 0; m < n; ++m )
+		{
+			const auto &varIn = inputSqlda.sqlvar.at( m );
+			if ( varIn.sqltype == SQL_ARRAY && varIn.sqlname && !strcasecmp( varIn.sqlname, name.c_str() ) )
 			{
-				memcpy ( &tempSql[offset], ch, offsetEndName - offset );
-				ch += offsetEndName;
-				offset += offsetEndName;
-				memcpy ( &tempSql[offset], "[1]", 3 );
-				offset += 3;
-				*label++ = n + 1;
+				newSql.append( text, copied, end - copied );
+				newSql += "[1]";
+				copied = end;
+				params.push_back( n + 1 );
+				break;
 			}
 		}
-		
-		n = lenOldSql - ( ch - strSql );
-
-		if ( n != 0 )
-		{
-			memcpy ( &tempSql[offset], ch, n );
-			offset += n;
-		}
-
-		tempSql[offset] = '\0';
-		delete [] offsetParam;
-		delete [] offsetNameParam;
-
-		return countDefined;
 	}
-	return 0;
+
+	if ( !params.empty() )
+		newSql.append( text, copied, std::string::npos );
+
+	return params;
 }
 
 int IscOdbcStatement::objectVersion()

@@ -26,6 +26,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
+#include <algorithm>
+#include <string>
+#include <vector>
 #include "IscDbc.h"
 #include "IscConnection.h"
 #include "SQLError.h"
@@ -40,6 +44,52 @@ namespace IscDbcLibrary {
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
+
+static const char* textOrEmpty( const char *text )
+{
+	return text ? text : "";
+}
+
+// Length of the server in "server:path", "server/port:path" or
+// "inet://server:port/path", with its last separator. 0 for a local database.
+static size_t serverLength( const char *database )
+{
+	if ( !database || *database == '/' || *database == '\\' )
+		return 0;
+
+	const char *colon = strchr( database, ':' );
+	if ( !colon )
+		return 0;
+
+	if ( !strncmp( colon, "://", 3 ) )
+	{
+		const char *slash = strchr( colon + 3, '/' );
+		return slash ? slash - database + 1 : 0;
+	}
+
+	return colon - database > 1 ? colon - database + 1 : 0;	// "C:" is a drive
+}
+
+// The service runs on the server, so it takes the database without its name.
+static const char* databaseForService( const char *database )
+{
+	return textOrEmpty( database ) + serverLength( database );
+}
+
+// Appends to buffer; offset never goes past the terminating null.
+static void appendText( char *buffer, int capacity, int &offset, const char *format, ... )
+{
+	if ( offset >= capacity - 1 )
+		return;
+
+	va_list args;
+	va_start( args, format );
+	int length = vsnprintf( buffer + offset, capacity - offset, format, args );
+	va_end( args );
+
+	if ( length > 0 )
+		offset = (std::min)( offset + length, capacity - 1 );
+}
 
 extern "C" ServiceManager* createServices()
 {
@@ -74,11 +124,10 @@ Properties* CServiceManager::allocProperties()
 	return new Parameters;
 }
 
-bool CServiceManager::attachServiceManager()
+void CServiceManager::attachServiceManager()
 {
-	char svcName[RESPONSE_BUFFER/12];
+	std::string svcName = "service_mgr";
 	const char *param;
-	bool isServer = false;
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -88,26 +137,25 @@ bool CServiceManager::attachServiceManager()
 		spb = utl->getXpbBuilder(&status, IXpbBuilder::SPB_ATTACH, NULL, 0);
 
 		param = properties->findValue( SETUP_USER, NULL );
-		spb->insertString(&status, isc_spb_user_name, param);
+		if ( param )
+			spb->insertString(&status, isc_spb_user_name, param);
 
 		param = properties->findValue( SETUP_PASSWORD, NULL );
-		spb->insertString(&status, isc_spb_password, param);
+		if ( param )
+			spb->insertString(&status, isc_spb_password, param);
 
-		param = properties->findValue( "serverName", NULL );
-
-		if ( param && *param )
+		// The server of the database, or the one of the window when it has no database
+		param = properties->findValue( SETUP_DBNAME, NULL );
+		if ( size_t length = serverLength( param ) )
+			svcName.insert( 0, param, length );
+		else if ( !param || !*param )
 		{
-			//    TCP: ServerName + ":service_mgr"
-			//    SPX: ServerName + "@service_mgr"
-			//    Pipe: "\\\\" + ServerName + "\\service_mgr"
-			//    Local: "service_mgr"
-			sprintf( svcName, "%s:service_mgr", param );
-			isServer = true;
+			param = properties->findValue( "serverName", NULL );
+			if ( param && *param )
+				svcName = std::string( param ) + ":service_mgr";
 		}
-		else
-			strcpy( svcName, "service_mgr" );
-		
-		svcHandle = GDS->_prov->attachServiceManager( &status, svcName, spb->getBufferLength(&status), spb->getBuffer(&status) );
+
+		svcHandle = GDS->_prov->attachServiceManager( &status, svcName.c_str(), spb->getBufferLength(&status), spb->getBuffer(&status) );
 		spb->dispose();
 		spb = nullptr;
 	}
@@ -117,7 +165,6 @@ bool CServiceManager::attachServiceManager()
 		const ISC_STATUS * statusVector = error.getStatus()->getErrors();
 		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ), GDS->getSqlState( statusVector ) );
 	}
-	return isServer;
 }
 
 void CServiceManager::startBackupDatabase( Properties *prop, ULONG options )
@@ -129,7 +176,7 @@ void CServiceManager::startBackupDatabase( Properties *prop, ULONG options )
 	if ( !GDS )
 		loadShareLibrary();
 
-	bool isServer = attachServiceManager();
+	attachServiceManager();
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -141,12 +188,10 @@ void CServiceManager::startBackupDatabase( Properties *prop, ULONG options )
 		spb->insertTag( &status, isc_action_svc_backup );
 
 		param = properties->findValue( SETUP_DBNAME, NULL );
-		if ( isServer )
-			while ( *param++ != ':' );
-		spb->insertString( &status, isc_spb_dbname, param );
+		spb->insertString( &status, isc_spb_dbname, databaseForService( param ) );
 
 		param = properties->findValue( "backupFile", NULL );
-		spb->insertString( &status, isc_spb_bkp_file, param );
+		spb->insertString( &status, isc_spb_bkp_file, textOrEmpty( param ) );
 
 		if ( options )
 		{
@@ -184,7 +229,7 @@ void CServiceManager::startRestoreDatabase( Properties *prop, ULONG options )
 	if ( !GDS )
 		loadShareLibrary();
 
-	bool isServer = attachServiceManager();
+	attachServiceManager();
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -220,12 +265,10 @@ void CServiceManager::startRestoreDatabase( Properties *prop, ULONG options )
 		}
 
 		param = properties->findValue( "backupFile", NULL );
-		spb->insertString( &status, isc_spb_bkp_file, param );
+		spb->insertString( &status, isc_spb_bkp_file, textOrEmpty( param ) );
 
 		param = properties->findValue( SETUP_DBNAME, NULL );
-		if ( isServer )
-			while ( *param++ != ':' );
-		spb->insertString( &status, isc_spb_dbname, param );
+		spb->insertString( &status, isc_spb_dbname, databaseForService( param ) );
 		
 		svcHandle->start( &status, spb->getBufferLength(&status), spb->getBuffer(&status) );
 		spb->dispose();
@@ -259,17 +302,19 @@ void CServiceManager::exitRestoreDatabase()
 			dpb = utl->getXpbBuilder( &status, IXpbBuilder::DPB, NULL, 0 );
 
 			param = properties->findValue( SETUP_USER, NULL );
-			dpb->insertString( &status, isc_dpb_user_name, param );
+			if ( param )
+				dpb->insertString( &status, isc_dpb_user_name, param );
 
 			param = properties->findValue( SETUP_PASSWORD, NULL );
-			dpb->insertString( &status, isc_dpb_password, param );
+			if ( param )
+				dpb->insertString( &status, isc_dpb_password, param );
 
 			char ch = 1;
 			dpb->insertBytes( &status, isc_dpb_set_db_readonly, &ch, 1 );
 
 			param = properties->findValue( SETUP_DBNAME, NULL );
 						
-			databaseHandle = GDS->_prov->attachDatabase( &status, param, dpb->getBufferLength(&status), dpb->getBuffer(&status) );
+			databaseHandle = GDS->_prov->attachDatabase( &status, textOrEmpty( param ), dpb->getBufferLength(&status), dpb->getBuffer(&status) );
 			databaseHandle->detach( &status );
 			dpb->dispose();
 			dpb = nullptr;
@@ -298,7 +343,7 @@ void CServiceManager::startStaticticsDatabase( Properties *prop, ULONG options )
 	if ( !GDS )
 		loadShareLibrary();
 
-	bool isServer = attachServiceManager();
+	attachServiceManager();
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -310,9 +355,7 @@ void CServiceManager::startStaticticsDatabase( Properties *prop, ULONG options )
 		spb->insertTag( &status, isc_action_svc_db_stats );
 
 		param = properties->findValue( SETUP_DBNAME, NULL );
-		if ( isServer )
-			while ( *param++ != ':' );
-		spb->insertString( &status, isc_spb_dbname, param );
+		spb->insertString( &status, isc_spb_dbname, databaseForService( param ) );
 
 		if ( options )
 		{
@@ -338,7 +381,7 @@ void CServiceManager::startShowDatabaseLog( Properties *prop )
 	if ( !GDS )
 		loadShareLibrary();
 	
-	bool isServer = attachServiceManager();
+	attachServiceManager();
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -368,7 +411,7 @@ void CServiceManager::startRepairDatabase( Properties *prop, ULONG options, ULON
 	if ( !GDS )
 		loadShareLibrary();
 
-	bool isServer = attachServiceManager();
+	attachServiceManager();
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -380,9 +423,7 @@ void CServiceManager::startRepairDatabase( Properties *prop, ULONG options, ULON
 		spb->insertTag( &status, isc_action_svc_repair );
 
 		param = properties->findValue( SETUP_DBNAME, NULL );
-		if ( isServer )
-			while ( *param++ != ':' );
-		spb->insertString( &status, isc_spb_dbname, param );
+		spb->insertString( &status, isc_spb_dbname, databaseForService( param ) );
 
 		if ( options )
 		{
@@ -416,7 +457,7 @@ void CServiceManager::startUsersQuery( Properties *prop )
 	if ( !GDS )
 		loadShareLibrary();
 
-	bool isServer = attachServiceManager();
+	attachServiceManager();
 
 	IUtil* utl = GDS->_master->getUtilInterface();
 	ThrowStatusWrapper status( GDS->_status );
@@ -519,292 +560,213 @@ void CServiceManager::startUsersQuery( Properties *prop )
 	}
 }
 
+// Reads the length of a response item, limited to the bytes that were received.
+int CServiceManager::readLength( char *&p, const char *end )
+{
+	if ( end - p < (int)sizeof ( ISC_USHORT ) )
+	{
+		p = (char*)end;
+		return 0;
+	}
+
+	int length = (ISC_USHORT)GDS->_vax_integer( p, sizeof ( ISC_USHORT ) );
+	p += sizeof ( ISC_USHORT );
+	return (std::min)( length, (int)( end - p ) );
+}
+
+// Copies the text item of a response to outBuffer and counts the format errors.
+bool CServiceManager::readTextResponse( char *respBuffer, char item, char *outBuffer, int lengthOut,
+										int &lengthRealOut, int &countError )
+{
+	const char *end = respBuffer + RESPONSE_BUFFER;
+	char *p = respBuffer;
+	bool nextQuery = *p++ == item;
+	int offset = 0;
+
+	*outBuffer = '\0';
+	int len = readLength( p, end );
+
+	if ( len )
+	{
+		appendText( outBuffer, lengthOut, offset, "%.*s", len, p );
+		p += len;
+
+		if ( p < end && *p != isc_info_truncated && *p != isc_info_end )
+		{
+			appendText( outBuffer, lengthOut, offset, "\nFormat error ... encountered <%d>", *p );
+			++countError;
+		}
+	}
+	else if ( p < end && *p == isc_info_data_not_ready )
+		appendText( outBuffer, lengthOut, offset, "\n%s", "no data available at this moment" );
+	else
+	{
+		if ( p < end && *p != isc_info_end )
+		{
+			appendText( outBuffer, lengthOut, offset, "\nFormat error ... <%d>", *p );
+			++countError;
+		}
+		nextQuery = false;
+	}
+
+	lengthRealOut = offset;
+	return nextQuery;
+}
+
 bool CServiceManager::nextQuery( char *outBuffer, int lengthOut, int &lengthRealOut, int &countError )
 {
 	char sendBuffer[] = { isc_info_svc_line };
-	char respBuffer[RESPONSE_BUFFER];
-	char *resp = respBuffer;
-	int length = lengthOut;
-	int offset;
-	bool nextQuery = false;
+	char respBuffer[RESPONSE_BUFFER] = { 0 };
 	CheckStatusWrapper status( GDS->_status );
 
-	do
+	svcHandle->query( &status, 0, NULL,
+					  sizeof( sendBuffer ), (const unsigned char*)sendBuffer,
+					  RESPONSE_BUFFER, (unsigned char*)respBuffer );
+
+	if ( status.getState() & IStatus::STATE_ERRORS )
 	{
-		svcHandle->query( &status, 0, NULL, 
-		                  sizeof( sendBuffer ), (const unsigned char*)sendBuffer,
-						  RESPONSE_BUFFER, (unsigned char*)respBuffer );
+		const ISC_STATUS * statusVector = status.getErrors();
+		if ( *respBuffer != isc_info_svc_line )
+			throw SQLEXCEPTION( GDS->getSqlCode( statusVector ), statusVector[1], getIscStatusText( &status ), GDS->getSqlState( statusVector ) );
+		++countError;
+	}
 
-		char *p = respBuffer;
-
-		offset = 0;
-		nextQuery = *p == isc_info_svc_line;
-
-		if ( status.getState() & IStatus::STATE_ERRORS )
-		{
-			const ISC_STATUS * statusVector = status.getErrors();
-			if ( !nextQuery )
-				throw SQLEXCEPTION( GDS->getSqlCode( statusVector ), statusVector[1], getIscStatusText( &status ), GDS->getSqlState( statusVector ) );
-			++countError;
-		}
-
-		ISC_USHORT len = (ISC_USHORT)GDS->_vax_integer( ++p, sizeof ( ISC_USHORT ) );
-		p += sizeof ( ISC_USHORT );
-		if ( !len )
-		{
-			if ( *p ==  isc_info_data_not_ready )
-			{
-				length = snprintf( &outBuffer[offset], lengthOut, "\n%s", "no data available at this moment" );
-				lengthOut -= length;
-				offset += length;
-				break;
-			}
-			else
-			{
-				if ( *p != isc_info_end )
-				{
-					length = snprintf( &outBuffer[offset], lengthOut, "\nFormat error ... <%d>", *p );
-					lengthOut -= length;
-					offset += length;
-					++countError;
-				}
-				nextQuery = false;
-				break;
-			}
-		}
-		
-		length = snprintf( &outBuffer[offset], lengthOut, "%.*s", len, p );
-		lengthOut -= length;
-		offset += length;
-
-		p += len;
-
-		if ( *p != isc_info_truncated && *p != isc_info_end )
-		{
-			length = snprintf( &outBuffer[offset], lengthOut, "\nFormat error ... encountered <%d>", *p );
-			lengthOut -= length;
-			offset += length;
-			++countError;
-		}
-
-	} while ( false );
-	
-	lengthRealOut = offset;
-	return nextQuery;
+	return readTextResponse( respBuffer, isc_info_svc_line, outBuffer, lengthOut, lengthRealOut, countError );
 }
 
 bool CServiceManager::nextQueryLimboTransactionInfo( char *outBuffer, int lengthOut, int &lengthRealOut )
 {
 	char sendBuffer[] = { isc_info_svc_limbo_trans };
-	char respBuffer[RESPONSE_BUFFER];
-	char *resp = respBuffer;
-	int length = lengthOut;
-	int offset;
-	bool nextQuery = false;
+	char respBuffer[RESPONSE_BUFFER] = { 0 };
+	int countError = 0;
 	CheckStatusWrapper status( GDS->_status );
 
-	do
+	svcHandle->query( &status, 0, NULL,
+					  sizeof( sendBuffer ), (const unsigned char*)sendBuffer,
+					  RESPONSE_BUFFER, (unsigned char*)respBuffer );
+
+	if ( status.getState() & IStatus::STATE_ERRORS )
 	{
-		svcHandle->query( &status, 0, NULL, 
-		                  sizeof( sendBuffer ), (const unsigned char*)sendBuffer,
-						  RESPONSE_BUFFER, (unsigned char*)respBuffer );
+		const ISC_STATUS * statusVector = status.getErrors();
+		throw SQLEXCEPTION( GDS->getSqlCode( statusVector ), statusVector[1], getIscStatusText( &status ), GDS->getSqlState( statusVector ) );
+	}
 
-		if ( status.getState() & IStatus::STATE_ERRORS )
-		{
-			const ISC_STATUS * statusVector = status.getErrors();
-			if ( !nextQuery )
-				throw SQLEXCEPTION( GDS->getSqlCode( statusVector ), statusVector[1], getIscStatusText( &status ), GDS->getSqlState( statusVector ) );
-		}
-
-		char *p = respBuffer;
-
-		offset = 0;
-		nextQuery = *p == isc_info_svc_limbo_trans;
-
-		ISC_USHORT len = (ISC_USHORT)GDS->_vax_integer( ++p, sizeof ( ISC_USHORT ) );
-		p += sizeof ( ISC_USHORT );
-		if ( !len )
-		{
-			if ( *p ==  isc_info_data_not_ready )
-			{
-				length = snprintf( &outBuffer[offset], lengthOut, "\n%s", "no data available at this moment" );
-				lengthOut -= length;
-				offset += length;
-				break;
-			}
-			else
-			{
-				if ( *p != isc_info_end )
-				{
-					length = snprintf( &outBuffer[offset], lengthOut, "\nFormat error ... <%d>", *p );
-					lengthOut -= length;
-					offset += length;
-				}
-				nextQuery = false;
-				break;
-			}
-		}
-		
-		length = snprintf( &outBuffer[offset], lengthOut, "%.*s", len, p );
-		lengthOut -= length;
-		offset += length;
-
-		p += len;
-
-		if ( *p != isc_info_truncated && *p != isc_info_end )
-		{
-			length = snprintf( &outBuffer[offset], lengthOut, "\nFormat error ... encountered <%d>", *p );
-			lengthOut -= length;
-			offset += length;
-		}
-
-	} while ( false );
-	
-	lengthRealOut = offset;
-	return nextQuery;
+	return readTextResponse( respBuffer, isc_info_svc_limbo_trans, outBuffer, lengthOut, lengthRealOut, countError );
 }
 
+// Fills outBuffer with a list of UserInfo, each followed by its texts.
+// Returns false when there is no user; users that do not fit are left out.
 bool CServiceManager::nextQueryUserInfo( char *outBuffer, int lengthOut, int &lengthRealOut )
 {
 	char sendBuffer[] = { isc_info_svc_get_users };
-	char respBuffer[RESPONSE_BUFFER];
-	char *resp = respBuffer;
-	char *out = outBuffer;
-	UserInfo *info = NULL;
-	int length = lengthOut;
-	int offset;
-	bool nextQuery = false;
+	std::vector<char> respBuffer( USERS_RESPONSE_BUFFER );
 	CheckStatusWrapper status( GDS->_status );
 
-	do
+	lengthRealOut = 0;
+	svcHandle->query( &status, 0, NULL,
+					  sizeof( sendBuffer ), (const unsigned char*)sendBuffer,
+					  (unsigned)respBuffer.size(), (unsigned char*)respBuffer.data() );
+
+	if ( status.getState() & IStatus::STATE_ERRORS )
 	{
-		svcHandle->query( &status, 0, NULL, 
-		                  sizeof( sendBuffer ), (const unsigned char*)sendBuffer,
-						  RESPONSE_BUFFER, (unsigned char*)respBuffer );
+		const ISC_STATUS * statusVector = status.getErrors();
+		throw SQLEXCEPTION( GDS->getSqlCode( statusVector ), statusVector[1], getIscStatusText( &status ), GDS->getSqlState( statusVector ) );
+	}
 
-		if ( status.getState() & IStatus::STATE_ERRORS )
+	char *p = respBuffer.data();
+	if ( *p++ != isc_info_svc_get_users )
+		return false;
+
+	const int length = readLength( p, respBuffer.data() + respBuffer.size() );
+	const char *end = p + length;
+	char *out = outBuffer;
+	const char *outEnd = outBuffer + lengthOut;
+	UserInfo *info = NULL;
+	bool valid = true;
+
+	auto copyText = [&]() -> char*
+	{
+		int len = readLength( p, end );
+		if ( outEnd - out <= len )
 		{
-			const ISC_STATUS * statusVector = status.getErrors();
-			if ( !nextQuery )
-				throw SQLEXCEPTION( GDS->getSqlCode( statusVector ), statusVector[1], getIscStatusText( &status ), GDS->getSqlState( statusVector ) );
+			valid = false;
+			return NULL;
+		}
+		char *text = out;
+		memcpy( text, p, len );
+		text[len] = '\0';
+		p += len;
+		out += len + 1;
+		return text;
+	};
+
+	auto readNumber = [&]() -> int
+	{
+		if ( end - p < (int)sizeof ( ISC_ULONG ) )
+		{
+			valid = false;
+			return 0;
+		}
+		int value = GDS->_vax_integer( p, sizeof ( ISC_ULONG ) );
+		p += sizeof ( ISC_ULONG );
+		return value;
+	};
+
+	while ( valid && p < end )
+	{
+		const char item = *p++;
+
+		if ( item == isc_spb_sec_username )
+		{
+			const size_t used = out - outBuffer;
+			const size_t start = ( used + alignof( UserInfo ) - 1 ) / alignof( UserInfo ) * alignof( UserInfo );
+			if ( start + sizeof ( UserInfo ) > (size_t)lengthOut )
+				break;
+
+			UserInfo *next = (UserInfo*)( outBuffer + start );
+			memset( next, 0, sizeof ( UserInfo ) );
+			out = (char*)( next + 1 );
+
+			next->userName = copyText();
+			if ( !next->userName )
+				break;
+
+			if ( info )
+				info->next = next;
+			info = next;
+			continue;
 		}
 
-		char *p = respBuffer;
+		if ( !info )
+			break;
 
-		offset = 0;
-		nextQuery = *p == isc_info_svc_get_users;
-
-		ISC_USHORT len = (ISC_USHORT)GDS->_vax_integer( ++p, sizeof ( ISC_USHORT ) );
-		p += sizeof ( ISC_USHORT );
-		if ( !len )
+		switch ( item )
 		{
-			if ( *p ==  isc_info_data_not_ready )
-			{
-				length = snprintf( &outBuffer[offset], lengthOut, "\n%s", "no data available at this moment" );
-				lengthOut -= length;
-				offset += length;
-				break;
-			}
-			else
-			{
-				if ( *p != isc_info_end )
-				{
-					length = snprintf( &outBuffer[offset], lengthOut, "\nFormat error ... <%d>", *p );
-					lengthOut -= length;
-					offset += length;
-				}
-				nextQuery = false;
-				break;
-			}
+		case isc_spb_sec_firstname:
+			info->firstName = copyText();
+			break;
+		case isc_spb_sec_middlename:
+			info->middleName = copyText();
+			break;
+		case isc_spb_sec_lastname:
+			info->lastName = copyText();
+			break;
+		case isc_spb_sec_groupid:
+			info->groupId = readNumber();
+			break;
+		case isc_spb_sec_userid:
+			info->userId = readNumber();
+			break;
+		case isc_spb_sec_admin:
+			readNumber();
+			break;
+		default:
+			valid = false;	// the length of an unknown item is unknown too
 		}
-		
-        while ( *p != isc_info_end )
-        {
-			switch ( *p++ )
-			{
-			case isc_spb_sec_username:
-				if ( !info )
-				{
-					info = (UserInfo*)out;
-					memset( info, 0, sizeof ( UserInfo ) );
-				}
-				else
-				{
-					info->next = (UserInfo*)out;
-					info = info->next;
-					memset( info, 0, sizeof ( UserInfo ) );
-				}
+	}
 
-				out += sizeof ( UserInfo );
-
-				len = (ISC_USHORT)GDS->_vax_integer( p, sizeof ( ISC_USHORT ) );
-				p += sizeof ( ISC_USHORT );
-				strncpy( out, p, len );
-				p += len;
-				info->userName = out;
-				out += len;
-				*out++ = '\0';
-				lengthOut -= len + 1;
-				break;
-            
-			case isc_spb_sec_firstname:
-				len = (ISC_USHORT)GDS->_vax_integer( p, sizeof ( ISC_USHORT ) );
-				p += sizeof ( ISC_USHORT );
-				strncpy( out, p, len );
-				p += len;
-				info->firstName = out;
-				out += len;
-				*out++ = '\0';
-				lengthOut -= len + 1;
-				break;
-            
-			case isc_spb_sec_middlename:
-				len = (ISC_USHORT)GDS->_vax_integer( p, sizeof ( ISC_USHORT ) );
-				p += sizeof( ISC_USHORT );
-				strncpy( out, p, len );
-				p += len;
-				info->middleName = out;
-				out += len;
-				*out++ = '\0';
-				lengthOut -= len + 1;
-				break;
-            
-			case isc_spb_sec_lastname:
-				len = (ISC_USHORT)GDS->_vax_integer( p, sizeof ( ISC_USHORT ) );
-				p += sizeof ( ISC_USHORT );
-				strncpy( out, p, len );
-				p += len;
-				info->lastName = out;
-				out += len;
-				*out++ = '\0';
-				lengthOut -= len + 1;
-				break;
-            
-			case isc_spb_sec_groupid:
-				info->groupId = GDS->_vax_integer( p, sizeof ( ISC_ULONG ) );
-				p += sizeof ( ISC_ULONG );
-				break;
-            
-			case isc_spb_sec_userid:
-				info->userId = GDS->_vax_integer( p, sizeof ( ISC_ULONG ) );
-				p += sizeof ( ISC_ULONG );
-				break;
-			}
-        }
-
-		offset = out - outBuffer;
-
-		if ( *p != isc_info_truncated && *p != isc_info_end )
-		{
-			length = snprintf( &outBuffer[offset], lengthOut, "\nFormat error ... encountered <%d>", *p );
-			lengthOut -= length;
-			offset += length;
-		}
-
-	} while ( false );
-	
-	lengthRealOut = offset;
-	return nextQuery;
+	lengthRealOut = (int)( out - outBuffer );
+	return info != NULL;
 }
 
 void CServiceManager::closeService()
