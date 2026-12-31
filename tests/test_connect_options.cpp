@@ -4,6 +4,8 @@
 
 #include "test_helpers.h"
 #include <cctype>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <thread>
 #include <chrono>
@@ -62,6 +64,36 @@ TEST_F(ConnectOptionsTest, BasicDriverConnect) {
     AllocEnvAndDbc();
     Connect();
     // If we got here, connection succeeded
+}
+
+// Builds with DEBUG write what the driver does to the standard output, and once wrote every
+// connection string to a file that all users can read. The CI runs a Debug build for this.
+TEST_F(ConnectOptionsTest, PasswordIsNotLogged) {
+    const std::string secret = "S3cretOfTheLog";
+#ifdef _WIN32
+    const char* logFile = "c:\\odbcjdbc.log";
+#else
+    const char* logFile = "/tmp/odbcjdbc.log";
+#endif
+    const auto wide = [](const std::string& text) { return ToSqlWchar(text.c_str()); };
+    std::string connStr = GetConnectionString();
+    const size_t at = connStr.find("PWD=");
+    ASSERT_NE(at, std::string::npos);
+    connStr.replace(at, connStr.find(';', at) - at, "PWD=" + secret);
+
+    // Whether the server accepts the password makes no difference here
+    testing::internal::CaptureStdout();
+    AllocEnvAndDbc();
+    SQLDriverConnect(hDbc, NULL, (SQLCHAR*)connStr.c_str(), SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+    SQLDisconnect(hDbc);
+    SQLDriverConnectW(hDbc, NULL, wide(connStr).data(), SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+    SQLDisconnect(hDbc);
+    const std::string output = testing::internal::GetCapturedStdout();
+
+    std::ifstream file(logFile, std::ios::binary);
+    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(output.find(secret), std::string::npos) << "the password is in the standard output";
+    EXPECT_EQ(log.find(secret), std::string::npos) << "the password is in " << logFile;
 }
 
 // An attribute that nobody defines is refused, and changes nothing else

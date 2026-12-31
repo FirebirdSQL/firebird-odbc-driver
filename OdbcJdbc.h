@@ -47,45 +47,9 @@
 
 #define LOG_MSG(msg)	OutputDebugString( msg )
 
-#ifdef LOGGING
-
-#ifdef _WINDOWS
-#define LOG_FILE "c:\\odbcjdbc.log"
-#else
-#define LOG_FILE "/tmp/odbcjdbc.log"
-#endif
-
-#define LOG_PRINT(msg)														\
-		{																	\
-			if ( !logFile )													\
-			{																\
-				logFile = fopen( LOG_FILE, "a+" );							\
-				if ( logFile )												\
-				{															\
-					fprintf( logFile, "*\n*\n*\n* New Session\n*\n*\n*\n" );\
-					fflush( logFile );										\
-				}															\
-			}																\
-																			\
-			if ( !logFile )													\
-				OutputDebugString( "log file create failed\n" );			\
-			else															\
-			{																\
-				fprintf msg;												\
-				fflush( logFile );											\
-			}																\
-		}
-
-#else // LOGGING
-
-#define LOG_PRINT(msg)
-
-#endif
-
 #else // DEBUG
 
 #define LOG_MSG(msg)
-#define LOG_PRINT(msg)
 
 #endif
 

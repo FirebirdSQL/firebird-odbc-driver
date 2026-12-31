@@ -152,11 +152,10 @@ else()
         "$<$<CONFIG:MinSizeRel>:-Os;-DNDEBUG>"
     )
 
-    # Debug macros: DEBUG and LOGGING are for Debug builds only;
-    # sanitizer builds strip them for cleaner output (less noise in reports).
+    # DEBUG is for Debug builds only; sanitizer builds do without it for
+    # cleaner output (less noise in reports).
     if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT BUILD_WITH_ASAN AND NOT BUILD_WITH_TSAN AND NOT BUILD_WITH_VALGRIND)
         add_definitions(-DDEBUG)
-        add_definitions(-DLOGGING)
     endif()
 
     # SSE4.1 for x86/x86_64 (from PR #248)
