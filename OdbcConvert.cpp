@@ -4155,7 +4155,8 @@ int OdbcConvert::transferStringToAllowedType(DescRecord * from, DescRecord * to)
 
 		// A piece can end within a character, so the characters of all pieces are counted
 		const int bytes = MAX( 0, MIN( len, to->octetLength - (int)from->dataOffset ) );
-		memcpy(to->localDataPtr + from->dataOffset, pointerFrom, bytes);
+		if ( bytes )	// an empty piece can come without a pointer
+			memcpy(to->localDataPtr + from->dataOffset, pointerFrom, bytes);
 		const int total = (int)from->dataOffset + bytes;
 		const int fits = (int)to->codec.bytesOfCharacters( to->localDataPtr, total, to->getMaxCharacters() );
 		if ( bytes < len || fits < total )
@@ -4209,7 +4210,8 @@ int OdbcConvert::transferBinaryToText(DescRecord * from, DescRecord * to)
 		to->allocateLocalDataPtr();
 	to->headSqlVarPtr->setSqlData( to->localDataPtr );
 
-	memcpy( to->localDataPtr + dataOffset, pointerFrom, len );
+	if ( len )	// an empty piece can come without a pointer
+		memcpy( to->localDataPtr + dataOffset, pointerFrom, len );
 	const int total = dataOffset + len;
 	if ( (int)to->codec.bytesOfCharacters( to->localDataPtr, total, to->getMaxCharacters() ) < total )
 	{

@@ -757,6 +757,12 @@ SQLRETURN OdbcStatement::sqlPrepare(SQLCHAR * sql, int sqlLength)
 {
 	ServerCall call( this );
 	clearErrors();
+
+	if (!sql)
+		return sqlReturn (SQL_ERROR, "HY009", "Invalid use of null pointer");
+	if (sqlLength != SQL_NTS && sqlLength <= 0)
+		return sqlReturn (SQL_ERROR, "HY090", "Invalid string or buffer length");
+
 	releaseStatement();
 	int retNativeSQL = 0;
 	outputMarkers = 0;
