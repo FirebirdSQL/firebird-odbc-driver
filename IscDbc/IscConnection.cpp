@@ -2361,6 +2361,11 @@ void IscConnection::connectionFromEnvShare()
 	shareConnected = false;
 }
 
+bool IscConnection::isSharedTransaction()
+{
+	return shareConnected;
+}
+
 // Rolls back everything that is not committed, and forgets the parameters of SET TRANSACTION
 void IscConnection::resetTransactions( int isolation, int optTpb )
 {

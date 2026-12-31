@@ -247,6 +247,7 @@ public:
 	virtual EnvironmentShare* getEnvironmentShare() = 0;
 	virtual void		connectionToEnvShare() = 0;
 	virtual void		connectionFromEnvShare() = 0;
+	virtual bool		isSharedTransaction() = 0;
 	virtual void		resetSession() = 0;
 	virtual void		executeSettings( const char * sql ) = 0;
 	virtual void		resetTransactions( int isolation, int optTpb ) = 0;
