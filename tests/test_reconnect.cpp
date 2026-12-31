@@ -217,6 +217,37 @@ TEST_F(ReconnectTest, CreateDatabaseIsOnlyForOneConnection) {
     EXPECT_TRUE(Connect(settings + "DROP_DB=" + database + ";")) << Error(SQL_HANDLE_DBC, dbc);
 }
 
+// The path and the other values were written into the text of CREATE DATABASE as they were
+TEST_F(ReconnectTest, NewDatabaseWithAnApostropheInItsPath) {
+    const std::string settings = Without(Without(Without(base, "DATABASE"), "DBNAME"), "CHARSET");
+    ASSERT_TRUE(Connect(base)) << Error(SQL_HANDLE_DBC, dbc);
+    const std::string path = Run("SELECT MON$DATABASE_NAME FROM MON$DATABASE") + ".reconnect";
+    NewHandle();
+    if (!Connect(settings + "CREATE_DB=" + path + "4;")) GTEST_SKIP() << "Can't create a database: " << Error(SQL_HANDLE_DBC, dbc);
+    NewHandle();
+    EXPECT_TRUE(Connect(settings + "DROP_DB=" + path + "4;")) << Error(SQL_HANDLE_DBC, dbc);
+
+    const std::string database = path + "'5";
+    NewHandle();
+    EXPECT_FALSE(Connect(settings + "PageSize=16384 x;CREATE_DB=" + database + ";"));
+    NewHandle();
+    ASSERT_TRUE(Connect(settings + "CHARSET=UTF8;PageSize=16384;CREATE_DB=" + database + ";")) << Error(SQL_HANDLE_DBC, dbc);
+    EXPECT_EQ(Run("SELECT MON$PAGE_SIZE FROM MON$DATABASE"), "16384");
+    EXPECT_EQ(Run("SELECT TRIM(RDB$CHARACTER_SET_NAME) FROM RDB$DATABASE"), "UTF8");
+    NewHandle();
+    EXPECT_TRUE(Connect(settings + "DROP_DB=" + database + ";")) << Error(SQL_HANDLE_DBC, dbc);
+
+    // The embedded engine does not check the password; a server refuses it
+    const std::string anonymous = Without(Without(settings, "PWD"), "PASSWORD") + "PWD={it's wrong};";
+    NewHandle();
+    if (Connect(anonymous + "CREATE_DB=" + database + ";")) {
+        NewHandle();
+        EXPECT_TRUE(Connect(settings + "DROP_DB=" + database + ";")) << Error(SQL_HANDLE_DBC, dbc);
+    } else {
+        EXPECT_NE(Error(SQL_HANDLE_DBC, dbc).find("28000"), std::string::npos) << Error(SQL_HANDLE_DBC, dbc);
+    }
+}
+
 // SQLConnect took the database and everything else from the last connection
 TEST_F(ReconnectTest, UnknownDataSourceDoesNotConnect) {
     ASSERT_TRUE(Connect(base)) << Error(SQL_HANDLE_DBC, dbc);
