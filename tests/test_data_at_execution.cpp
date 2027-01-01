@@ -712,3 +712,26 @@ TEST_F(DataAtExecInvalidTest, RefusesInvalidArguments) {
     SQLGetData(hStmt, 1, SQL_C_SLONG, &rows, 0, nullptr);
     EXPECT_EQ(rows, 24);
 }
+
+// An empty value needs no pointer
+TEST_F(DataAtExecInvalidTest, EmptyPieceWithoutPointer) {
+    TempTable table(this, "ODBC_TEST_PUT", "NAME VARCHAR(20)");
+    SQLLEN length = SQL_DATA_AT_EXEC;
+    for (SQLSMALLINT type : {SQL_C_CHAR, SQL_C_WCHAR, SQL_C_BINARY}) {
+        SCOPED_TRACE(type);
+        ReallocStmt();
+        ASSERT_EQ(SQLPrepare(hStmt, (SQLCHAR*)"INSERT INTO ODBC_TEST_PUT (NAME) VALUES (?)", SQL_NTS), SQL_SUCCESS);
+        ASSERT_EQ(SQLBindParameter(hStmt, 1, SQL_PARAM_INPUT, type, SQL_VARCHAR, 20, 0, (SQLPOINTER)1, 0, &length), SQL_SUCCESS);
+        SQLPOINTER token = nullptr;
+        ASSERT_EQ(SQLExecute(hStmt), SQL_NEED_DATA);
+        ASSERT_EQ(SQLParamData(hStmt, &token), SQL_NEED_DATA);
+        EXPECT_EQ(SQLPutData(hStmt, nullptr, 0), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+        EXPECT_EQ(SQLParamData(hStmt, &token), SQL_SUCCESS) << GetOdbcError(SQL_HANDLE_STMT, hStmt);
+    }
+    ReallocStmt();
+    ExecDirect("SELECT COUNT(*) FROM ODBC_TEST_PUT WHERE NAME = ''");
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    SQLINTEGER rows = 0;
+    SQLGetData(hStmt, 1, SQL_C_SLONG, &rows, 0, nullptr);
+    EXPECT_EQ(rows, 3);
+}

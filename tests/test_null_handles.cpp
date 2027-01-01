@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -691,4 +692,36 @@ TEST_F(StringHelpersTest, CopyDescRefusesANullTargetOrSource) {
     ASSERT_TRUE(descriptor);
     EXPECT_EQ(copy(descriptor, SQL_NULL_HDESC), SQL_INVALID_HANDLE);
     EXPECT_EQ(copy(SQL_NULL_HDESC, descriptor), SQL_INVALID_HANDLE);
+}
+
+// The driver manager refuses these itself, but not every program has one
+TEST_F(StringHelpersTest, StatementTextWithInvalidLengthRejected) {
+    using Wide_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLWCHAR*, SQLINTEGER);
+    using Narrow_t = SQLRETURN (SQL_API*)(SQLHSTMT, SQLCHAR*, SQLINTEGER);
+    // On the heap and without a terminator: AddressSanitizer notices when more is read
+    const std::string text = "SELECT 1 FROM RDB$DATABASE";
+    std::vector<SQLWCHAR> wide(text.begin(), text.end());
+    std::vector<SQLCHAR> narrow(text.begin(), text.end());
+    for (const char* name : {"SQLPrepareW", "SQLExecDirectW"}) {
+        SCOPED_TRACE(name);
+        auto call = getDriverFunc<Wide_t>(name);
+        ASSERT_NE(call, nullptr);
+        for (int length : {0, -2, -5, -100000}) {
+            EXPECT_EQ(call(stmt, wide.data(), length), SQL_ERROR) << length;
+            ExpectState("HY090");
+        }
+        EXPECT_EQ(call(stmt, nullptr, SQL_NTS), SQL_ERROR);
+        ExpectState("HY009");
+    }
+    for (const char* name : {"SQLPrepare", "SQLExecDirect"}) {
+        SCOPED_TRACE(name);
+        auto call = getDriverFunc<Narrow_t>(name);
+        ASSERT_NE(call, nullptr);
+        for (int length : {0, -2, -5, -100000}) {
+            EXPECT_EQ(call(stmt, narrow.data(), length), SQL_ERROR) << length;
+            ExpectState("HY090");
+        }
+        EXPECT_EQ(call(stmt, nullptr, SQL_NTS), SQL_ERROR);
+        ExpectState("HY009");
+    }
 }
