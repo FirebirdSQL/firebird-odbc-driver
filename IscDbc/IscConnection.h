@@ -104,6 +104,7 @@ public:
 	EnvironmentShare* getEnvironmentShare();
 	virtual void connectionToEnvShare();
 	virtual void connectionFromEnvShare();
+	virtual bool isSharedTransaction() override;
 	virtual void resetTransactions( int isolation, int optTpb );
 	virtual void resetSession();
 	virtual void executeSettings( const char * sql );

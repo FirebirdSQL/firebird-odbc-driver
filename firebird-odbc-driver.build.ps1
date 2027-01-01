@@ -456,7 +456,7 @@ task test build, build-test-databases, install, {
 	}
 
 	# These tests disturb the others when all use the same server. There they run alone, after them.
-	$killingTests = 'CommitFirst/LostConnectionTest'
+	$killingTests = @('CommitFirst/LostConnectionTest.', 'DtcTest.LostWork')
 	$aloneConfigs = @()
 	if ($DatabaseHost -and $Sanitizer -ne 'Tsan') {
 		$aloneConfigs = @($testConfigs | Where-Object { -not $_.Filter -or $_.Filter -eq '*' })
@@ -484,13 +484,18 @@ task test build, build-test-databases, install, {
 		} elseif ($cfg.Filter) {
 			# In one process, which is much faster than CTest with a process for each test
 			$command = $testExe
-			$without = if ($aloneConfigs -contains $cfg) { "-$killingTests.*" } else { '' }
+			# The tests of distributed transactions don't depend on the character set, and
+			# hang when they share a process: only the UTF8 configuration runs them, with CTest.
+			$excluded = @()
+			if ($cfg.Filter -eq '*') { $excluded += 'DtcTest.*' }
+			if ($aloneConfigs -contains $cfg) { $excluded += $killingTests | ForEach-Object { "$_*" } }
+			$without = if ($excluded) { '-' + ($excluded -join ':') } else { '' }
 			$arguments = @("--gtest_filter=$($cfg.Filter)$without")
 		} else {
 			# The primary (UTF8) configuration
 			$command = 'ctest'
 			$arguments = @('--test-dir', $BuildDir, '-C', $Configuration, '--output-on-failure')
-			if ($aloneConfigs) { $arguments += @('-E', $killingTests) }
+			if ($aloneConfigs) { $arguments += @('-E', (($killingTests | ForEach-Object { [regex]::Escape($_) }) -join '|')) }
 		}
 
 		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
@@ -531,11 +536,18 @@ task test build, build-test-databases, install, {
 			print Green "Passed in $([int]($run.Process.ExitTime - $run.Started).TotalSeconds) s: $($run.Label)"
 		}
 	}
-	foreach ($cfg in $aloneConfigs) {
-		print Cyan "--- Tests that kill a connection: $($cfg.Label) ---"
+	foreach ($cfg in $testConfigs) {
+		$aloneTests = @()
+		if ($aloneConfigs -contains $cfg) { $aloneTests += $killingTests }
+		# Those that the UTF8 configuration left out because it ran in one process
+		if ($mainFilter -and $cfg -eq $testConfigs[0]) { $aloneTests += 'DtcTest.' }
+		if (-not $aloneTests) { continue }
+		print Cyan "--- Tests that run alone: $($cfg.Label) ---"
 		$env:FIREBIRD_ODBC_CONNECTION = "Driver={$DriverName};Database=$DatabaseHost$($cfg.Database);UID=SYSDBA;PWD=masterkey;CHARSET=$($cfg.Charset);CLIENT=$script:ClientPath"
-		& $testExe "--gtest_filter=$killingTests.*" | Out-Host
-		if ($LASTEXITCODE -ne 0) { $failed += "$($cfg.Label), tests that kill a connection" }
+		# CTest starts a process for each test. The tests of distributed transactions hang without it.
+		$pattern = ($aloneTests | ForEach-Object { [regex]::Escape($_) }) -join '|'
+		& ctest --test-dir $BuildDir -C $Configuration --output-on-failure --timeout 120 --no-tests=error -R $pattern | Out-Host
+		if ($LASTEXITCODE -ne 0) { $failed += "$($cfg.Label), tests that run alone" }
 	}
 	assert (-not $failed) "Failed test runs: $($failed -join '; ')"
 

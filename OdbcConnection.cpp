@@ -377,6 +377,7 @@ OdbcConnection::OdbcConnection(OdbcEnv *parent)
 #ifdef _WINDOWS
 #if _MSC_VER > 1000
 	enlistConnect = false;
+	enlistment = NULL;
 #endif // _MSC_VER > 1000
 #endif // _WINDOWS
 
@@ -427,6 +428,10 @@ OdbcConnection::~OdbcConnection()
 void OdbcConnection::releaseObjects()
 {
 	// SQLDisconnect and the destructor both come here
+#if defined(_WINDOWS) && _MSC_VER > 1000
+	releaseEnlistment();
+#endif
+
 	if ( userEvents )
 		userEvents->release();
 	userEvents = NULL;
@@ -563,7 +568,10 @@ SQLRETURN OdbcConnection::sqlSetConnectAttr( SQLINTEGER attribute, SQLPOINTER va
 							  "Unable start DTC transaction : library 'xolehlp.dll' failed to load" );
 		}
 
-		enlistTransaction( value );
+		if ( !enlistTransaction( value ) )
+			return sqlReturn( SQL_ERROR,
+							  "HY000",
+							  "Unable to enlist the connection in the DTC transaction" );
 		autoCommit = false;
 		if ( connection )
 			connection->setAutoCommit( autoCommit );

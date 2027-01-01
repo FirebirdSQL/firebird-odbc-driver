@@ -32,21 +32,13 @@ namespace OdbcJdbcLibrary {
 
 class ResourceManagerSink: public CComObjectRoot, public IResourceManagerSink
 {
-	TransactionResourceAsync * tranResourceAsync;
-
 public:
 
 BEGIN_COM_MAP( ResourceManagerSink )
 	COM_INTERFACE_ENTRY( IResourceManagerSink )
 END_COM_MAP()
 
-	ResourceManagerSink( void );
-	~ResourceManagerSink( void );
-
-public:
-
 	STDMETHODIMP TMDown( void );
-	void setResourceAsync( TransactionResourceAsync * ptResAsync );
 
 };
   
