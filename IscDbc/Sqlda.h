@@ -26,10 +26,25 @@
 #define _SQLDA_H_INCLUDED_
 
 #include <vector>
+#include <cstring>
 #include "IscArray.h"
 #include <sqltypes.h>
 
 namespace IscDbcLibrary {
+
+// The slot of a BLOB or array in a row keeps a pointer while the row is in the cache of
+// a static cursor. A row is aligned for an ISC_QUAD, not for a pointer.
+inline void* loadCursorPointer(const void* slot)
+{
+	void* value;
+	std::memcpy(&value, slot, sizeof(value));
+	return value;
+}
+
+inline void storeCursorPointer(void* slot, void* value)
+{
+	std::memcpy(slot, &value, sizeof(value));
+}
 
 struct SqlProperties
 {

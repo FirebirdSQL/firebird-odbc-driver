@@ -158,18 +158,18 @@ public:
 						for (unsigned i = 0; i < rowBlock.size(); ++i)
 						{
 							auto& row = rowBlock.rows.at(i);
-							auto* pt = &row.at(var.offsetData);
+							auto* pt = loadCursorPointer(&row.at(var.offsetData));
 
-							if (pt && *(intptr_t*)pt)
+							if (pt)
 							{
 								if (var.sqltype == SQL_ARRAY)
 								{
-									free(((CAttrArray*)*(intptr_t*)pt)->arrBufData);
-									delete (CAttrArray*)*(intptr_t*)pt;
+									free(static_cast<CAttrArray*>(pt)->arrBufData);
+									delete static_cast<CAttrArray*>(pt);
 								}
 								else
 								{
-									delete (IscBlob*)*(intptr_t*)pt;
+									delete static_cast<IscBlob*>(pt);
 								}
 							}
 						}
@@ -189,20 +189,20 @@ public:
 			{
 				auto & var = sqlvar.at( numColumnBlob[n] );
 				if ( *var.sqlind == -1 )
-					*(intptr_t*)var.sqldata = 0;
+					storeCursorPointer(var.sqldata, nullptr);
 				else if ( (var.sqltype) == SQL_ARRAY )
 				{
 					CAttrArray * ptArr = new CAttrArray;
 					IscArray iscArr(statement,&var);
 					iscArr.getBytesFromArray();
 					iscArr.detach(ptArr);
-					*(intptr_t*)var.sqldata = (intptr_t)ptArr;
+					storeCursorPointer(var.sqldata, ptArr);
 				}
 				else if ( var.sqltype == SQL_BLOB )
 				{
 					IscBlob * ptBlob = new IscBlob (statement, var.sqldata, var.sqlsubtype);
 					ptBlob->fetchBlob();
-					*(intptr_t*)var.sqldata = (intptr_t)ptBlob;
+					storeCursorPointer(var.sqldata, ptBlob);
 				}
 			}
 		}
@@ -507,12 +507,8 @@ void Sqlda::mapSqlAttributes( IscStatement *stmt )
 	if( !sqlvar.empty() && sqlvar.size() != columnsCount )
 		throw SQLEXCEPTION(RUNTIME_ERROR, "Sqlda::mapSqlAttributes(): incorrect columnsCount");
 
-	if (sqlvar.empty()) {
-		sqlvar.resize(columnsCount);
-	}
-	else {
-		std::fill(sqlvar.begin(), sqlvar.end(), CAttrSqlVar{});
-	}
+	sqlvar.clear();		// frees the array attributes of the previous statement
+	sqlvar.resize(columnsCount);
 
 	ThrowStatusWrapper status( connection->GDS->_status );
 	try
