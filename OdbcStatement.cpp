@@ -243,6 +243,20 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 
 OdbcStatement::~OdbcStatement()
 {
+	if ( closed )
+		return;		// close() has freed everything else
+
+	OdbcDesc *own[] = { saveApplicationRowDescriptor, saveApplicationParamDescriptor,
+						implementationRowDescriptor, implementationParamDescriptor };
+	close();
+	connection->statementDeleted (this);
+	for ( OdbcDesc *descriptor : own )
+		delete descriptor;
+}
+
+// Frees everything but the descriptors of the statement, which the connection also keeps
+void OdbcStatement::close()
+{
 	if ( isBusy() )
 	{
 		sqlCancel();
@@ -253,25 +267,31 @@ OdbcStatement::~OdbcStatement()
 	// Descriptors of the program stay as they are
 	applicationRowDescriptor = saveApplicationRowDescriptor;
 	applicationParamDescriptor = saveApplicationParamDescriptor;
-	releaseBindings();
-	releaseParameters();
 	try
 	{
+		releaseBindings();
+		releaseParameters();
 		releaseStatement();
 	}
-	catch ( std::exception ) { }
+	catch ( ... ) { }
 	statement->release();
-	delete applicationRowDescriptor;
-	delete applicationParamDescriptor;
-	delete implementationRowDescriptor;
-	delete implementationParamDescriptor;
-	delete implementationGetDataDescriptor;
+	statement = NULL;
 	delete convert;
+	convert = NULL;
 	delete listBindIn;
+	listBindIn = NULL;
 	delete listBindOut;
+	listBindOut = NULL;
 	delete listBindGetData;
-	connection->statementDeleted (this);
+	listBindGetData = NULL;
+	delete implementationGetDataDescriptor;
+	implementationGetDataDescriptor = NULL;
 	delete bulkInsert;
+	bulkInsert = NULL;
+
+	// SQLCancel does not take the lock of the connection
+	std::lock_guard<std::mutex> lock( callMutex );
+	closed = true;
 }
 
 void OdbcStatement::beginServerCall()
@@ -3329,6 +3349,8 @@ SQLRETURN OdbcStatement::cancelledBeforeStart( SQLUSMALLINT functionId )
 SQLRETURN OdbcStatement::sqlCancel()
 {
 	std::unique_lock<std::mutex> lock( callMutex );
+	if ( closed )
+		return SQL_INVALID_HANDLE;
 	const bool busy = isBusy();
 
 	// The thread of the asynchronous call may still have to begin
@@ -3482,13 +3504,18 @@ SQLRETURN OdbcStatement::sqlGetStmtAttr(int attribute, SQLPOINTER ptr, int buffe
 		switch (attribute)
 		{
 		case SQL_FBGETSTMT_PLAN:
-			return statement->getStmtPlan(ptr,bufferLength,(int*)lengthPtr);
-
 		case SQL_FBGETSTMT_TYPE:
-			return statement->getStmtType(ptr,bufferLength,(int*)lengthPtr);
-
 		case SQL_FBGETSTMT_INFO:
-			return statement->getStmtInfoCountRecords(ptr,bufferLength,(int*)lengthPtr);
+			{
+				int unused = 0;
+				int *length = lengthPtr ? (int*)lengthPtr : &unused;
+				const int rc = attribute == SQL_FBGETSTMT_PLAN ? statement->getStmtPlan (ptr, bufferLength, length)
+							 : attribute == SQL_FBGETSTMT_TYPE ? statement->getStmtType (ptr, bufferLength, length)
+							 : statement->getStmtInfoCountRecords (ptr, bufferLength, length);
+				if ( rc < 0 )
+					return sqlReturn (SQL_ERROR, "HY000", "Unable to read the statement information");
+				return sqlSuccess();
+			}
 
 		case SQL_ATTR_APP_ROW_DESC:
 			value = (intptr_t) applicationRowDescriptor;

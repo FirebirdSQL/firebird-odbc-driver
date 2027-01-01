@@ -175,6 +175,7 @@ public:
 	~OdbcStatement();
 	bool hasUnboundColumn( bool blob );
 	bool changesOtherRow();
+	void close();
 	bool isStaticCursor(){ return cursorType != SQL_CURSOR_FORWARD_ONLY && cursorScrollable == SQL_SCROLLABLE || isResultSetFromSystemCatalog; }
 	int getCurrentFetched(){ return countFetched; }
 	bool getSchemaFetchData(){ return applicationRowDescriptor->headBindType != SQL_BIND_BY_COLUMN; }

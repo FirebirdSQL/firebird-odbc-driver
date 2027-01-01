@@ -107,6 +107,8 @@ public:
 	virtual void resetTransactions( int isolation, int optTpb );
 	virtual void resetSession();
 	virtual void executeSettings( const char * sql );
+	virtual bool isSharedTransaction() override;
+	bool hasActiveCursor();
 	int	getUseAppOdbcVersion () { return useAppOdbcVersion; }
 	void setUseAppOdbcVersion ( int appOdbcVersion ) { useAppOdbcVersion = appOdbcVersion; }
 	JString getDatabaseServerName();

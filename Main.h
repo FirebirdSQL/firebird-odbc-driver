@@ -56,6 +56,9 @@ void trace (const char *msg);
 // LOCK_... only lock. GUARD_... return from the function if the handle is null or busy
 // with an asynchronous call, and then lock.
 
+// SQLDisconnect may have freed the handle while this thread waited for the lock
+#define CHECK_OPEN(arg)			if ( ((OdbcObject*)arg)->closed ) return (SQLRETURN)SQL_INVALID_HANDLE
+
 #if(DRIVER_LOCKED_LEVEL == DRIVER_LOCKED_LEVEL_ENV)
 
 #define GUARD					SafeDllThread wt
@@ -69,13 +72,13 @@ void trace (const char *msg);
 
 #define GUARD					SafeDllThread wt
 #define LOCK_ENV(arg)			SafeEnvThread wt((OdbcEnv*)arg)
-#define LOCK_HSTMT(arg)			SafeConnectThread wt(((OdbcStatement*)arg)->connection)
+#define LOCK_HSTMT(arg)			SafeConnectThread wt(((OdbcStatement*)arg)->connection); CHECK_OPEN(arg)
 #define LOCK_HDBC(arg)			SafeConnectThread wt((OdbcConnection*)arg)
-#define LOCK_HDESC(arg)			SafeConnectThread wt(((OdbcDesc*)arg)->connection)
+#define LOCK_HDESC(arg)			SafeConnectThread wt(((OdbcDesc*)arg)->connection); CHECK_OPEN(arg)
 #define LOCK_HTYPE(arg,arg1)	SafeConnectThread wt(												\
 									arg1==SQL_HANDLE_DBC ? (OdbcConnection*)arg:					\
 									arg1==SQL_HANDLE_STMT ? ((OdbcStatement*)arg)->connection:		\
-									arg1==SQL_HANDLE_DESC ? ((OdbcDesc*)arg)->connection : NULL )
+									arg1==SQL_HANDLE_DESC ? ((OdbcDesc*)arg)->connection : NULL ); CHECK_OPEN(arg)
 
 #endif
 
@@ -138,6 +141,7 @@ SQLRETURN runStatement( SQLHSTMT hStmt, SQLUSMALLINT functionId, F work )
 {
 	CHECK_HANDLE( hStmt );
 	OdbcStatement *statement = (OdbcStatement*)hStmt;
+	CHECK_OPEN( hStmt );
 
 	if ( statement->isBusy() )
 		return statement->pollAsyncCall( functionId );

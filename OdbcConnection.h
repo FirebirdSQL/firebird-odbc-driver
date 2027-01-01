@@ -33,6 +33,7 @@
 #include "AsyncCall.h"
 #include "OdbcDesc.h"
 #include "IscDbc/JString.h"
+#include "IscDbc/Mutex.h"
 #include "OdbcUserEvents.h"
 
 namespace OdbcJdbcLibrary {
@@ -102,6 +103,7 @@ public:
 	void updateResultEvents( char *updated );
 	void requeueEvents();
 	void releaseObjects();
+	void freeClosedObjects();
 
 	OdbcConnection(OdbcEnv *parent);
 	~OdbcConnection();
@@ -128,7 +130,15 @@ public:
 	Connection	*connection;
 	OdbcStatement*	statements;
 	OdbcDesc*	descriptors;
+	// Handles freed by the last SQLDisconnect
+	OdbcStatement*	closedStatements = NULL;
+	OdbcDesc*	closedDescriptors = NULL;
 	UserEvents	*userEvents;
+	// Serializes every operation performed through this connection handle
+	// (statements, connect/disconnect, end-tran). It lives in OdbcConnection
+	// (not in the IscConnection attachment) so that SQLDisconnect / free can
+	// exclude concurrent calls without destroying a mutex that is still held.
+	classMutex::Mutex	mutex;
 	bool		connected;
 	bool		safeThread;
 	int			connectionTimeout;	// for this connection, from TIMEOUT or loginTimeout
@@ -189,21 +199,43 @@ public:
 class SafeConnectThread
 {
 	OdbcConnection * connection;
+	EnvironmentShare * share;
 public:
 	SafeConnectThread(OdbcConnection * connect)
 	{
-		if(connect && connect->safeThread && connect->connected)
+		share = NULL;
+		if(connect && connect->safeThread)
 		{
 			connection=connect;
 			connection->Lock();
+
+			// A connection that joined the shared transaction (DTC) also takes
+			// the common EnvShare lock, so no other member executes while this
+			// one does and no SQLEndTran can end the shared ITransaction
+			// mid-operation. Lock order: connection -> EnvShare. The global
+			// EnvironmentShare outlives every connection, so unlocking it in
+			// the destructor is safe even if this operation tore the connection
+			// down (e.g. SQLDisconnect).
+			if ( connection->connection && connection->connection->isSharedTransaction() )
+			{
+				share = connection->connection->getEnvironmentShare();
+				if ( share )
+					share->lockShare();
+				else
+					share = NULL;
+			}
 		}
 		else
 			connection = NULL;
 	}
 	~SafeConnectThread()
 	{
-		if(connection && connection->connected)
+		if(connection)
+		{
+			if(share)
+				share->unlockShare();
 			connection->UnLock();
+		}
 	}
 };
 

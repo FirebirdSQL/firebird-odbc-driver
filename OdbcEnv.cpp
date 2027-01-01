@@ -133,6 +133,17 @@ SQLRETURN OdbcEnv::sqlEndTran(int operation)
 		for (OdbcConnection *connection = connections; connection;
 			 connection = (OdbcConnection*) connection->next)
 			{
+			// Skip handles that are not connected (e.g. still connecting with a
+			// dialog, or already disconnected): waiting on their connection lock
+			// would stall SQLEndTran(ENV) on connections that have no
+			// transaction to end.
+			if ( !connection->connected )
+				continue;
+
+			// Lock order: environment -> connection (the environment lock is
+			// already held by the caller). Excludes concurrent operations on
+			// each connection while its transaction is committed/rolled back.
+			SafeConnectThread connectGuard (connection);
 			SQLRETURN retcode = connection->sqlEndTran (operation);
 			if (retcode != SQL_SUCCESS)
 				ret = retcode;

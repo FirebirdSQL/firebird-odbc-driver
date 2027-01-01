@@ -191,6 +191,12 @@ class EnvironmentShare
 public:
 	virtual int			getCountConnection () = 0;
 	virtual void		sqlEndTran(int operation) = 0;
+	// Lock/unlock the common mutex that serializes the shared transaction's
+	// lifecycle. Operations on a connection that joined the shared transaction
+	// take this lock (connection -> EnvShare) so a member cannot execute while
+	// another member (or SQLEndTran) ends the shared ITransaction.
+	virtual void		lockShare() = 0;
+	virtual void		unlockShare() = 0;
 };
 
 class Connection  
@@ -250,6 +256,10 @@ public:
 	virtual void		resetSession() = 0;
 	virtual void		executeSettings( const char * sql ) = 0;
 	virtual void		resetTransactions( int isolation, int optTpb ) = 0;
+	// True while this connection participates in the shared transaction
+	// (SQL_ATTR_HANDLE_DBC_SHARE). Its operations then also take the common
+	// EnvironmentShare lock.
+	virtual bool		isSharedTransaction() = 0;
 	virtual int			getUseAppOdbcVersion () = 0;
 	virtual void		setUseAppOdbcVersion ( int appOdbcVersion ) = 0;
 	virtual int			getConnectionCharsetCode() = 0;
@@ -429,8 +439,6 @@ public:
 	virtual bool supportsBatchUpdates() = 0;
 	virtual ResultSet* getUDTs(const char* catalog, const char* schemaPattern, const char* typeNamePattern, int* types) = 0;
 	virtual bool supportsStatementMetaData() = 0;
-	virtual void LockThread() = 0;
-	virtual void UnLockThread() = 0;
 
 	virtual int		objectVersion() = 0;
 };

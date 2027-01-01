@@ -65,6 +65,8 @@
 #ifdef _WINDOWS
 #include <windows.h>
 #endif
+#include <functional>
+#include <utility>
 #include <stdio.h>
 #include <locale.h>
 #include "OdbcJdbc.h"
@@ -357,7 +359,8 @@ SQLRETURN SQL_API SQLDisconnect( SQLHDBC hDbc )
 
 	return runConnection( hDbc, SQL_API_SQLDISCONNECT, true, [=]()
 	{
-		LOCK_ENV( ((OdbcConnection*) hDbc)->env );
+		// Not the lock of the environment: a long statement would block every other connection
+		LOCK_HDBC( hDbc );
 		return ((OdbcConnection*) hDbc)->sqlDisconnect();
 	} );
 }
@@ -436,9 +439,25 @@ SQLRETURN SQL_API SQLFetch( SQLHSTMT hStmt )
 SQLRETURN SQL_API SQLFreeConnect( SQLHDBC hDbc )
 {
 	TRACE ("SQLFreeconnect");
-	GUARD_HDBC( hDbc );
+	CHECK_HANDLE( hDbc );
+	REFUSE_BUSY( (OdbcConnection*) hDbc );
 
-	delete (OdbcConnection*) hDbc;
+	OdbcConnection *connection = (OdbcConnection*) hDbc;
+	OdbcEnv *env = connection->env;
+
+	// Environment lock protects the connection list (the destructor unlinks the
+	// connection via env->connectionClosed). The connection lock excludes any
+	// concurrent operation on this connection: we acquire it, then release only
+	// the connection lock before deleting, so no held mutex is destroyed. The
+	// environment lock stays held through the delete so the unlink happens
+	// under it.
+	{
+		SafeEnvThread envGuard (env);
+		connection->Lock();
+		connection->UnLock();
+		delete connection;
+	}
+
 	return SQL_SUCCESS;
 }
 
@@ -1298,9 +1317,18 @@ SQLRETURN SQL_API SQLColAttribute( SQLHSTMT hStmt, SQLUSMALLINT columnNumber,
 SQLRETURN SQL_API SQLCopyDesc( SQLHDESC sourceDescHandle, SQLHDESC targetDescHandle )
 {
 	TRACE ("SQLCopyDesc");
-	GUARD_HDESC( sourceDescHandle );
-
+	CHECK_HANDLE( sourceDescHandle );
 	CHECK_HANDLE( targetDescHandle );
+
+	// Both connections are locked, always in the same order
+	OdbcConnection *first = ((OdbcDesc*)sourceDescHandle)->connection;
+	OdbcConnection *second = ((OdbcDesc*)targetDescHandle)->connection;
+	if ( std::less<OdbcConnection*>()( second, first ) )
+		std::swap( first, second );
+	SafeConnectThread firstGuard( first );
+	SafeConnectThread secondGuard( second != first ? second : NULL );
+	CHECK_OPEN( sourceDescHandle );
+	CHECK_OPEN( targetDescHandle );
 
 	return reportErrors( targetDescHandle, [&]
 	{
@@ -1365,8 +1393,18 @@ SQLRETURN SQL_API SQLFreeHandle( SQLSMALLINT handleType, SQLHANDLE handle )
 	case SQL_HANDLE_DBC:
 		{
 			REFUSE_BUSY( (OdbcConnection*) handle );
-			GUARD_ENV( ((OdbcConnection*) handle)->env );
-			delete (OdbcConnection*) handle;
+			OdbcConnection *connection = (OdbcConnection*) handle;
+			OdbcEnv *env = connection->env;
+
+			// Same scheme as SQLFreeConnect: hold the environment lock through
+			// the delete (the destructor unlinks via env->connectionClosed),
+			// releasing only the connection lock before destroying the object.
+			{
+				SafeEnvThread envGuard (env);
+				connection->Lock();
+				connection->UnLock();
+				delete connection;
+			}
 		}
 		break;
 

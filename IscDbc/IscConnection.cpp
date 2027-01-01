@@ -322,6 +322,12 @@ UserEvents* IscConnection::prepareUserEvents( PropertiesEvents *context, callbac
 
 void IscConnection::commit()
 {
+	if ( shareConnected )
+	{
+		environmentShare.commit();
+		return;
+	}
+
 	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
@@ -344,6 +350,12 @@ void IscConnection::commit()
 
 void IscConnection::rollback()
 {
+	if ( shareConnected )
+	{
+		environmentShare.rollback();
+		return;
+	}
+
 	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
@@ -2509,6 +2521,21 @@ void IscConnection::executeSettings( const char * sql )
 	}
 }
 
+bool IscConnection::isSharedTransaction()
+{
+	return shareConnected;
+}
+
+bool IscConnection::hasActiveCursor()
+{
+	FOR_OBJECTS (IscStatement*, statement, &statements)
+		if ( statement->isActiveCursor() )
+			return true;
+	END_FOR;
+
+	return false;
+}
+
 JString IscConnection::getDatabaseServerName()
 {
 	if ( attachment->databaseServerName.IsEmpty() )
@@ -2560,6 +2587,15 @@ CallableStatement* IscConnection::prepareCall(const char * sqlString)
 
 void IscConnection::commitAuto()
 {
+	// The shared transaction is one ITransaction used by every member, so the
+	// decision to retain (any member has an open cursor) must look at all of
+	// them, not just this connection's statements.
+	if ( shareConnected )
+	{
+		environmentShare.sqlEndTran(0); // SQL_COMMIT
+		return;
+	}
+
 	bool callRetaining = false;
 
 	FOR_OBJECTS (IscStatement*, statement, &statements)
@@ -2577,6 +2613,12 @@ void IscConnection::commitAuto()
 
 void IscConnection::rollbackAuto()
 {
+	if ( shareConnected )
+	{
+		environmentShare.sqlEndTran(1); // SQL_ROLLBACK
+		return;
+	}
+
 	bool callRetaining = false;
 
 	FOR_OBJECTS (IscStatement*, statement, &statements)
@@ -2599,6 +2641,12 @@ int IscConnection::getDatabaseDialect()
 
 void IscConnection::commitRetaining()
 {
+	if ( shareConnected )
+	{
+		environmentShare.commitRetaining();
+		return;
+	}
+
 	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
@@ -2620,6 +2668,12 @@ void IscConnection::commitRetaining()
 
 void IscConnection::rollbackRetaining()
 {
+	if ( shareConnected )
+	{
+		environmentShare.rollbackRetaining();
+		return;
+	}
+
 	Uninterruptible protect( this );
 	InfoTransaction	&tr = transactionInfo;
 
