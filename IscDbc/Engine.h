@@ -27,8 +27,8 @@ typedef wchar_t			WCHAR;
 #endif
 
 #define OFFSET(type,fld)	(int)&(((type)0)->fld)
-#define MAX(a,b)			((a > b) ? a : b)
-#define MIN(a,b)			((a < b) ? a : b)
+#define MAX(a,b)			(((a) > (b)) ? (a) : (b))
+#define MIN(a,b)			(((a) < (b)) ? (a) : (b))
 #define ABS(n)				(((n) >= 0) ? (n) : -(n))
 #define MASK(n)				(1 << (n))
 #define ISLOWER(c)			(c >= 'a' && c <= 'z')
