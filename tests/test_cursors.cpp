@@ -571,6 +571,25 @@ TEST_F(SetPositionTest, PositionedUpdateNeedsTheLastRow) {
     EXPECT_EQ(ValForId(3), "three");
 }
 
+// Right after a fetch the current row of a block is the first one, but the server has
+// sent the whole block: without SQLSetPos the last row would be changed
+TEST_F(SetPositionTest, PositionedUpdateOfABlockWithoutSetPos) {
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0), SQL_SUCCESS);
+    ReallocStmt();
+    ASSERT_EQ(SQLSetCursorName(hStmt, (SQLCHAR*)"POS_CUR", SQL_NTS), SQL_SUCCESS);
+    ASSERT_EQ(SQLSetStmtAttr(hStmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)2, 0), SQL_SUCCESS);
+    ExecDirect("SELECT ID, VAL FROM ODBC_TEST_SETPOS FOR UPDATE");
+    ASSERT_EQ(SQLFetch(hStmt), SQL_SUCCESS);
+    SQLHSTMT update = AllocExtraStmt();
+    EXPECT_EQ(SQLExecDirect(update, (SQLCHAR*)"UPDATE ODBC_TEST_SETPOS SET VAL = 'new' WHERE CURRENT OF POS_CUR", SQL_NTS), SQL_ERROR);
+    EXPECT_EQ(GetSqlState(SQL_HANDLE_STMT, update), "HY109");
+    SQLFreeHandle(SQL_HANDLE_STMT, update);
+    SQLFreeStmt(hStmt, SQL_CLOSE);
+    Commit();
+    ASSERT_EQ(SQLSetConnectAttr(hDbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0), SQL_SUCCESS);
+    EXPECT_EQ(ValForId(2), "val2");
+}
+
 // What the package "odbc" of Node.js does with fetchSize: the numbers are bound, the blobs
 // come from SQLGetData. Every row had the blob of the last one, and later an error.
 TEST_F(SetPositionTest, BlobsOfAForwardOnlyBlock) {

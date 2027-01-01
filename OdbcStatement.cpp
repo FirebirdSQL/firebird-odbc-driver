@@ -192,6 +192,9 @@ OdbcStatement::OdbcStatement(OdbcConnection *connect, int statementNumber)
 	maxRows = 0;
 	forwardRowsFetched = 0;
 	forwardRow = 0;
+	rowsInRowset = 0;
+	rowInRowset = 0;
+	rowChosen = false;
 	closeCursorAtEnd = false;
 	maxLength = 0;
 	callDepth = 0;
@@ -1215,6 +1218,7 @@ SQLRETURN OdbcStatement::fetchData( int nCountRow )
 	rowsInRowset = 0;
 	rowNumber = forwardRowsFetched;		// SQLSetPos may have moved it
 	forwardRow = 0;
+	rowChosen = false;
 	keptRows.clear();
 
 	try
@@ -1815,6 +1819,7 @@ SQLRETURN OdbcStatement::sqlSetPos (SQLUSMALLINT row, SQLUSMALLINT operation, SQ
 			if ( !keptRows.empty() )
 				resultSet->restoreRow( keptRows.data() + keptRows.size() / rowsInRowset * ( row - 1 ) );
 			forwardRow = row == rowsInRowset ? 0 : row;
+			rowChosen = true;
 			rowNumber = forwardRowsFetched - rowsInRowset + row;
 		}
 
@@ -4513,7 +4518,9 @@ bool OdbcStatement::changesOtherRow()
 
 	for ( OdbcStatement *other = connection->statements; other; other = (OdbcStatement*)other->next )
 	{
-		if ( !other->forwardRow )
+		// Until SQLSetPos chooses a row, the current row of a block is its first one
+		if ( !other->forwardRow
+			&& !(other->rowsInRowset > 1 && !other->rowChosen && !other->isStaticCursor()) )
 			continue;
 
 		for ( const char *text = sqlPrepareString; *text; ++text )
