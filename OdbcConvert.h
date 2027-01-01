@@ -97,6 +97,11 @@ public:
 public:
 	bool isIdentity(){ return bIdentity; }
 	SQLLEN &getBindOffsetPtrTo() { return *bindOffsetPtrTo; }
+	// Numbers that must fit their target; 22003 if they don't, 01S07 if decimals are lost
+	int fractionLost(const DescRecord* to);
+	template<typename Target, typename Source>
+	int storeNumber(DescRecord* from, DescRecord* to, Target* target, Source value);
+	template<class Target, class Unit> int textToNumber(DescRecord* to, Target* target, const Unit* text, size_t length);
 	int notYetImplemented(DescRecord * from, DescRecord * to);
 	bool isWidenedParam(DescRecord * from, DescRecord * to);
 	ADRESS_FUNCTION getBigintParamFunction(DescRecord * from, DescRecord * to);
