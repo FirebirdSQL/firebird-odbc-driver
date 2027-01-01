@@ -253,8 +253,6 @@ void Attachment::createDatabase(const char *dbName, Properties *properties)
 	if( !GDS )
 		loadClientLiblary( properties );
 
-	std::string sql = std::string( "CREATE DATABASE '" ) + dbName + "' ";
-
 	const char *dialect = properties->findValue ("dialect", NULL);
 
 	if ( dialect && *dialect == '1')
@@ -262,36 +260,57 @@ void Attachment::createDatabase(const char *dbName, Properties *properties)
 	else
 		databaseDialect = SQL_DIALECT_V6;
 
-	const char *user = properties->findValue ("user", NULL);
-
-	if (user && *user)
-		sql += std::string( "USER '" ) + user + "' ";
-
-	const char *password = properties->findValue ("password", NULL);
-
-	if (password && *password)
-		sql += std::string( "PASSWORD '" ) + password + "' ";
-
 	const char *pagesize = properties->findValue ("pagesize", NULL);
+	int pageBytes = 0;
 
 	if (pagesize && *pagesize)
-		sql += std::string( "PAGE_SIZE " ) + pagesize + " ";
+	{
+		// The server chooses the nearest size that it supports
+		if ( strspn( pagesize, "0123456789" ) != strlen( pagesize ) || strlen( pagesize ) > 6 )
+			throw SQLEXCEPTION ( RUNTIME_ERROR, "Invalid page size for the new database" );
+		pageBytes = atoi( pagesize );
+	}
 
-	const char *charset = properties->findValue ("charset", NULL);
-	if ( !charset )
-		charset = properties->findValue ("characterset", NULL);
-
-	if (charset && *charset)
-		sql += std::string( "DEFAULT CHARACTER SET " ) + charset + " ";
-
+	// The values go to the server as parameters. In the text of CREATE DATABASE, an
+	// apostrophe in the path or the password ended the literal.
 	ThrowStatusWrapper status( GDS->_status );
+	IXpbBuilder* dpb = nullptr;
 	try
 	{
+		dpb = GDS->_master->getUtilInterface()->getXpbBuilder( &status, IXpbBuilder::DPB, NULL, 0 );
+		dpb->insertInt( &status, isc_dpb_overwrite, 0 );
+		dpb->insertInt( &status, isc_dpb_sql_dialect, databaseDialect );
+
+		const char *user = properties->findValue ("user", NULL);
+
+		if (user && *user)
+			dpb->insertString( &status, isc_dpb_user_name, user );
+
+		const char *password = properties->findValue ("password", NULL);
+
+		if (password && *password)
+			dpb->insertString( &status, isc_dpb_password, password );
+
+		if (pageBytes)
+			dpb->insertInt( &status, isc_dpb_page_size, pageBytes );
+
+		const char *charset = properties->findValue ("charset", NULL);
+		if ( !charset )
+			charset = properties->findValue ("characterset", NULL);
+
+		if (charset && *charset)
+		{
+			dpb->insertString( &status, isc_dpb_set_db_charset, charset );
+			dpb->insertString( &status, isc_dpb_lc_ctype, charset );
+		}
+
 		databaseHandle =
-			GDS->_master->getUtilInterface()->executeCreateDatabase( &status, (unsigned)sql.length(), sql.c_str(), databaseDialect, nullptr );
+			GDS->_prov->createDatabase( &status, dbName, dpb->getBufferLength( &status ), dpb->getBuffer( &status ) );
+		dpb->dispose();
 	}
 	catch( const FbException& error )
 	{
+		if( dpb ) dpb->dispose();
 		const ISC_STATUS * statusVector = error.getStatus()->getErrors();
 		throw SQLEXCEPTION ( GDS->getSqlCode( statusVector ), statusVector [1], getIscStatusText( error.getStatus() ), GDS->getSqlState( statusVector ) );
 	}
