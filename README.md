@@ -11,8 +11,14 @@ Download the latest release from the [GitHub Releases](https://github.com/Firebi
 | Platform | Files |
 |----------|-------|
 | Windows x64 | `.msi` installer, `.zip` archive |
-| Linux x64 | `.tar.gz` archive |
+| Linux x64 and arm64 | `.tar.gz` archive, see [below](#linux-systems) |
 | macOS 12 and later, Apple silicon (arm64) | `.tar.gz` archive |
+
+### Linux systems
+
+The Linux packages need glibc 2.38 and the C++ library of GCC 13.1 or later. They are checked on Ubuntu 24.04 and 26.04, Debian 13 and AlmaLinux 10, which is compatible with RHEL 10. unixODBC has to be installed.
+
+On older systems the driver manager reports that it can't open the library. On Ubuntu 22.04 and Debian 12, use version 3.6.0, the last one with packages for them, or [build the driver](#build-from-sources) there. On RHEL 9 the packages of 3.6.0 don't load either, so it has to be built.
 
 ### Installing on macOS
 

@@ -38,8 +38,7 @@ jobs:
           # ── Windows x64 native ──────────────────────────────────────────────
           # python: also run the tests with pyodbc
           # dotnet: also run the tests with System.Data.Odbc of .NET
-          # crusher: also check the driver with odbc-crusher. Its binary for Linux
-          # doesn't run on ubuntu-22.04.
+          # crusher: also check the driver with odbc-crusher
           - os: windows-2022
             artifact-name: windows-x64-binaries
             firebird-version: '5.0.4'
@@ -64,13 +63,12 @@ jobs:
             artifact-name: windows-arm64-binaries
             firebird-branch: v5.0-release
 
-          # The released Linux binaries are built on ubuntu-22.04 on purpose: a
-          # driver needs at least the glibc it was linked against (2.34 there,
-          # 2.38 when built on 26.04), so a newer image would lock out Ubuntu
-          # 22.04, Debian 12 and RHEL 9. Everything else runs on 26.04.
+          # The released Linux binaries are built on ubuntu-24.04 on purpose: a
+          # driver doesn't load with an older C or C++ library than it was linked
+          # with. "Load the driver on other systems" checks those we support.
 
           # ── Linux x64 native ─────────────────────────────────────────────────
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             artifact-name: linux-x64-binaries
             firebird-version: '5.0.4'
           - os: ubuntu-26.04
@@ -84,11 +82,14 @@ jobs:
             crusher: true
 
           # ── Firebird 3 and 4 ─────────────────────────────────────────────────
-          # On Linux they need libncurses5, which only ubuntu-22.04 has.
-          - os: ubuntu-22.04
+          # legacy-ncurses: PSFirebird gets libncurses5 for them from the system's
+          # packages, and Ubuntu 22.04 was the last one that had it
+          - os: ubuntu-24.04
             firebird-version: '4.0.7'
-          - os: ubuntu-22.04
+            legacy-ncurses: true
+          - os: ubuntu-24.04
             firebird-version: '3.0.14'
+            legacy-ncurses: true
             python: true
             dotnet: true
           - os: windows-2022
@@ -99,7 +100,7 @@ jobs:
             crusher: true
 
           # ── Linux ARM64 native ──────────────────────────────────────────────
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-24.04-arm
             artifact-name: linux-arm64-binaries
             firebird-version: '5.0.4'
           - os: ubuntu-26.04-arm
@@ -112,8 +113,9 @@ jobs:
           - os: ubuntu-26.04
             firebird-version: '5.0.4'
             server: true
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             firebird-version: '3.0.14'
+            legacy-ncurses: true
             server: true
           - os: windows-2022
             firebird-version: '5.0.4'
@@ -153,6 +155,14 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+
+      # The priority keeps every other package from coming from there
+      - name: Add the packages of Ubuntu 22.04
+        if: matrix.legacy-ncurses
+        run: |
+          echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu jammy main universe' |
+            sudo tee /etc/apt/sources.list.d/jammy.list
+          printf 'Package: *\nPin: release n=jammy\nPin-Priority: 1\n' | sudo tee /etc/apt/preferences.d/jammy
 
       - name: Install unixODBC (Linux)
         if: runner.os == 'Linux'
@@ -219,6 +229,10 @@ jobs:
           if ('${{ matrix.crusher }}') { $crusherArgs['Crusher'] = $true }
           $task = if ('${{ steps.snapshot.outputs.missing }}') { 'build' } else { 'test' }
           Invoke-Build $task -Configuration $config @archArgs @sanitizerArgs @serverArgs @pythonArgs @dotnetArgs @crusherArgs -File ./firebird-odbc-driver.build.ps1
+
+      - name: Load the driver on other systems
+        if: runner.os == 'Linux' && matrix.artifact-name
+        run: ./tests/check-linux-systems.sh build/libOdbcFb.so
 
       - name: Upload artifacts (Windows)
         if: runner.os == 'Windows' && matrix.artifact-name
