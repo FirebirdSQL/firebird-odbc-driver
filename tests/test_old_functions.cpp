@@ -396,8 +396,10 @@ TEST_F(OldFunctionsTest, ColAttributes) {
 // A data source with the settings of the connection string, but without user and password
 class DataSource {
 public:
-    // Test processes that run at the same time share the registry of Windows
-    const std::string name = "ODBC_TEST_" + std::to_string((long)PROCESS_ID);
+    // Test processes that run at the same time share the registry of Windows, and
+    // unixODBC remembers for some time what it has read
+    static int number() { static int last = 0; return ++last; }
+    const std::string name = "ODBC_TEST_" + std::to_string((long)PROCESS_ID) + "_" + std::to_string(number());
     bool created = true;
 
     explicit DataSource(const std::vector<std::pair<std::string, std::string>>& settings, const std::string& driver) {
@@ -413,7 +415,7 @@ public:
         const char* before = getenv("ODBCINI");
         hadFile = before != NULL;
         if (before) fileBefore = before;
-        file = "odbc_test_source_" + std::to_string((long)PROCESS_ID) + ".ini";
+        file = "odbc_test_source_" + name + ".ini";
         char folder[4096];
         if (getcwd(folder, sizeof(folder))) file = std::string(folder) + "/" + file;
         std::ofstream out(file);
@@ -487,6 +489,50 @@ TEST_F(DataSourceTest, ConnectW) {
         EXPECT_EQ(SQLExecDirect(statement, (SQLCHAR*)"SELECT 1 FROM RDB$DATABASE", SQL_NTS), SQL_SUCCESS) << Error(NULL, statement);
         SQLFreeStmt(statement, SQL_DROP);
         EXPECT_EQ(SQLDisconnect(dbc2), SQL_SUCCESS);
+    }
+}
+
+// The setting has the same name in a data source, and the connection string wins
+TEST_F(DataSourceTest, ColumnCharset) {
+#ifdef _WIN32
+    if (GetACP() == 1251) GTEST_SKIP() << "the code page is that of the column";
+    const bool always = false;
+#else
+    const bool always = true;
+#endif
+    source.reset();
+    const std::string login = ";UID=" + FromConnectionString("UID") + ";PWD=" + FromConnectionString("PWD");
+    const struct { const char* inSource; const char* inString; bool on; } cases[] = {
+        {"", "", false}, {"N", "", false}, {"Y", "", true}, {"Y", ";COLUMNCHARSET=N", false}, {"N", ";COLUMNCHARSET=Y", true},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(std::string(c.inSource) + c.inString);
+        source.reset(new DataSource({{"Dbname", FromConnectionString("DATABASE")}, {"CharacterSet", "NONE"},
+                                     {"Client", FromConnectionString("CLIENT")}, {"ColumnCharset", c.inSource}}, FromConnectionString("DRIVER")));
+        ASSERT_TRUE(source->created);
+        // The driver reads ODBCINI when it creates an environment
+        SQLHENV env2 = NULL;
+        SQLHDBC connection = NULL;
+        SQLHSTMT statement = NULL;
+        ASSERT_EQ(SQLAllocEnv(&env2), SQL_SUCCESS);
+        ASSERT_EQ(SQLAllocConnect(env2, &connection), SQL_SUCCESS);
+        std::string text = "DSN=" + source->name + login + c.inString;
+        const SQLRETURN connected = SQLDriverConnect(connection, NULL, (SQLCHAR*)&text[0], SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+        EXPECT_TRUE(SQL_SUCCEEDED(connected)) << Error(connection, NULL);
+        if (SQL_SUCCEEDED(connected)) {
+            EXPECT_EQ(SQLAllocStmt(connection, &statement), SQL_SUCCESS);
+            EXPECT_EQ(SQLExecDirect(statement, (SQLCHAR*)"SELECT CAST(_WIN1251 x'C6' AS VARCHAR(5) CHARACTER SET WIN1251) FROM RDB$DATABASE", SQL_NTS), SQL_SUCCESS) << Error(NULL, statement);
+            EXPECT_EQ(SQLFetch(statement), SQL_SUCCESS);
+            SQLWCHAR value[11] = {};
+            SQLLEN ind = 0;
+            EXPECT_EQ(SQLGetData(statement, 1, SQL_C_WCHAR, value, sizeof(value), &ind), SQL_SUCCESS);
+            if (c.on || always) EXPECT_EQ(value[0], 0x416); else EXPECT_NE(value[0], 0x416);
+            SQLFreeStmt(statement, SQL_DROP);
+            SQLDisconnect(connection);
+        }
+        SQLFreeConnect(connection);
+        SQLFreeEnv(env2);
+        source.reset();
     }
 }
 

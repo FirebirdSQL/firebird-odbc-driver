@@ -17,10 +17,11 @@ namespace {
 
 typedef std::vector<unsigned> Units;
 enum { FSS = 3, UTF8 = 4 };
+const bool OWN_CHARSET = true;      // as with COLUMNCHARSET=Y. This only matters on Windows
 
 Units ToWide(int charset, const std::string& bytes) {
     std::vector<WideChar> out(bytes.size() + 2, 0x5a5a);
-    const size_t length = WideCodec(charset).toWide(bytes.data(), bytes.size(), out.data());
+    const size_t length = WideCodec(charset, OWN_CHARSET).toWide(bytes.data(), bytes.size(), out.data());
     EXPECT_LE(length, bytes.size());
     EXPECT_EQ(out[bytes.size()], 0x5a5a) << "written after the end";
     return Units(out.begin(), out.begin() + length);
@@ -30,7 +31,7 @@ std::string FromWide(int charset, const Units& units, bool* lossy = nullptr, siz
     const std::vector<WideChar> in(units.begin(), units.end());
     if (size == (size_t)-1) size = units.size() * WideCodec::MAX_BYTES_PER_UNIT;
     std::string out(size + 1, '\x5a');
-    const size_t length = WideCodec(charset).fromWide(in.data(), in.size(), &out[0], size, lossy);
+    const size_t length = WideCodec(charset, OWN_CHARSET).fromWide(in.data(), in.size(), &out[0], size, lossy);
     EXPECT_LE(length, size);
     EXPECT_EQ(out[size], '\x5a') << "written after the end";
     return out.substr(0, length);
@@ -122,9 +123,7 @@ TEST(WideCodecTest, CountCharacters) {
     EXPECT_EQ(utf8.countCharacters("abc  ", 5), 5u);
     EXPECT_EQ(utf8.countCharacters("\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80 ", 10), 4u);
     EXPECT_EQ(WideCodec(findCharsetsCode("WIN1252")).countCharacters("\xE9\x80 ", 3), 3u);
-#ifndef _WIN32      // there, the code page of the system decides
-    EXPECT_EQ(WideCodec(findCharsetsCode("GBK")).countCharacters("\xD6\xD0\xCE\xC4 a", 6), 4u);
-#endif
+    EXPECT_EQ(WideCodec(findCharsetsCode("GBK"), OWN_CHARSET).countCharacters("\xD6\xD0\xCE\xC4 a", 6), 4u);
 }
 
 TEST(WideCodecTest, BytesOfCharacters) {
@@ -160,8 +159,6 @@ TEST(WideCodecTest, WideLength) {
     EXPECT_EQ(wideLength(text, 0), 0u);
 }
 
-#ifndef _WIN32
-// On Windows these use the code page of the system
 TEST(WideCodecTest, OtherCharacterSets) {
     const struct { const char* name; const char* bytes; Units units; } cases[] = {
         {"WIN1252", "\x80\xE9", {0x20ac, 0xe9}},
@@ -176,6 +173,42 @@ TEST(WideCodecTest, OtherCharacterSets) {
         {"GB_2312", "\xB0\xA1", {0x554a}},
         {"BIG_5", "\xA4\x40", {0x4e00}},
         {"GB18030", "\x81\x30\x81\x30", {0x80}},
+#ifndef __APPLE__       // its iconv only knows the characters up to U+FFFF
+        {"GB18030", "\x95\x32\x82\x36", {0xd840, 0xdc00}},
+#endif
+        {"KSC_5601", "\xB0\xA1", {0xac00}},
+        {"GBK", "\xD6\xD0", {0x4e2d}},
+        {"CP943C", "\x82\xA0", {0x3042}},
+        {"TIS620", "\xE0", {0xe40}},
+        {"WIN1253", "\xE0", {0x3b0}},
+        {"WIN1254", "\xF0", {0x11f}},
+        {"WIN1255", "\xE0", {0x5d0}},
+        {"WIN1256", "\xC7", {0x627}},
+        {"WIN1257", "\xE0", {0x105}},
+        {"WIN1258", "\xF0", {0x111}},
+        {"DOS437", "\xE0", {0x3b1}},
+        {"DOS737", "\xE0", {0x3c9}},
+        {"DOS775", "\xE0", {0xd3}},
+        {"DOS852", "\xE0", {0xd3}},
+        {"DOS857", "\xE0", {0xd3}},
+        {"DOS858", "\xD5", {0x20ac}},
+        {"DOS860", "\xE0", {0x3b1}},
+        {"DOS861", "\xE0", {0x3b1}},
+        {"DOS862", "\x80", {0x5d0}},
+        {"DOS863", "\xE0", {0x3b1}},
+        {"DOS864", "\xE1", {0xfed3}},
+        {"DOS865", "\xE0", {0x3b1}},
+        {"DOS866", "\xE0", {0x440}},
+        {"DOS869", "\xE0", {0x3b6}},
+        {"ISO8859_3", "\xF8", {0x11d}},
+        {"ISO8859_4", "\xE0", {0x101}},
+        {"ISO8859_5", "\xE0", {0x440}},
+        {"ISO8859_6", "\xE0", {0x640}},
+        {"ISO8859_7", "\xE0", {0x3b0}},
+        {"ISO8859_8", "\xE1", {0x5d1}},
+        {"ISO8859_9", "\xF0", {0x11f}},
+        {"ISO8859_13", "\xE0", {0x105}},
+        {"KOI8U", "\xA4", {0x454}},
     };
     for (const auto& c : cases) {
         const int charset = findCharsetsCode(c.name);
@@ -186,11 +219,62 @@ TEST(WideCodecTest, OtherCharacterSets) {
     }
 }
 
+// In these, a letter and an accent after it can be one character
+TEST(WideCodecTest, LettersBeforeAccents) {
+    const struct { const char* name; const char* bytes; Units units; } cases[] = {
+        {"WIN1255", "\xE0", {0x5d0}},
+        {"WIN1255", "\xE0\xE1", {0x5d0, 0x5d1}},
+        {"WIN1255", "\xE0 \xE1", {0x5d0, ' ', 0x5d1}},
+        {"WIN1258", "\xF0" "a", {0x111, 'a'}},
+        {"WIN1258", "\xE9", {0xe9}},
+        {"WIN1258", "\xF0\xFA", {0x111, 0xfa}},
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(ToWide(findCharsetsCode(c.name), c.bytes), c.units) << c.name;
+        EXPECT_EQ(WideCodec(findCharsetsCode(c.name), OWN_CHARSET).countCharacters(c.bytes, strlen(c.bytes)), c.units.size()) << c.name;
+    }
+    // Nothing is left for the next text
+    EXPECT_EQ(ToWide(findCharsetsCode("WIN1255"), "\xE0"), Units{0x5d0});
+    EXPECT_EQ(ToWide(findCharsetsCode("WIN1255"), "\xE1"), Units{0x5d1});
+}
+
+#ifdef _WIN32
+// Without COLUMNCHARSET=Y, the code page of the system decides, and what doesn't exist is replaced
+TEST(WideCodecTest, CodePageOfTheSystem) {
+    if (GetACP() != 1252) GTEST_SKIP() << "the code page is " << GetACP();
+    for (const char* name : {"WIN1251", "WIN1252", "SJIS_0208", "NONE"}) {
+        const WideCodec codec(findCharsetsCode(name));
+        WideChar wide[2] = {};
+        EXPECT_EQ(codec.toWide("\xC6\xFF", 2, wide), 2u) << name;
+        EXPECT_EQ(wide[0], 0xc6) << name;
+        EXPECT_EQ(wide[1], 0xff) << name;
+        const WideChar text[] = {0xe9, 0x416};
+        char bytes[8] = {};
+        bool lossy = false;
+        EXPECT_EQ(codec.fromWide(text, 2, bytes, sizeof(bytes), &lossy), 2u) << name;
+        EXPECT_STREQ(bytes, "\xE9?") << name;
+        EXPECT_FALSE(lossy) << name;
+    }
+}
+#endif
+
 TEST(WideCodecTest, CharactersThatDoNotExist) {
     const int charset = findCharsetsCode("WIN1252");
     bool lossy = false;
-    EXPECT_EQ(FromWide(charset, {'a', 0x416, 0xe9, 0xd83d, 0xde00, 'z'}, &lossy), "a?\xE9?z");
+    EXPECT_EQ(FromWide(charset, {'a', 0x416, 0xe9, 'z'}, &lossy), "a?\xE9z");
     EXPECT_TRUE(lossy);
+    lossy = false;
+    const std::string pair = FromWide(charset, {'a', 0xd83d, 0xde00, 'z'}, &lossy);
+    EXPECT_TRUE(pair == "a?z" || pair == "a??z") << pair;       // one for each half on Windows
+    EXPECT_TRUE(lossy);
+    lossy = false;
+    EXPECT_EQ(FromWide(charset, {'?', 0xe9}, &lossy), "?\xE9");
+    EXPECT_FALSE(lossy);
+#ifndef __APPLE__       // its iconv writes an A and doesn't say so
+    // Something similar isn't the same: a letter with a macron, which looks like an A
+    FromWide(charset, {0x100}, &lossy);
+    EXPECT_TRUE(lossy);
+#endif
     EXPECT_EQ(ToWide(charset, "a\x81z").front(), 'a');
     EXPECT_EQ(ToWide(charset, "a\x81z").back(), 'z');
 }
@@ -200,12 +284,20 @@ TEST(WideCodecTest, NoRoomInOtherCharacterSets) {
     EXPECT_EQ(FromWide(charset, {0x3042, 0x3042}, nullptr, 3), "\x82\xA0");
     EXPECT_EQ(FromWide(charset, {0x3042, 0x3042}, nullptr, 1), "");
     // Every size, with characters of one and two bytes, and one that does not exist
+#ifdef _WIN32
+    const Units missing = {0xe9};       // a pair would become two of them there
+#else
+    const Units missing = {0xd83d, 0xde00};
+#endif
+    Units text = {0x3042, 'a'};
+    text.insert(text.end(), missing.begin(), missing.end());
+    text.insert(text.end(), {0x3042, 'b', 0x3042});
     const std::string all = "\x82\xA0" "a?\x82\xA0" "b\x82\xA0";
     const size_t ends[] = {0, 0, 2, 3, 4, 4, 6, 7, 7, 9, 9};
     for (size_t size = 0; size < 11; ++size) {
         SCOPED_TRACE(size);
         bool lossy = false;
-        EXPECT_EQ(FromWide(charset, {0x3042, 'a', 0xd83d, 0xde00, 0x3042, 'b', 0x3042}, &lossy, size), all.substr(0, ends[size]));
+        EXPECT_EQ(FromWide(charset, text, &lossy, size), all.substr(0, ends[size]));
         EXPECT_EQ(lossy, size >= 4);
     }
 }
@@ -215,7 +307,7 @@ TEST(WideCodecTest, ManyThreads) {
     std::vector<int> wrong(8);
     for (int t = 0; t < 8; ++t) {
         threads.emplace_back([t, &wrong] {
-            const WideCodec codec(findCharsetsCode(t % 2 ? "WIN1251" : "WIN1252"));
+            const WideCodec codec(findCharsetsCode(t % 2 ? "WIN1251" : "WIN1252"), OWN_CHARSET);
             const char bytes[] = "\xC6\xFF";
             for (int i = 0; i < 2000; ++i) {
                 WideChar wide[2];
@@ -229,7 +321,6 @@ TEST(WideCodecTest, ManyThreads) {
     for (auto& thread : threads) thread.join();
     for (int count : wrong) EXPECT_EQ(count, 0);
 }
-#endif
 
 // The numbers are those of RDB$CHARACTER_SETS
 TEST(CharacterSetTest, Names) {

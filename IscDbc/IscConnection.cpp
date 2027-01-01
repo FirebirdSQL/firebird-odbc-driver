@@ -2074,6 +2074,16 @@ DatabaseMetaData* IscConnection::getMetaData()
 	return metaData;
 }
 
+// Whether wide text is converted by the character set of each column and blob
+bool IscConnection::usesColumnCharset()
+{
+#ifdef _WINDOWS
+	return attachment->columnCharset;
+#else
+	return true;
+#endif
+}
+
 int IscConnection::getConnectionCharsetCode()
 {
 	return attachment->charsetCode;

@@ -212,17 +212,17 @@ void IscStatementMetaData::getSqlData(int index, Blob *& ptDataBlob, HeadSqlVar 
 WideCodec IscStatementMetaData::getCodec( int index )
 {
 	const int type = isBlobOrArray( index );
+	// The result of SQLGetTypeInfo has no statement
+	const bool ownCharset = statement && statement->connection->usesColumnCharset();
 	if ( !type )
-		return WideCodec( sqlda->getSubType( index ) & 0xff );
+		return WideCodec( sqlda->getSubType( index ) & 0xff, ownCharset );
 
-	const int charsetCode = statement->connection->getConnectionCharsetCode();
-#ifndef _WINDOWS
 	// Without a character set of the connection, the server sends and takes the text of a
-	// blob as it is stored. On Windows it is always taken as text of the system (#451).
-	if ( !charsetCode && type == SQL_BLOB )
-		return WideCodec( sqlda->getTextBlobCharset( index ) );
-#endif
-	return WideCodec( charsetCode );
+	// blob as it is stored
+	const int charsetCode = statement->connection->getConnectionCharsetCode();
+	if ( !charsetCode && type == SQL_BLOB && ownCharset )
+		return WideCodec( sqlda->getTextBlobCharset( index ), ownCharset );
+	return WideCodec( charsetCode, ownCharset );
 }
 
 int IscStatementMetaData::getOctetLength( int index )

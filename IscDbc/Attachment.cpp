@@ -169,6 +169,7 @@ Attachment::Attachment()
 	isRoles = false;
 	userType = 8;
 	charsetCode = 0; // NONE
+	columnCharset = false;
 	useSchemaIdentifier = 0;
 	useLockTimeoutWaitTransactions = 0;
 	databaseProductName = "Interbase";
@@ -672,6 +673,9 @@ void Attachment::openDatabase(const char *dbName, Properties *properties)
 		autoQuotedIdentifier = true;
 	else
 		autoQuotedIdentifier = false;
+
+	property = properties->findValue ("ColumnCharset", NULL);
+	columnCharset = property && *property == 'Y';
 
 	property = properties->findValue ("useSchema", NULL);
 

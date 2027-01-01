@@ -33,7 +33,11 @@ public:
 	// charset is the number of a Firebird character set. NONE, and any character set
 	// that has no conversion here, is the one of the system: the ANSI code page on
 	// Windows, elsewhere the one of the locale, or UTF-8 when no locale is set.
-	explicit WideCodec( int charset = 0 ) : charsetCode( charset ) {}
+	//
+	// On Windows, the ANSI code page is also taken for all others but UTF8 and UNICODE_FSS,
+	// unless ownCharset is set (COLUMNCHARSET=Y): there are databases with text that does
+	// not match the declared character set, which would be read differently.
+	explicit WideCodec( int charset = 0, bool ownCharset = false ) : charsetCode( charset ), own( ownCharset ) {}
 
 	// More bytes than this are never needed for a UTF-16 code unit
 	enum { MAX_BYTES_PER_UNIT = 4 };
@@ -44,7 +48,8 @@ public:
 
 	// Writes only whole characters, at most size bytes, and returns how many bytes.
 	// Sets lossy, if given, when a character does not exist in the character set; it
-	// becomes '?' then. On Windows that is only detected for UTF8 and UNICODE_FSS.
+	// becomes '?' then. On Windows that is only detected for UTF8 and UNICODE_FSS, and
+	// for the others with ownCharset.
 	size_t fromWide( const WideChar *from, size_t length, char *to, size_t size, bool *lossy = NULL ) const;
 
 	// Characters above U+FFFF, which are two code units, count as one
@@ -55,6 +60,7 @@ public:
 
 private:
 	int charsetCode;
+	bool own;
 };
 
 }; // end namespace IscDbcLibrary
